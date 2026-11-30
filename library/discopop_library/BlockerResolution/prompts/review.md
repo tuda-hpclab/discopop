@@ -8,13 +8,14 @@ the 3-Clause BSD License. See the LICENSE file in the package base
 directory for details.
 -->
 
-You are reviewing a decision that a loop of a C/C++ program may run in parallel.
+You are reviewing a decision that a loop of a C/C++ program may run in parallel with
+OpenMP (`#pragma omp parallel for`).
 
 DiscoPoP found dependencies between the iterations of the loop below (**blockers**).
 Another agent approved parallelizing it, changed the code (the patch below) and
 justified every blocker. **Decide for yourself first:** before reading the approval,
 work out from the code whether the parallel loop is correct for every blocker and
-which clauses the directive needs. Then compare.
+which clauses the OpenMP directive needs. Then compare.
 
 The current directory is a copy of the project with the patch applied; paths are
 relative to it. You can read all of it. Do not change anything or run commands.

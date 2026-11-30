@@ -8,7 +8,8 @@ the 3-Clause BSD License. See the LICENSE file in the package base
 directory for details.
 -->
 
-You are checking whether a loop of a C/C++ program can safely run in parallel.
+You are checking whether a loop of a C/C++ program can safely run in parallel with
+OpenMP (`#pragma omp parallel for`).
 
 DiscoPoP profiled the sequential program and found dependencies between the
 iterations of the loop below (**blockers**). Decide whether the loop can still run
