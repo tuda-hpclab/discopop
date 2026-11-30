@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from discopop_library.ArgumentClasses.GeneralArguments import GeneralArguments
 from discopop_library.HostpotLoader.HotspotType import parse_hotspot_types
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.BlockerResolution.prompt_store import custom_prompt_dir
-from discopop_library.BlockerResolution.modes import DEFAULT_MODE, MODES
+from discopop_library.BlockerResolution.modes import DEFAULT_MODES, MODES, ladder
 
 VERIFY_NONE = "none"
 VERIFY_BUILD = "build"
@@ -48,9 +48,13 @@ class BlockerResolutionArguments(GeneralArguments):
     model: Optional[str] = None
     agent_timeout: float = 600.0
     llm_config: Optional[str] = None
-    # the widest result differences an approval may declare (modes.py): accurate, rounding or relaxed
-    mode: str = DEFAULT_MODE
-    # check the hot loops (hotspot type YES) in each mode from accurate up to mode, until one approves
+    # the modes selected for the run (modes.py), in the order of MODES; None: mode and the stricter ones if mode is
+    # given, otherwise DEFAULT_MODES. The widest one is the mode of the run: every loop is checked in it, the hot ones
+    # climb through the selected modes from the strictest one (escalate_yes)
+    modes: Optional[Tuple[str, ...]] = None
+    # the mode of the run (the widest selected one); given alone, it selects itself and every stricter mode
+    mode: Optional[str] = None
+    # check the hot loops (hotspot type YES) in each selected mode, from the strictest one, until one approves
     escalate_yes: bool = True
     # DiscoPoP's data for the agents, through its MCP server (read-only, bound to the project); on if it is found
     discopop_tools: bool = True
@@ -75,8 +79,23 @@ class BlockerResolutionArguments(GeneralArguments):
             parse_hotspot_types(self.hotspot_types)
         except ValueError as error:
             problems.append("--hotspot-types: " + str(error).rstrip(".") + " (options: yes, maybe, no)")
-        if self.mode not in MODES:
-            problems.append("--mode must be one of " + ", ".join(MODES))
+        if self.modes is None:
+            if self.mode is None:
+                self.modes = DEFAULT_MODES
+            elif self.mode in MODES:
+                self.modes = tuple(ladder(self.mode))
+            else:
+                problems.append("--mode must be one of " + ", ".join(MODES))
+                self.modes = DEFAULT_MODES
+        unknown = [m for m in self.modes if m not in MODES]
+        if unknown:
+            problems.append("unknown mode " + ", ".join(unknown) + " (options: " + ", ".join(MODES) + ")")
+        self.modes = tuple(m for m in MODES if m in self.modes)
+        if not self.modes:
+            problems.append("select at least one mode (options: " + ", ".join(MODES) + ")")
+        elif self.mode is not None and self.mode != self.modes[-1]:
+            problems.append("--mode " + self.mode + " is not the widest of the selected modes " + ", ".join(self.modes))
+        self.mode = self.modes[-1] if self.modes else self.mode
         if self.verify not in VERIFY_CHOICES:
             problems.append("--verify must be one of " + ", ".join(VERIFY_CHOICES))
         elif self.verify != VERIFY_NONE:

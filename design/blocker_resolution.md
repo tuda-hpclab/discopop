@@ -308,7 +308,7 @@ the loop), except for the differences the mode of the run allows. Lost or
 duplicated updates and data races are never allowed. Comments are hints about
 intent, not facts.
 
-**Modes** (`modes.py`, `--mode`). The kinds of differences an approval can declare
+**Modes** (`modes.py`, `--modes`). The kinds of differences an approval can declare
 are `rounding` (floating-point operations in another order), `random` (other random
 numbers of the same distributions, e.g. a generator per iteration instead of a
 shared one), `order` (another order of elements or output nothing depends on) and
@@ -359,10 +359,13 @@ whatever its declared differences. Wrong approvals are expected in this mode: th
 validation of the results (`validate.sh`, the user) filters them, which is why its
 approvals are marked and filterable like every mode.
 
-**Climbing the modes for hot loops.** A loop of hotspot type YES is checked in each
-mode from `accurate` up to `--mode` until one approves (`run._check_in_modes`), so an
-approval with identical results is found where there is one, even if a wider mode
-would also accept one with differences; the others are checked in `--mode` only, as
+**Climbing the modes for hot loops.** The run checks in the modes selected with
+`--modes` (default accurate, rounding, relaxed; optimistic is opt-in, as its
+approvals rest on unproven assumptions). A loop of hotspot type YES is checked in
+each selected mode, from the strictest one, until one approves
+(`run._check_in_modes`), so an approval with identical results is found where there
+is one, even if a wider mode would also accept one with differences; a mode not
+selected is skipped. The others are checked in the widest selected mode only, as
 the calls are not worth it. A failure without a usable answer ends the climb. Without
 hotspot results every loop counts as YES, so nothing climbs. The history is kept per
 suggestion (`levels`), the transcripts per mode.

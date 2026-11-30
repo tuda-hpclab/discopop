@@ -32,7 +32,6 @@ from discopop_library.BlockerResolution.check import (
     check_suggestion,
 )
 from discopop_library.BlockerResolution import hotspots
-from discopop_library.BlockerResolution.modes import ladder
 from discopop_library.BlockerResolution.prompt_store import missing_placeholders, effective_template
 from discopop_library.BlockerResolution.discopop_tools import EXECUTABLE as DISCOPOP_TOOLS_EXECUTABLE
 from discopop_library.BlockerResolution.discopop_tools import DiscoPoPTools
@@ -242,21 +241,25 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
         if message:
             logger.warning(message)
             print(message)
+    # the selected modes, strictest first; the widest one is the mode of the run (BlockerResolutionArguments)
+    selected_modes: Tuple[str, ...] = tuple(arguments.modes or ())
+    run_mode = selected_modes[-1]
     options = CheckOptions(
         ignore=load_fingerprint_ignore(os.path.join(dot, "project")),
         prompt_dir=arguments.effective_prompt_dir,
-        mode=arguments.mode,
+        mode=run_mode,
         discopop_tools=tools is not None,
     )
     # the hot loops are checked in the strictest mode first: an approval with identical results is worth more calls
     # than one that changes them. Without hotspot results every loop counts as hot, so nothing climbs then.
-    escalate = arguments.escalate_yes and bool(hotspot_information) and len(ladder(arguments.mode)) > 1
+    escalate = arguments.escalate_yes and bool(hotspot_information) and len(selected_modes) > 1
     _warn_about_custom_templates(options.prompt_dir)
 
     run_info: Dict[str, Any] = {
         "review_enabled": arguments.review,
         "verify": arguments.verify,
-        "run_mode": arguments.mode,
+        "run_mode": run_mode,
+        "run_modes": list(selected_modes),
         "escalate_yes": escalate,
         "discopop_tools": tools_state,
         # which templates were used: a project can replace them (prompt_store)
@@ -306,9 +309,7 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
             results.progress("check", pattern_id=suggestion.pattern_id)
             results.clear_transcripts(suggestion.pattern_id)
             modes = (
-                ladder(arguments.mode)
-                if escalate and classes.get(suggestion.pattern_id) == hotspots.YES
-                else [arguments.mode]
+                list(selected_modes) if escalate and classes.get(suggestion.pattern_id) == hotspots.YES else [run_mode]
             )
             try:
                 outcome = _check_in_modes(

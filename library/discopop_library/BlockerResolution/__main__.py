@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import Tuple
 from argparse import ArgumentParser, Namespace
 
 from discopop_library.GlobalLogger.setup import setup_logger
@@ -16,16 +17,30 @@ from discopop_library.BlockerResolution.BlockerResolutionArguments import VERIFY
 from discopop_library.BlockerResolution.BlockerResolutionArguments import BlockerResolutionArguments
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.BlockerResolution.publish import manage_published
-from discopop_library.BlockerResolution.modes import ACCURATE, DEFAULT_MODE, MODES
+from discopop_library.BlockerResolution.modes import ACCURATE, DEFAULT_MODES, MODES, ladder, parse_modes
 from discopop_library.BlockerResolution.run import run
 
 
-def _mode(parser: ArgumentParser, arguments: Namespace) -> str:
+def _modes(parser: ArgumentParser, arguments: Namespace) -> Tuple[str, ...]:
+    """the selected modes: --modes, or --mode and every stricter one, or --reject-rounding (accurate only)"""
+    given = [name for name, value in (("--modes", arguments.modes), ("--mode", arguments.mode)) if value is not None]
     if arguments.reject_rounding:
-        if arguments.mode not in (None, ACCURATE):
-            parser.error("--reject-rounding means --mode " + ACCURATE + ", not --mode " + arguments.mode)
-        return ACCURATE
-    return str(arguments.mode or DEFAULT_MODE)
+        given.append("--reject-rounding")
+    if len(given) > 1:
+        parser.error(" and ".join(given) + " exclude each other")
+    if arguments.reject_rounding:
+        return (ACCURATE,)
+    if arguments.mode is not None:
+        return tuple(ladder(arguments.mode))
+    if arguments.modes is not None:
+        try:
+            selected = parse_modes(arguments.modes)
+        except ValueError as error:
+            parser.error("--modes: " + str(error))
+        if not selected:
+            parser.error("--modes: select at least one mode")
+        return tuple(selected)
+    return DEFAULT_MODES
 
 
 def parse_args() -> BlockerResolutionArguments:
@@ -62,17 +77,22 @@ def parse_args() -> BlockerResolutionArguments:
     parser.add_argument("--model", default=None, help="Model; overrides the connection.")
     parser.add_argument("--agent-timeout", type=float, default=600.0, help="Seconds per agent call. Default: 600")
     parser.add_argument("--llm-config", default=None, help="Alternative LLM configuration file.")
-    parser.add_argument("--mode", choices=MODES, default=None, help="How far the results of an approval may differ "
-                        "from the sequential program: accurate (identical), rounding (floating-point operations in "
-                        "another order), relaxed (also other random numbers of the same distributions, another order "
-                        "of elements nothing depends on, another choice on ties, changes outside the blockers) or "
-                        "optimistic (as relaxed, and an approval may rest on assumptions the code does not prove, "
-                        "listed in its unproven_assumptions; validate its results). Every approval declares its "
-                        "differences and is marked with the mode they fit in. Default: " + DEFAULT_MODE)
+    parser.add_argument("--modes", default=None, help="The modes to check in, comma separated, of: accurate "
+                        "(identical results), rounding (floating-point operations in another order), relaxed (also "
+                        "other random numbers of the same distributions, another order of elements nothing depends on, "
+                        "another choice on ties, changes outside the blockers) and optimistic (as relaxed, and an "
+                        "approval may rest on assumptions the code does not prove, listed in its "
+                        "unproven_assumptions; may find additional speedups, validate its results). Every loop is "
+                        "checked in the widest selected mode; hot loops climb through the selected ones (see "
+                        "--no-escalate-yes). Every approval declares its differences and is marked with the mode they "
+                        "fit in. Default: " + ",".join(DEFAULT_MODES))
+    parser.add_argument("--mode", choices=MODES, default=None, help="Short for --modes with this mode and every "
+                        "stricter one.")
     parser.add_argument("--no-escalate-yes", dest="escalate_yes", action="store_false", help="Check the hot loops "
-                        "(hotspot type YES) in the mode of --mode only. By default they are checked in each mode from "
-                        "accurate up to --mode until one approves, so that an approval keeps the results identical "
-                        "where it can; without hotspot results every loop counts as hot, and none is checked twice.")
+                        "(hotspot type YES) in the widest selected mode only. By default they are checked in each "
+                        "selected mode, from the strictest one, until one approves, so that an approval keeps the "
+                        "results identical where it can; without hotspot results every loop counts as hot, and none is "
+                        "checked twice.")
     parser.add_argument("--reject-rounding", action="store_true", help="The same as --mode " + ACCURATE + ".")
     parser.add_argument("--no-discopop-tools", dest="discopop_tools", action="store_false", help="Do not give "
                         "the agents DiscoPoP's data (side effects of functions, why code was not parallelized) through "
@@ -114,7 +134,7 @@ def parse_args() -> BlockerResolutionArguments:
             model=arguments.model,
             agent_timeout=arguments.agent_timeout,
             llm_config=arguments.llm_config,
-            mode=_mode(parser, arguments),
+            modes=_modes(parser, arguments),
             escalate_yes=arguments.escalate_yes,
             prompt_dir=arguments.prompt_dir,
             discopop_tools=arguments.discopop_tools,

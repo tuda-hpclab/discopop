@@ -63,7 +63,7 @@ from discopop_library.ProjectManager.services.project_state import (
 )
 from discopop_library.ProjectManager.services.requests import BlockerResolutionRequest
 from discopop_library.ProjectManager.services.text import clean_ansi_output
-from discopop_library.BlockerResolution.modes import DEFAULT_MODE, MODE_DESCRIPTIONS, MODES
+from discopop_library.BlockerResolution.modes import DEFAULT_MODES, MODE_DESCRIPTIONS, MODES, OPTIMISTIC
 from discopop_library.BlockerResolution.results import PROGRESS_PREFIX
 
 RUN_TEXT = "Run Blocker Resolution"
@@ -101,6 +101,17 @@ _CHIP_LEVELS = {
     view.TONE_STOP: widgets.CHIP_WARN,
 }
 _COST_COLUMN = view.COLUMNS.index("Cost")
+
+
+MODES_HELP = (
+    "How far the results of an approval may differ from the sequential program, and what it may assume: "
+    "accurate - identical; rounding - floating-point operations in another order; relaxed - also other "
+    "random numbers of the same distributions, another order of elements nothing depends on, another choice "
+    "on ties, and changes outside the loop for problems that are no listed blockers; optimistic - as relaxed, "
+    "and an approval may rest on assumptions the code does not prove (listed with it). Every approval declares "
+    "its differences and is marked with the mode they fit in. relaxed and optimistic need a validate.sh that "
+    "does not compare the results exactly but catches wrong ones."
+)
 
 
 class BlockerResolutionPanel(LlmAgentPanel):
@@ -187,14 +198,18 @@ class BlockerResolutionPanel(LlmAgentPanel):
     def _build_check_settings(self) -> None:
         self.review_check = QCheckBox("Have every approval reviewed by a second agent call")
         self.review_check.setChecked(True)
-        self.mode_combo = QComboBox()
+        # one check box per mode: the widest selected one is the mode of the run, the hot loops climb through the
+        # selected ones; optimistic is opt-in
+        self.mode_checks: Dict[str, QCheckBox] = {}
         for mode in MODES:
-            self.mode_combo.addItem(mode, mode)
-            self.mode_combo.setItemData(
-                self.mode_combo.count() - 1, MODE_DESCRIPTIONS[mode], Qt.ItemDataRole.ToolTipRole
-            )
-        self.mode_combo.setCurrentIndex(MODES.index(DEFAULT_MODE))
-        self.escalate_check = QCheckBox("Check hot loops in the stricter modes first")
+            check = QCheckBox(mode)
+            check.setToolTip(MODE_DESCRIPTIONS[mode])
+            check.setChecked(mode in DEFAULT_MODES)
+            check.toggled.connect(lambda _checked: self._update_mode_hint())
+            self.mode_checks[mode] = check
+        self.optimistic_hint = widgets.caption_label("optimistic may enable additional speedups; validate its results.")
+        self.optimistic_hint.setToolTip(MODE_DESCRIPTIONS[OPTIMISTIC])
+        self.escalate_check = QCheckBox("Check hot loops in each selected mode, the strictest first")
         self.escalate_check.setChecked(True)
         self.use_check = QCheckBox("Use approvals right away")
         self.use_check.setChecked(True)
@@ -207,21 +222,20 @@ class BlockerResolutionPanel(LlmAgentPanel):
             self.review_check,
             "A fresh conversation reads the changes in a read-only copy; if it disagrees, the suggestion is rejected.",
         )
-        section.add_row(
-            "Result differences:",
-            self.mode_combo,
-            "How far the results of an approval may differ from the sequential program: accurate - identical; "
-            "rounding - floating-point operations in another order; relaxed - also other random numbers of the same "
-            "distributions, another order of elements nothing depends on, another choice on ties, and changes outside "
-            "the loop for problems that are no listed blockers. Every approval declares its differences and is marked "
-            "with the mode they fit in. relaxed only for programs whose results are judged that way, with a "
-            "validate.sh that does not compare them exactly.",
+        mode_hint = section.add_row(
+            "Modes:",
+            widgets.vbox(widgets.hbox(*self.mode_checks.values(), None, spacing=20), self.optimistic_hint, spacing=2),
+            MODES_HELP,
         )
+        assert mode_hint is not None
+        self.mode_caption = mode_hint
+        self._update_mode_hint()
         section.add_widget(
             self.escalate_check,
-            "Loops of hotspot type YES are worth more agent calls: they are checked in each mode from accurate up "
-            "to the one above until one approves, so that an approval keeps the results identical where it can. "
-            "Without hotspot results every loop counts as YES, and none is checked twice.",
+            "Loops of hotspot type YES are worth more agent calls: they are checked in each selected mode, from the "
+            "strictest one, until one approves, so that an approval keeps the results identical where it can. Modes "
+            "that are not selected are left out. Without hotspot results every loop counts as YES, and none is "
+            "checked twice.",
         )
         section.add_widget(
             self.tools_check,
@@ -253,7 +267,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
             self.hotspot_checks[htype] = check
 
         section = widgets.FormSection("Suggestion Scope")
-        scope_hint = section.add_row("Unsure suggestions:", self.scope_edit, " ", stretch_field=True)
+        scope_hint = section.add_row("Considered Suggestions:", self.scope_edit, " ", stretch_field=True)
         assert scope_hint is not None
         self.scope_caption = scope_hint
         self.scope_caption.setWordWrap(True)
@@ -480,6 +494,9 @@ class BlockerResolutionPanel(LlmAgentPanel):
             dialogs.show_error(self, "LLM Connection", self._connection_problem)
             return
         request = self._snapshot_request()
+        if not request.modes:
+            dialogs.show_error(self, "No Mode Selected", "Select at least one mode under Check > Modes.")
+            return
         self._used_approvals = request.use_approved
         if request.suggestion_ids is not None and not request.suggestion_ids:
             dialogs.show_error(
@@ -537,13 +554,25 @@ class BlockerResolutionPanel(LlmAgentPanel):
             backend=self.backend_combo.currentText(),
             model=self.model_combo.currentText().strip(),
             review=self.review_check.isChecked(),
-            mode=str(self.mode_combo.currentData()),
+            modes=self.selected_modes(),
             escalate_yes=self.escalate_check.isChecked(),
             discopop_tools=self.tools_check.isChecked(),
             use_approved=self.use_check.isChecked(),
             max_suggestions=self.max_spin.value(),
             suggestion_ids=view.parse_scope(self.scope_edit.text(), self._available_ids()),
             hotspot_types=self._hotspot_types(),
+        )
+
+    def selected_modes(self) -> Tuple[str, ...]:
+        return tuple(mode for mode, check in self.mode_checks.items() if check.isChecked())
+
+    def _update_mode_hint(self) -> None:
+        """the run button needs a mode; the caption says which one every loop is checked in"""
+        modes = self.selected_modes()
+        self.mode_caption.setText(
+            ("Select at least one mode." if not modes else "Every loop is checked in " + modes[-1] + ".")
+            + " "
+            + MODES_HELP
         )
 
     def _hotspot_types(self) -> str:
@@ -561,9 +590,10 @@ class BlockerResolutionPanel(LlmAgentPanel):
             self.console.append_text("  Backend: " + request.backend + "\n")
             self.console.append_text("  Model: " + (request.model or "(default)") + "\n")
         self.console.append_text("  Review: " + ("on" if request.review else "off") + "\n")
-        self.console.append_text("  Mode: " + request.mode + " (" + MODE_DESCRIPTIONS[request.mode] + ")")
-        if request.escalate_yes and request.mode != MODES[0]:
-            self.console.append_text(", hot loops from " + MODES[0] + " up")
+        widest = request.modes[-1]
+        self.console.append_text("  Mode: " + widest + " (" + MODE_DESCRIPTIONS[widest] + ")")
+        if request.escalate_yes and len(request.modes) > 1:
+            self.console.append_text(", hot loops climb " + " → ".join(request.modes))
         self.console.append_text("\n  DiscoPoP's data (MCP): " + ("on" if request.discopop_tools else "off") + "\n\n")
 
     def _on_job_event(self, event: JobEvent) -> None:

@@ -211,14 +211,11 @@ def test_defaults(panel: BlockerResolutionPanel) -> None:
     assert panel.max_spin.value() == 0 and panel.max_spin.text() == "no limit"
     assert panel.log_level_combo.currentText() == "WARNING"
     assert panel.review_check.isChecked() and panel.escalate_check.isChecked() and panel.tools_check.isChecked()
-    # relaxed is opt-in
-    assert panel.mode_combo.currentData() == "rounding"
-    assert [panel.mode_combo.itemData(i) for i in range(panel.mode_combo.count())] == [
-        "accurate",
-        "rounding",
-        "relaxed",
-        "optimistic",
-    ]
+    # one check box per mode; optimistic is opt-in, with a hint at what it may gain
+    assert list(panel.mode_checks) == ["accurate", "rounding", "relaxed", "optimistic"]
+    assert panel.selected_modes() == ("accurate", "rounding", "relaxed")
+    assert "additional speedups" in panel.optimistic_hint.text()
+    assert panel.mode_caption.text().startswith("Every loop is checked in relaxed.")
     assert panel.tools_check.text() == "Give the agent DiscoPoP's data (MCP)"
     assert panel.header.chip.text() == "No unsure suggestions" and panel.header.chip.level == widgets.CHIP_IDLE
     assert not panel.run_button.isEnabled() and not panel.run_button.is_running()
@@ -450,7 +447,9 @@ def test_the_request_is_read_from_the_widgets(panel: BlockerResolutionPanel) -> 
     panel.max_spin.setValue(2)
     panel.model_combo.setCurrentText("  m  ")
     panel.review_check.setChecked(False)
-    panel.mode_combo.setCurrentIndex(2)
+    # a mode left out is a step the hot loops skip
+    panel.mode_checks["rounding"].setChecked(False)
+    panel.mode_checks["optimistic"].setChecked(True)
     panel.escalate_check.setChecked(False)
     panel.tools_check.setChecked(False)
     panel.scope_edit.setText("12, 3-4")
@@ -458,9 +457,9 @@ def test_the_request_is_read_from_the_widgets(panel: BlockerResolutionPanel) -> 
     assert (request.prompts, request.retries, request.agent_timeout, request.max_suggestions) == (3, 1, 60, 2)
     assert request.model == "m" and request.backend == "alpha" and request.connection == ""
     assert request.log_level == "WARNING"
-    assert (request.review, request.mode, request.escalate_yes, request.discopop_tools) == (
+    assert (request.review, request.modes, request.escalate_yes, request.discopop_tools) == (
         False,
-        "relaxed",
+        ("accurate", "relaxed", "optimistic"),
         False,
         False,
     )
@@ -480,7 +479,8 @@ def test_the_request_is_announced_in_the_console(panel: BlockerResolutionPanel) 
     assert "Restricting to unsure suggestions: 4" in text
     assert "  Backend: alpha" in text and "  Model: (default)" in text and "  Review: on" in text
     assert (
-        "  Mode: rounding (identical results up to rounding), hot loops from accurate up" in text
+        "  Mode: relaxed (" in text
+        and ", hot loops climb accurate → rounding → relaxed\n" in text
         and "  DiscoPoP's data (MCP): on" in text
     )
 
@@ -999,3 +999,13 @@ def test_the_hotspot_class_of_the_candidates_is_shown(qtbot: QtBot, tmp_path: Pa
         assert [row[3] for row in row_texts(panel)] == ["YES", ""]
         panel.table.selectRow(0)
         assert "Hotspot: YES" in panel.details_view.toPlainText()
+
+
+def test_a_run_needs_a_mode(panel: BlockerResolutionPanel, dialog_answers: DialogRecorder) -> None:
+    ready(panel)
+    for check in panel.mode_checks.values():
+        check.setChecked(False)
+    assert panel.mode_caption.text().startswith("Select at least one mode.")
+    panel._run()
+    assert not panel.running
+    assert dialog_answers.titles("show_error") == ["No Mode Selected"]

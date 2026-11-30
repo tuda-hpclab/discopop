@@ -243,6 +243,32 @@ def test_only_hot_loops_climb(project: Project) -> None:
     assert levels == {5: ["accurate", "rounding", "relaxed"], 7: ["relaxed"], 8: ["relaxed"]}
 
 
+def test_the_climb_leaves_out_the_modes_not_selected(project: Project) -> None:
+    dot = _project(project)
+    agents = _Recorder()
+    run(_arguments(dot, review=False, modes=("accurate", "relaxed", "optimistic")), agents)
+    levels = {s["pattern_id"]: [level["mode"] for level in s["levels"]] for s in _results(dot)["suggestions"]}
+    # rounding is skipped; the loops which do not climb are checked in the widest selected mode
+    assert levels == {5: ["accurate", "relaxed", "optimistic"], 7: ["optimistic"], 8: ["optimistic"]}
+    results = _results(dot)
+    assert results["run_mode"] == "optimistic" and results["run_modes"] == ["accurate", "relaxed", "optimistic"]
+
+
+def test_the_selected_modes(tmp_path: Path) -> None:
+    def arguments(**kwargs: Any) -> BlockerResolutionArguments:
+        return BlockerResolutionArguments(log_level="WARNING", write_log=False, dot_dp_path=str(tmp_path), **kwargs)
+
+    # optimistic is opt-in
+    assert arguments().modes == ("accurate", "rounding", "relaxed") and arguments().mode == "relaxed"
+    # --mode alone: itself and every stricter mode
+    assert arguments(mode="rounding").modes == ("accurate", "rounding")
+    # in the order of the modes, whatever order they are given in
+    assert arguments(modes=("optimistic", "accurate")).modes == ("accurate", "optimistic")
+    for wrong in ({"modes": ()}, {"modes": ("loose",)}, {"modes": ("accurate",), "mode": "relaxed"}):
+        with pytest.raises(ValueError):
+            arguments(**wrong)
+
+
 def test_nothing_climbs_without_hotspot_results_or_when_turned_off(project: Project) -> None:
     for dot_kwargs, arguments in (({"with_hotspots": False}, {}), ({}, {"escalate_yes": False})):
         dot = _project(project, **dot_kwargs)

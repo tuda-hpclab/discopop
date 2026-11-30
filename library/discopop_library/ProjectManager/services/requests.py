@@ -78,8 +78,9 @@ class BlockerResolutionRequest:
     # empty: the backend's default model
     model: str
     review: bool
-    # --mode: how far the results of an approval may differ (BlockerResolution/modes.py)
-    mode: str
+    # --modes: the modes to check in (BlockerResolution/modes.py), in the order of MODES; the widest one is the mode
+    # of the run, the hot loops climb through the others
+    modes: Tuple[str, ...]
     # False: --no-discopop-tools
     discopop_tools: bool
     # 0: no limit
@@ -90,5 +91,5 @@ class BlockerResolutionRequest:
     hotspot_types: str = DEFAULT_HOTSPOT_TYPES
     # False: --no-use-approved (the approvals stay unused until "Use approved suggestions"); True: in use when it ends
     use_approved: bool = True
-    # False: --no-escalate-yes (hot loops are checked in the mode above only, not in each stricter one first)
+    # False: --no-escalate-yes (hot loops are checked in the widest selected mode only, not in each selected one)
     escalate_yes: bool = True

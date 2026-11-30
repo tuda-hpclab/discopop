@@ -44,7 +44,11 @@ RELAXED = "relaxed"
 OPTIMISTIC = "optimistic"
 # from strict to wide; each accepts what the one before accepts
 MODES: Tuple[str, ...] = (ACCURATE, ROUNDING_MODE, RELAXED, OPTIMISTIC)
+# the mode of a single check without a run around it (CheckOptions, the prompts)
 DEFAULT_MODE = ROUNDING_MODE
+# the modes a run checks in by default (--modes, the GUI): optimistic is opt-in, as its approvals rest on assumptions
+# the code does not prove
+DEFAULT_MODES: Tuple[str, ...] = (ACCURATE, ROUNDING_MODE, RELAXED)
 ALLOWED: Dict[str, FrozenSet[str]] = {
     ACCURATE: frozenset(),
     ROUNDING_MODE: frozenset({ROUNDING}),

@@ -130,8 +130,8 @@ def blocker_resolution_command(
         request.log_level,
         "--hotspot-types",
         request.hotspot_types,
-        "--mode",
-        request.mode,
+        "--modes",
+        ",".join(request.modes),
     ]
     if request.connection:
         # the connection decides the backend and the model
