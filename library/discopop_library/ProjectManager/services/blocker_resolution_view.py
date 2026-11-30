@@ -34,7 +34,13 @@ from discopop_library.ProjectManager.services.llm_connection_view import (  # no
     manual_choice_note as manual_choice_note,
     resolve_connection as resolve_connection,
 )
-from discopop_library.BlockerResolution.modes import MODE_DESCRIPTIONS, MODES, mode_of_record, normalize
+from discopop_library.BlockerResolution.modes import (
+    MODE_DESCRIPTIONS,
+    MODES,
+    UNPROVEN_ASSUMPTIONS,
+    mode_of_record,
+    normalize,
+)
 from discopop_library.BlockerResolution.unsure import UNSURE_SUGGESTIONS_FILE, Fingerprint
 
 if TYPE_CHECKING:
@@ -585,6 +591,13 @@ def detail_text(
             for change in changes:
                 cited = ", ".join(str(e) for e in (change.get("evidence") or []))
                 lines.append("  " + str(change.get("reason") or "") + (" (" + cited + ")" if cited else ""))
+        unproven = [u for u in (record.get(UNPROVEN_ASSUMPTIONS) or []) if isinstance(u, dict)]
+        if unproven:
+            lines.append("")
+            lines.append("Unproven assumptions (the code does not show them; validate the results):")
+            for item in unproven:
+                cited = ", ".join(str(e) for e in (item.get("evidence") or []))
+                lines.append("  " + str(item.get("assumption") or "") + (" (" + cited + ")" if cited else ""))
         lines.append("")
         blockers = list(unsure.blockers) if unsure is not None else []
         justifications = [j for j in (record.get("justifications") or []) if isinstance(j, dict)]

@@ -320,7 +320,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         # Suggestion, Location, Blockers, Hotspot, State, Mode, Result differences, Tool calls, Review, Model
-        for column, width in enumerate((80, 130, 70, 75, 110, 200, 130, 75, 75, 120)):
+        for column, width in enumerate((80, 130, 70, 75, 110, 260, 130, 75, 75, 120)):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
             self.table.setColumnWidth(column, width)
         header.setStretchLastSection(True)

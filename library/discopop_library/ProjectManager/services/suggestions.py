@@ -23,7 +23,13 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from discopop_library.BlockerResolution.modes import CHANGES_OUTSIDE_BLOCKERS, MODE_DESCRIPTIONS, MODES, mode_of_record
+from discopop_library.BlockerResolution.modes import (
+    CHANGES_OUTSIDE_BLOCKERS,
+    MODE_DESCRIPTIONS,
+    MODES,
+    UNPROVEN_ASSUMPTIONS,
+    mode_of_record,
+)
 from discopop_library.BlockerResolution.modes import normalize as normalize_differences
 from discopop_library.HostpotLoader.HotspotLoaderArguments import HotspotLoaderArguments
 from discopop_library.HostpotLoader.HotspotType import HotspotType
@@ -83,6 +89,8 @@ class SuggestionInfo:
     agent_differences: str = ""
     # it changes code for problems that are no listed blockers (relaxed mode)
     agent_changes_outside: bool = False
+    # the assumptions of an optimistic approval which the code does not show
+    agent_unproven: Tuple[str, ...] = ()
 
     @property
     def location(self) -> str:
@@ -427,6 +435,9 @@ def _agent_approved(
         agent_mode=mode,
         agent_differences=(", ".join(kinds) or "none") if kinds is not None else "",
         agent_changes_outside=bool(marker.get(CHANGES_OUTSIDE_BLOCKERS)),
+        agent_unproven=tuple(
+            str(u.get("assumption") or "") for u in (marker.get(UNPROVEN_ASSUMPTIONS) or []) if isinstance(u, dict)
+        ),
     )
 
 
@@ -441,6 +452,8 @@ def agent_approved_note(info: SuggestionInfo) -> str:
         note += ", the results may differ by " + info.agent_differences
     if info.agent_changes_outside:
         note += ", it also changes code outside the loop for problems that are no listed blockers"
+    if info.agent_unproven:
+        note += ", it rests on assumptions the code does not show: " + "; ".join(info.agent_unproven)
     return note + "; it assumes: " + (info.agent_assumption or "(nothing stated)")
 
 

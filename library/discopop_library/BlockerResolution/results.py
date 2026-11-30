@@ -15,7 +15,7 @@ import shutil
 from typing import Any, Dict, List, Optional
 
 from discopop_library.BlockerResolution.check import STATE_APPROVED, Outcome
-from discopop_library.BlockerResolution.modes import CHANGES_OUTSIDE_BLOCKERS, mode_of_record
+from discopop_library.BlockerResolution.modes import CHANGES_OUTSIDE_BLOCKERS, UNPROVEN_ASSUMPTIONS, mode_of_record
 from discopop_library.BlockerResolution.unsure import Fingerprint, UnsureSuggestion
 
 FORMAT_VERSION = 1
@@ -112,6 +112,7 @@ class Results:
                 "result_differences": e.get("result_differences"),
                 "mode": e.get("mode") or mode_of_record(e),
                 CHANGES_OUTSIDE_BLOCKERS: bool(e.get(CHANGES_OUTSIDE_BLOCKERS)),
+                UNPROVEN_ASSUMPTIONS: list(e.get(UNPROVEN_ASSUMPTIONS) or []),
                 "verification": e.get("verification"),
                 "review": e.get("review"),
                 "backend": e.get("backend"),

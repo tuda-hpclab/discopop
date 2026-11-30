@@ -24,6 +24,7 @@ from discopop_library.BlockerResolution.answers import (
     AnswerError,
     Change,
     Justification,
+    UnprovenAssumption,
     cited_file,
     parse_check_answer,
     parse_review_answer,
@@ -32,6 +33,8 @@ from discopop_library.BlockerResolution.facts import SourceFiles
 from discopop_library.BlockerResolution.modes import (
     CHANGES_OUTSIDE_BLOCKERS,
     DEFAULT_MODE,
+    UNPROVEN_ALLOWED,
+    UNPROVEN_ASSUMPTIONS,
     WIDER_CHANGES,
     accepts,
     mode_of_approval,
@@ -104,6 +107,8 @@ class Outcome:
     justifications: List[Justification] = field(default_factory=list)
     # changes of an approval for problems which are no listed blockers (modes.WIDER_CHANGES only)
     changes: List[Change] = field(default_factory=list)
+    # assumptions of an approval the code does not show (modes.UNPROVEN_ALLOWED only)
+    unproven: List[UnprovenAssumption] = field(default_factory=list)
     # as declared by an approval: "none", or the kinds comma separated (modes.py)
     result_differences: Optional[str] = None
     # the mode the check ran in (the last one, if run.py tried several: see levels)
@@ -131,7 +136,7 @@ class Outcome:
         if self.state != STATE_APPROVED:
             return None
         kinds = normalize(self.result_differences)
-        return None if kinds is None else mode_of_approval(kinds, bool(self.changes))
+        return None if kinds is None else mode_of_approval(kinds, bool(self.changes), bool(self.unproven))
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -143,6 +148,7 @@ class Outcome:
             "justifications": [j.to_dict() for j in self.justifications],
             "changes": [c.to_dict() for c in self.changes],
             CHANGES_OUTSIDE_BLOCKERS: bool(self.changes),
+            UNPROVEN_ASSUMPTIONS: [u.to_dict() for u in self.unproven],
             "result_differences": self.result_differences,
             "mode": self.mode,
             "checked_mode": self.checked_mode,
@@ -381,7 +387,11 @@ def check_suggestion(
                     outcome.read_blocker_files = reading.verdict()
                     try:
                         answer = parse_check_answer(
-                            reply.text, len(suggestion.blockers), known_files, options.mode in WIDER_CHANGES
+                            reply.text,
+                            len(suggestion.blockers),
+                            known_files,
+                            options.mode in WIDER_CHANGES,
+                            options.mode in UNPROVEN_ALLOWED,
                         )
                         failure = ""
                     except AnswerError as error:
@@ -433,6 +443,7 @@ def check_suggestion(
                     outcome.assumption = answer.assumption
                     outcome.justifications = answer.justifications
                     outcome.changes = answer.changes
+                    outcome.unproven = answer.unproven
                     outcome.result_differences = answer.result_differences
                     declared = parse_differences(answer.result_differences)
                     if not accepts(options.mode, declared):
@@ -472,6 +483,7 @@ def check_suggestion(
     outcome.assumption = ""
     outcome.justifications = []
     outcome.changes = []
+    outcome.unproven = []
     outcome.result_differences = None
     outcome.read_blocker_files = None
     outcome.review = None
@@ -508,6 +520,7 @@ def _review(
         options.discopop_tools,
         options.mode,
         changes=outcome.changes,
+        unproven=outcome.unproven,
     )
     workspace = Workspace(project_root, files, ignore=options.ignore)
     try:

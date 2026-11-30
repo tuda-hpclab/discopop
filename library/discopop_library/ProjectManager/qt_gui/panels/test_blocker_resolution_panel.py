@@ -217,6 +217,7 @@ def test_defaults(panel: BlockerResolutionPanel) -> None:
         "accurate",
         "rounding",
         "relaxed",
+        "optimistic",
     ]
     assert panel.tools_check.text() == "Give the agent DiscoPoP's data (MCP)"
     assert panel.header.chip.text() == "No unsure suggestions" and panel.header.chip.level == widgets.CHIP_IDLE

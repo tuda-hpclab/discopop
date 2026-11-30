@@ -58,7 +58,7 @@ NO_SUGGESTIONS_TEXT = "No suggestions yet. Run pattern detection to find paralle
 NO_MATCH_TEXT = "No suggestion matches the filter."
 _MISSING = "—"
 _SORT_ROLE = Qt.ItemDataRole.UserRole + 1
-_APPROVAL_TYPE_WIDTH = 210
+_APPROVAL_TYPE_WIDTH = 230
 
 _Index = Any  # QModelIndex or QPersistentModelIndex
 

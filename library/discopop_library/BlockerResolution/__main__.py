@@ -64,8 +64,10 @@ def parse_args() -> BlockerResolutionArguments:
     parser.add_argument("--llm-config", default=None, help="Alternative LLM configuration file.")
     parser.add_argument("--mode", choices=MODES, default=None, help="How far the results of an approval may differ "
                         "from the sequential program: accurate (identical), rounding (floating-point operations in "
-                        "another order) or relaxed (also other random numbers of the same distributions, another order "
-                        "of elements nothing depends on, another choice on ties). Every approval declares its "
+                        "another order), relaxed (also other random numbers of the same distributions, another order "
+                        "of elements nothing depends on, another choice on ties, changes outside the blockers) or "
+                        "optimistic (as relaxed, and an approval may rest on assumptions the code does not prove, "
+                        "listed in its unproven_assumptions; validate its results). Every approval declares its "
                         "differences and is marked with the mode they fit in. Default: " + DEFAULT_MODE)
     parser.add_argument("--no-escalate-yes", dest="escalate_yes", action="store_false", help="Check the hot loops "
                         "(hotspot type YES) in the mode of --mode only. By default they are checked in each mode from "

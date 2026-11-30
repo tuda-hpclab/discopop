@@ -66,6 +66,7 @@ def test_placeholders_which_are_missing_or_unknown() -> None:
         "allowed_differences",
         "result_differences_format",
         "change_scope",
+        "proof_rule",
         "blockers",
     ]
     assert unknown_placeholders("check", "{description} {blockers} {code} {patch} {x_y}") == ["patch", "x_y"]

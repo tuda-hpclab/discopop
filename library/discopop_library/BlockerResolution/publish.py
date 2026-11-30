@@ -23,7 +23,7 @@ import shutil
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
-from discopop_library.BlockerResolution.modes import CHANGES_OUTSIDE_BLOCKERS, mode_of_record
+from discopop_library.BlockerResolution.modes import CHANGES_OUTSIDE_BLOCKERS, UNPROVEN_ASSUMPTIONS, mode_of_record
 from discopop_library.BlockerResolution.results import APPROVED_DIR, APPROVED_FILE
 from discopop_library.BlockerResolution.unsure import UNSURE_SUGGESTIONS_FILE, Fingerprint
 
@@ -113,6 +113,7 @@ def publish_approved(dot_dp_path: str, ids: Optional[Sequence[int]] = None) -> P
                 k: entry.get(k)
                 for k in ("assumption", "result_differences", CHANGES_OUTSIDE_BLOCKERS, "review", "backend", "model")
             },
+            UNPROVEN_ASSUMPTIONS: list(entry.get(UNPROVEN_ASSUMPTIONS) or []),
             # the mode the declared differences fit in (approvals of older runs have none stored)
             "mode": entry.get("mode") or mode_of_record(entry),
         }

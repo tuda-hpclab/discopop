@@ -332,7 +332,7 @@ shared node cache that may download remote nodes (MPI) inside the loop, and
 would draw correlated numbers. `relaxed` is no free pass: the draws must stay
 independent and from the same distributions.)
 
-**Changes outside the blockers** (`relaxed` only, `modes.WIDER_CHANGES`). The
+**Changes outside the blockers** (`relaxed` and `optimistic`, `modes.WIDER_CHANGES`). The
 blockers come from one profiled run (one MPI rank, one thread), so a loop can need
 more than they show; on relearn the original program parallelizes the main loop with
 a critical section in a callee (`NodeCache::download_children`) and per-thread
@@ -341,9 +341,23 @@ agent may change code no blocker covers, in callees or before / after the loop,
 listing each change in `"changes"` (reason, `path:line`); the placeholder
 `{change_scope}` states the rule, without proposing a remedy for the loop, and the file gate counts
 these citations. In the other modes a non-empty `"changes"` is sent back. Such an
-approval is `relaxed` whatever its declared differences (`mode_of_approval`), since
+approval is at least `relaxed` whatever its declared differences (`mode_of_approval`), since
 the change was not allowed in the stricter modes and reaches every caller of the
 changed code, which the reviewer checks.
+
+**Unproven assumptions** (`optimistic` only, `modes.UNPROVEN_ALLOWED`). The
+stricter modes demand that every point be shown from the code; on relearn that
+rejects the main Barnes-Hut loop for properties the code can neither prove nor
+refute. `optimistic` lets the agent approve under assumptions about the program,
+its inputs or its environment that nothing in the code contradicts, listed in
+`"unproven_assumptions"` (assumption, `path:line`); the placeholder `{proof_rule}`
+replaces the strict rules of both prompts ("Rejection is the default ...",
+"unproven aliasing ... mean: reject"; the reviewer: "backed by the code"). The
+prompts give no example of such an assumption, so as not to steer the agent to one.
+In the other modes a non-empty list is sent back; such an approval is `optimistic`
+whatever its declared differences. Wrong approvals are expected in this mode: the
+validation of the results (`validate.sh`, the user) filters them, which is why its
+approvals are marked and filterable like every mode.
 
 **Climbing the modes for hot loops.** A loop of hotspot type YES is checked in each
 mode from `accurate` up to `--mode` until one approves (`run._check_in_modes`), so an
@@ -394,7 +408,8 @@ in the workspace:
   "blockers": [ { "index": 1, "justification": "...", "evidence": ["file:line"] } ],
   "assumption": "for approved",
   "result_differences": "none, or the kinds the mode allows (a list if several), for approved",
-  "changes": [ { "reason": "...", "evidence": ["file:line"] } ]  (relaxed only)
+  "changes": [ { "reason": "...", "evidence": ["file:line"] } ]  (relaxed, optimistic)
+  "unproven_assumptions": [ { "assumption": "...", "evidence": ["file:line"] } ]  (optimistic only)
 }
 ```
 

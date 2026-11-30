@@ -94,6 +94,18 @@ class Change:
 
 
 @dataclass
+class UnprovenAssumption:
+    """an assumption an approval rests on which the code does not show (allowed in the modes of
+    modes.UNPROVEN_ALLOWED)"""
+
+    assumption: str
+    evidence: List[str]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"assumption": self.assumption, "evidence": list(self.evidence)}
+
+
+@dataclass
 class CheckAnswer:
     verdict: str
     reason: str = ""
@@ -102,6 +114,7 @@ class CheckAnswer:
     # as stored: "none", or the declared kinds comma separated (modes.differences_text)
     result_differences: Optional[str] = None
     changes: List[Change] = field(default_factory=list)
+    unproven: List[UnprovenAssumption] = field(default_factory=list)
 
 
 @dataclass
@@ -128,10 +141,15 @@ def _text(value: Any) -> str:
 
 
 def parse_check_answer(
-    text: str, blocker_count: int, known_files: Optional[Collection[str]] = None, allow_changes: bool = False
+    text: str,
+    blocker_count: int,
+    known_files: Optional[Collection[str]] = None,
+    allow_changes: bool = False,
+    allow_unproven: bool = False,
 ) -> CheckAnswer:
     """known_files: the paths the agent was shown; evidence has to cite a line of one of them. allow_changes: whether
-    "changes" (for problems which are no listed blockers) may be given; otherwise a non-empty list is sent back."""
+    "changes" (for problems which are no listed blockers) may be given; allow_unproven: whether
+    "unproven_assumptions" may be given; otherwise a non-empty list is sent back."""
     obj = _answer_object(text, "verdict")
     verdict = _text(obj.get("verdict")).lower()
     if verdict not in VERDICTS:
@@ -207,6 +225,28 @@ def parse_check_answer(
             else:
                 changes.append(Change(reason, evidence))
 
+    unproven: List[UnprovenAssumption] = []
+    raw_unproven = obj.get("unproven_assumptions")
+    entries = [u for u in (raw_unproven if isinstance(raw_unproven, list) else []) if u]
+    if entries and not allow_unproven:
+        problems.append(
+            'This mode allows no unproven assumptions ("unproven_assumptions" must be empty): show every point from '
+            "the code, or reject."
+        )
+    elif entries:
+        for number, item in enumerate(entries, start=1):
+            assumed = _text(item.get("assumption")) if isinstance(item, dict) else ""
+            evidence = _cited_lines(item.get("evidence"), known_files) if isinstance(item, dict) else []
+            if not assumed or not evidence:
+                problems.append(
+                    "Unproven assumption "
+                    + str(number)
+                    + ' needs an "assumption" and "evidence" citing the lines it concerns of the files shown, as '
+                    "path:line."
+                )
+            else:
+                unproven.append(UnprovenAssumption(assumed, evidence))
+
     if problems:
         raise AnswerError(
             "The approval is incomplete:\n"
@@ -221,6 +261,7 @@ def parse_check_answer(
         justifications=[justifications[i] for i in range(1, blocker_count + 1)],
         result_differences=result_differences,
         changes=changes,
+        unproven=unproven,
     )
 
 

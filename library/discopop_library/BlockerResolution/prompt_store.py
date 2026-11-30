@@ -45,6 +45,10 @@ TEMPLATES: Tuple[Template, ...] = (
             ("allowed_differences", "how the results may differ from the sequential program in the mode of the run"),
             ("result_differences_format", 'the values "result_differences" may take in the mode of the run'),
             ("change_scope", "which changes an approval may make in the mode of the run"),
+            (
+                "proof_rule",
+                "what an approval has to show from the code, and what it may assume, in the mode of the run",
+            ),
             ("description", "the suggestion: location and the directive DiscoPoP would suggest without the blockers"),
             ("blockers", "the blockers in words, with the lines and the data involved"),
             ("code", "the loop and the code around every blocker, with line numbers"),
@@ -63,8 +67,13 @@ TEMPLATES: Tuple[Template, ...] = (
             ("assumption", "the assumption the approval states"),
             ("allowed_differences", "how the results may differ from the sequential program in the mode of the run"),
             ("change_scope", "which changes an approval may make in the mode of the run"),
+            ("proof_rule", "what the justifications have to rest on in the mode of the run"),
             ("result_differences", 'how the results may differ, as the approval declares: "none" or the kinds'),
-            ("justifications", "the justification of every blocker, with its evidence"),
+            (
+                "justifications",
+                "the justification of every blocker, with its evidence, the changes outside the "
+                "blockers and the unproven assumptions",
+            ),
             ("discopop_tools", "which of DiscoPoP's data the agent can query, or that it cannot in this run"),
         ),
     ),

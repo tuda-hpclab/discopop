@@ -41,24 +41,32 @@ DIFFERENCE_DESCRIPTIONS: Dict[str, str] = {
 ACCURATE = "accurate"
 ROUNDING_MODE = "rounding"
 RELAXED = "relaxed"
+OPTIMISTIC = "optimistic"
 # from strict to wide; each accepts what the one before accepts
-MODES: Tuple[str, ...] = (ACCURATE, ROUNDING_MODE, RELAXED)
+MODES: Tuple[str, ...] = (ACCURATE, ROUNDING_MODE, RELAXED, OPTIMISTIC)
 DEFAULT_MODE = ROUNDING_MODE
 ALLOWED: Dict[str, FrozenSet[str]] = {
     ACCURATE: frozenset(),
     ROUNDING_MODE: frozenset({ROUNDING}),
     RELAXED: frozenset(DIFFERENCE_KINDS),
+    OPTIMISTIC: frozenset(DIFFERENCE_KINDS),
 }
 MODE_DESCRIPTIONS: Dict[str, str] = {
     ACCURATE: "identical results",
     ROUNDING_MODE: "identical results up to rounding",
     RELAXED: "results that may differ by rounding, random numbers, order or ties; changes outside the blockers",
+    OPTIMISTIC: "as relaxed, and approvals may rest on assumptions the code does not prove; validate the results",
 }
 # the modes in which an approval may change code for problems which are not listed blockers (e.g. synchronizing shared
 # state in a called function, seeding per-thread generators): listed in the answer's "changes"
-WIDER_CHANGES: FrozenSet[str] = frozenset({RELAXED})
+WIDER_CHANGES: FrozenSet[str] = frozenset({RELAXED, OPTIMISTIC})
 # the record field of an approval which made such changes
 CHANGES_OUTSIDE_BLOCKERS = "changes_outside_blockers"
+# the modes in which an approval may rest on assumptions the code does not prove (the answer's "unproven_assumptions");
+# their approvals are only as good as the validation of their results
+UNPROVEN_ALLOWED: FrozenSet[str] = frozenset({OPTIMISTIC})
+# the record field listing them ({"assumption", "evidence"} each)
+UNPROVEN_ASSUMPTIONS = "unproven_assumptions"
 
 
 class DifferencesError(ValueError):
@@ -114,11 +122,13 @@ def mode_of(kinds: Iterable[str]) -> str:
     return RELAXED
 
 
-def mode_of_approval(kinds: Iterable[str], changes_outside_blockers: bool) -> str:
-    """the strictest mode which accepts the kinds and, if the approval made them, changes outside the blockers"""
+def mode_of_approval(kinds: Iterable[str], changes_outside_blockers: bool, unproven_assumptions: bool = False) -> str:
+    """the strictest mode which accepts the kinds and, if the approval made them, changes outside the blockers and
+    assumptions the code does not prove"""
     mode = mode_of(kinds)
-    if changes_outside_blockers and mode not in WIDER_CHANGES:
-        return next(m for m in MODES if m in WIDER_CHANGES)
+    for needed, modes in ((changes_outside_blockers, WIDER_CHANGES), (unproven_assumptions, UNPROVEN_ALLOWED)):
+        if needed and mode not in modes:
+            mode = next(m for m in MODES if m in modes and MODES.index(m) >= MODES.index(mode))
     return mode
 
 
@@ -127,7 +137,9 @@ def mode_of_record(record: Dict[str, Any]) -> Optional[str]:
     differences and whether it changed code outside the blockers decide; None if it declares no differences that can
     be read"""
     kinds = normalize(record.get("result_differences"))
-    return None if kinds is None else mode_of_approval(kinds, bool(record.get(CHANGES_OUTSIDE_BLOCKERS)))
+    if kinds is None:
+        return None
+    return mode_of_approval(kinds, bool(record.get(CHANGES_OUTSIDE_BLOCKERS)), bool(record.get(UNPROVEN_ASSUMPTIONS)))
 
 
 def accepts(mode: str, kinds: Iterable[str]) -> bool:
@@ -167,7 +179,13 @@ def allowed_text(mode: str) -> str:
     lines.append("Never allowed: lost updates, data races and undefined behaviour.")
     if forbidden:
         lines.append("Not allowed here either: " + "; ".join(DIFFERENCE_DESCRIPTIONS[k] for k in forbidden) + ".")
-    if allowed - {ROUNDING}:
+    if mode in UNPROVEN_ALLOWED:
+        lines.append(
+            "A difference is only allowed if the program's results do not depend on it. Restructuring the code "
+            "(e.g. per-thread buffers merged in iteration order) to avoid a difference is always better than "
+            "declaring it."
+        )
+    elif allowed - {ROUNDING}:
         lines.append(
             "A difference is only allowed if the code shows that the program's results do not depend on it: e.g. "
             "nothing reads the order that changes, or every draw stays independent and from the same distribution. "
@@ -192,10 +210,65 @@ def scope_text(mode: str) -> str:
             'List every such change in "changes", with its lines and why the loop needs it. Such a change affects',
             "every caller of the changed code: show that the rest of the program keeps its results (within the",
             "allowed differences) and stays free of races.",
+            "The size of a change is no reason to reject: reject only if you cannot show it correct.",
         ]
     else:
         lines += ["", 'Leave "changes" empty: changes for problems that are not listed blockers are not allowed here.']
     return "\n".join(lines)
+
+
+def proof_rule_text(mode: str) -> str:
+    """what an approval has to show, for the check (placeholder {proof_rule} of check.md)"""
+    if mode not in UNPROVEN_ALLOWED:
+        return "\n".join(
+            [
+                "**Rejection is the default.** A wrong approval makes the program compute wrong",
+                'results; a rejection only costs a missed speedup. "unsure" counts as a rejection.',
+                "Approve only if you can show every point below from the code. If you would write",
+                '"probably" or "usually", reject. The assumption of an approval may only contain what',
+                "you showed from the code or what the sequential program already requires: unproven",
+                "aliasing, sizes or input properties mean: reject.",
+            ]
+        )
+    return "\n".join(
+        [
+            "**Optimistic mode.** Every approval is validated afterwards: the program is run, its",
+            "results are checked, and the user decides whether to use it. A wrong approval costs a",
+            "failed validation; a missed parallelization costs the speedup.",
+            "",
+            'Reject what the code shows to be wrong; "unsure" counts as a rejection. Show from the',
+            "code what you can. Where the code leaves a point below open, you may approve under an",
+            "assumption about the program, its inputs or its environment, if the parallel loop is",
+            "correct whenever it holds and nothing in the code contradicts it. List every such",
+            'assumption in "unproven_assumptions", with the lines it concerns:',
+            "",
+            '    "unproven_assumptions": [{"assumption": "what you assume", "evidence": ["path:line"]}]',
+            "",
+            "An approval that relies on an assumption it does not list is wrong.",
+        ]
+    )
+
+
+def review_proof_rule_text(mode: str) -> str:
+    """what the review demands of the justifications (placeholder {proof_rule} of review.md)"""
+    if mode not in UNPROVEN_ALLOWED:
+        return "\n".join(
+            [
+                "- Every justification is backed by the code, not by typical inputs.",
+                "- The assumption is proven by the code or required by the sequential program.",
+                "  Unverifiable aliasing, sizes or input properties mean disagree.",
+            ]
+        )
+    return "\n".join(
+        [
+            "- Every justification is backed by the code, or by an assumption listed under",
+            '  "Unproven assumptions" in the approval. This mode accepts such an assumption if',
+            "  nothing in the code contradicts it: the results are validated afterwards by running",
+            "  the program. Disagree if the code contradicts a listed assumption, or if the approval",
+            "  relies on one it does not list.",
+            "- The parallel loop is correct whenever the listed assumptions hold.",
+        ]
+    )
 
 
 def answer_format_text(mode: str) -> str:

@@ -191,7 +191,7 @@ def _warn_about_custom_templates(prompt_dir: Optional[str]) -> None:
         missing = [
             p
             for p in missing_placeholders(name, effective_template(name, prompt_dir))
-            if p in ("allowed_differences", "result_differences_format", "change_scope")
+            if p in ("allowed_differences", "result_differences_format", "change_scope", "proof_rule")
         ]
         if missing:
             message = (

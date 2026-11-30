@@ -20,6 +20,7 @@ import pytest
 
 from discopop_library.BlockerResolution.answers import AnswerError, Justification, parse_check_answer
 from discopop_library.BlockerResolution.facts import SourceFiles
+from discopop_library.BlockerResolution.modes import ladder, mode_of_approval, mode_of_record, review_proof_rule_text
 from discopop_library.BlockerResolution.check import (
     STATE_APPROVED,
     STATE_FAILED,
@@ -332,16 +333,20 @@ def test_an_unknown_difference_is_sent_back(project: Project) -> None:
     assert "speed" in agent.prompts[1]
 
 
-@pytest.mark.parametrize("mode", ["accurate", "rounding", "relaxed"])
+@pytest.mark.parametrize("mode", ["accurate", "rounding", "relaxed", "optimistic"])
 def test_the_prompt_states_the_rule_of_the_mode(project: Project, mode: str) -> None:
     agent = ScriptedAgent([json_answer(verdict="unsure", reason="?")])
     run(project, agent, options=CheckOptions(mode=mode))
     prompt = agent.prompts[0]
     assert "{allowed_differences}" not in prompt and "{result_differences_format}" not in prompt
     assert ("**rounding**" in prompt) == (mode != "accurate")
-    assert ("**random**" in prompt) == (mode == "relaxed")
+    assert ("**random**" in prompt) == (mode in ("relaxed", "optimistic"))
     assert ("must be identical" in prompt) == (mode == "accurate")
     assert "lost updates" in prompt
+    assert "{proof_rule}" not in prompt
+    assert ("Rejection is the default" in prompt) == (mode != "optimistic")
+    assert ("unproven_assumptions" in prompt) == (mode == "optimistic")
+    assert ("The size of a change is no reason to reject" in prompt) == (mode in ("relaxed", "optimistic"))
 
 
 def test_the_projects_own_prompts_are_used(project: Project, tmp_path: Path) -> None:
@@ -508,3 +513,68 @@ def test_a_change_needs_a_reason_and_evidence(project: Project) -> None:
     # an empty list is no change, in any mode
     empty = json_answer(**{**approval(), "changes": []})
     assert parse_check_answer(empty, 1, ["code.cpp"]).changes == []
+
+
+def _with_unproven(**fields: Any) -> str:
+    """an approval which rests on an assumption the code does not show"""
+    unproven = {"assumption": "the input holds no duplicates", "evidence": ["code.cpp:8"]}
+    return json_answer(**{**approval(), "unproven_assumptions": [unproven], **fields})
+
+
+def test_optimistic_allows_unproven_assumptions_and_marks_the_approval(project: Project) -> None:
+    reviewer = ScriptedAgent([AGREE])
+    agent = ScriptedAgent([edits(APPROVED_SOURCE, _with_unproven())])
+    outcome = run(project, agent, reviewer, CheckOptions(mode="optimistic"))
+    assert outcome.state == STATE_APPROVED
+    assert [u.assumption for u in outcome.unproven] == ["the input holds no duplicates"]
+    # identical results, but an assumption the stricter modes do not allow: the approval is optimistic
+    assert outcome.result_differences == "none" and outcome.mode == "optimistic"
+    record = outcome.to_dict()
+    assert record["unproven_assumptions"] == [
+        {"assumption": "the input holds no duplicates", "evidence": ["code.cpp:8"]}
+    ]
+    assert mode_of_record(record) == "optimistic"
+    assert "Unproven assumptions (the code does not show them):" in reviewer.prompts[0]
+    assert "the input holds no duplicates (code.cpp:8)" in reviewer.prompts[0]
+    assert "relies on one it does not list" in reviewer.prompts[0]
+
+
+def test_an_optimistic_check_without_unproven_assumptions_keeps_the_stricter_mode(project: Project) -> None:
+    outcome = run(project, ScriptedAgent([approve()]), ScriptedAgent([AGREE]), CheckOptions(mode="optimistic"))
+    assert outcome.state == STATE_APPROVED and outcome.mode == "accurate"
+
+
+@pytest.mark.parametrize("mode", ["accurate", "rounding", "relaxed"])
+def test_the_stricter_modes_send_unproven_assumptions_back(project: Project, mode: str) -> None:
+    agent = ScriptedAgent([edits(APPROVED_SOURCE, _with_unproven()), json_answer(verdict="rejected", reason="no")])
+    outcome = run(project, agent, ScriptedAgent([AGREE]), CheckOptions(mode=mode))
+    assert '"unproven_assumptions" must be empty' in agent.prompts[1]
+    assert outcome.state == STATE_REJECTED and outcome.unproven == []
+
+
+def test_an_unproven_assumption_needs_evidence() -> None:
+    answer = json_answer(**{**approval(), "unproven_assumptions": [{"assumption": "x", "evidence": []}]})
+    with pytest.raises(AnswerError, match="Unproven assumption 1 needs"):
+        parse_check_answer(answer, 1, ["code.cpp"], allow_unproven=True)
+
+
+def test_the_optimistic_prompts_give_no_example_of_an_assumption(project: Project) -> None:
+    # the agent finds its assumptions itself: the prompts name none, e.g. that random draws stay independent
+    agent = ScriptedAgent([json_answer(verdict="unsure", reason="?")])
+    run(project, agent, options=CheckOptions(mode="optimistic"))
+    assert "independent" not in agent.prompts[0]
+    assert "independent" not in review_proof_rule_text("optimistic")
+
+
+@pytest.mark.parametrize(
+    "kinds, outside, unproven, mode",
+    [
+        ((), False, False, "accurate"),
+        (("rounding",), True, False, "relaxed"),
+        ((), False, True, "optimistic"),
+        (("ties",), True, True, "optimistic"),
+    ],
+)
+def test_the_mode_of_an_approval(kinds: Any, outside: bool, unproven: bool, mode: str) -> None:
+    assert mode_of_approval(kinds, outside, unproven) == mode
+    assert ladder("optimistic") == ["accurate", "rounding", "relaxed", "optimistic"]

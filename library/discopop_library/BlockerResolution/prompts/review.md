@@ -27,7 +27,7 @@ relative to it. You can read all of it. Do not change anything or run commands.
 **Disagreement is the default.** A wrong approval makes the program compute wrong
 results; a disagreement only costs a missed speedup. Agree only if all of this holds:
 
-- Every justification is backed by the code, not by typical inputs.
+{proof_rule}
 - The results are correct by the rule in "Allowed result differences" below.
 - The whole loop is safe, not only the blockers: indirect indices, aliasing
   pointers, writes to globals or statics, calls with side effects, jumps out of the
@@ -40,8 +40,6 @@ results; a disagreement only costs a missed speedup. Agree only if all of this h
   variable read after the loop has `lastprivate` and its last
   iteration always writes it; no floating-point reduction decides a comparison or
   branch.
-- The assumption is proven by the code or required by the sequential program.
-  Unverifiable aliasing, sizes or input properties mean disagree.
 - Every change is needed and explained, including what it means for the code that
   uses the changed data, and stays within the scope in "Allowed changes" below.
 - "result_differences" is right: it names every kind of difference the parallel
