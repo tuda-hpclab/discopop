@@ -18,17 +18,28 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
-from discopop_library.BlockerResolution.publish import published_ids
+from discopop_library.BlockerResolution.modes import mode_of_record
+from discopop_library.BlockerResolution.publish import marker_of, published_ids
 from discopop_library.BlockerResolution.unsure import UNSURE_SUGGESTIONS_FILE
 
 
-def add_published_approvals(detection_result: Any, dot_dp_path: str, logger: logging.Logger) -> List[int]:
-    """Add the published approvals to ``detection_result.patterns.do_all`` (in memory only); returns their ids."""
+def add_published_approvals(
+    detection_result: Any, dot_dp_path: str, logger: logging.Logger, modes: Optional[Sequence[str]] = None
+) -> List[int]:
+    """Add the published approvals to ``detection_result.patterns.do_all`` (in memory only); returns their ids.
+    ``modes``: only the approvals of these modes (by their declared result differences), None for all."""
     from discopop_explorer.pattern_detectors.do_all_detector import DoAllInfo
 
     ids = published_ids(dot_dp_path)
+    if modes is not None:
+        left_out = [i for i in ids if mode_of_record(marker_of(dot_dp_path, i) or {}) not in modes]
+        if left_out:
+            logger.info(
+                "Agent-approved suggestions not of the modes " + ",".join(modes) + ", not included: " + str(left_out)
+            )
+        ids = [i for i in ids if i not in left_out]
     if not ids:
         return []
     path = os.path.join(dot_dp_path, UNSURE_SUGGESTIONS_FILE)

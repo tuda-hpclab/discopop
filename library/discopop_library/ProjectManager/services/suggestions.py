@@ -21,8 +21,10 @@ import os
 import threading
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from discopop_library.BlockerResolution.modes import CHANGES_OUTSIDE_BLOCKERS, MODE_DESCRIPTIONS, MODES, mode_of_record
+from discopop_library.BlockerResolution.modes import normalize as normalize_differences
 from discopop_library.HostpotLoader.HotspotLoaderArguments import HotspotLoaderArguments
 from discopop_library.HostpotLoader.HotspotType import HotspotType
 from discopop_library.HostpotLoader.hostpot_loader import run as load_hotspots
@@ -49,6 +51,13 @@ AGENT_APPROVED_MARKER = "agent_approved.json"
 AGENT_APPROVED_SUFFIX = " (agent-approved)"
 AGENT_APPROVED_NOTE = "approved by an LLM agent, not by DiscoPoP's analysis"
 
+# the origin filter of the suggestion tables: DiscoPoP's own suggestions, or the approvals of the blocker resolution,
+# all of them or those of one mode (BlockerResolution/modes.py)
+ORIGIN_ALL = "All origins"
+ORIGIN_DISCOPOP = "DiscoPoP"
+ORIGIN_AGENT = "Agent-approved"
+ORIGIN_AGENT_MODE = "Agent-approved: "
+
 _HOTNESS_NAMES = {HotspotType.YES: "YES", HotspotType.MAYBE: "MAYBE", HotspotType.NO: "NO"}
 
 
@@ -69,6 +78,11 @@ class SuggestionInfo:
     # published by the blocker resolution: it rests on this assumption of an LLM agent, not on DiscoPoP's analysis
     agent_approved: bool = False
     agent_assumption: str = ""
+    # of an approval: how far its results may differ (modes.py), "" if its marker does not say
+    agent_mode: str = ""
+    agent_differences: str = ""
+    # it changes code for problems that are no listed blockers (relaxed mode)
+    agent_changes_outside: bool = False
 
     @property
     def location(self) -> str:
@@ -394,9 +408,12 @@ def _agent_approved(
         end_line = region["end_line"]
     file_path = file_mapping.get(file_id, "")
     pattern_type = str(entry.get("type") or "do_all")
+    kinds = normalize_differences(marker.get("result_differences"))
+    mode = str(marker.get("mode") or "") or (mode_of_record(marker) or "")
+    suffix = AGENT_APPROVED_SUFFIX if not mode else AGENT_APPROVED_SUFFIX[:-1] + ", " + mode + ")"
     return SuggestionInfo(
         id=suggestion_id,
-        pattern_type=PATTERN_TYPE_NAMES.get(pattern_type, pattern_type) + AGENT_APPROVED_SUFFIX,
+        pattern_type=PATTERN_TYPE_NAMES.get(pattern_type, pattern_type) + suffix,
         file_name=os.path.basename(file_path),
         file_path=file_path,
         start_line=start_line,
@@ -407,6 +424,9 @@ def _agent_approved(
         outside_files=tuple(outside.get(suggestion_id, ())),
         agent_approved=True,
         agent_assumption=str(marker.get("assumption") or ""),
+        agent_mode=mode,
+        agent_differences=(", ".join(kinds) or "none") if kinds is not None else "",
+        agent_changes_outside=bool(marker.get(CHANGES_OUTSIDE_BLOCKERS)),
     )
 
 
@@ -414,7 +434,38 @@ def agent_approved_note(info: SuggestionInfo) -> str:
     """The note of a suggestion an LLM agent approved (empty for all others)."""
     if not info.agent_approved:
         return ""
-    return AGENT_APPROVED_NOTE + "; it assumes: " + (info.agent_assumption or "(nothing stated)")
+    note = AGENT_APPROVED_NOTE
+    if info.agent_mode:
+        note += "; mode " + info.agent_mode + " (" + MODE_DESCRIPTIONS.get(info.agent_mode, "") + ")"
+    if info.agent_differences and info.agent_differences != "none":
+        note += ", the results may differ by " + info.agent_differences
+    if info.agent_changes_outside:
+        note += ", it also changes code outside the loop for problems that are no listed blockers"
+    return note + "; it assumes: " + (info.agent_assumption or "(nothing stated)")
+
+
+def origin_of(info: SuggestionInfo) -> str:
+    """the origin filter choice a suggestion belongs to most narrowly"""
+    if not info.agent_approved:
+        return ORIGIN_DISCOPOP
+    return ORIGIN_AGENT_MODE + info.agent_mode if info.agent_mode else ORIGIN_AGENT
+
+
+def origin_choices(infos: Sequence[SuggestionInfo]) -> List[str]:
+    """The choices of the origin filter for ``infos``: all, DiscoPoP's own, the approvals and each mode present.
+    Only all if every suggestion is DiscoPoP's: there is nothing to tell apart then."""
+    if not any(info.agent_approved for info in infos):
+        return [ORIGIN_ALL]
+    modes = {info.agent_mode for info in infos if info.agent_approved and info.agent_mode}
+    return [ORIGIN_ALL, ORIGIN_DISCOPOP, ORIGIN_AGENT] + [ORIGIN_AGENT_MODE + m for m in MODES if m in modes]
+
+
+def matches_origin(info: SuggestionInfo, choice: str) -> bool:
+    if choice in ("", ORIGIN_ALL):
+        return True
+    if choice == ORIGIN_AGENT:
+        return info.agent_approved
+    return origin_of(info) == choice
 
 
 def suggestion_detail_fields(info: SuggestionInfo) -> List[Tuple[str, str]]:

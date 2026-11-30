@@ -16,6 +16,14 @@ from dataclasses import dataclass, field
 from typing import Any, Collection, Dict, List, Optional
 
 from discopop_library.PatchRepair.llm_backends.base import iter_json_objects
+from discopop_library.BlockerResolution.modes import (
+    DIFFERENCE_KINDS,
+    NO_DIFFERENCES as NO_DIFFERENCES,
+    ROUNDING as ROUNDING,
+    DifferencesError,
+    differences_text,
+    parse_differences,
+)
 
 APPROVED = "approved"
 REJECTED = "rejected"
@@ -25,12 +33,6 @@ VERDICTS = (APPROVED, REJECTED, UNSURE)
 AGREE = "agree"
 DISAGREE = "disagree"
 REVIEW_VERDICTS = (AGREE, DISAGREE)
-
-# how the results of the parallel program may differ from the sequential one, as declared by an approval
-NO_DIFFERENCES = "none"
-# only through the order of floating-point operations, i.e. the results are the same in exact arithmetic
-ROUNDING = "rounding"
-RESULT_DIFFERENCES = (NO_DIFFERENCES, ROUNDING)
 
 
 # a cited line: path:line or path:first-last
@@ -81,12 +83,25 @@ class Justification:
 
 
 @dataclass
+class Change:
+    """a change for a problem which is no listed blocker (allowed in the modes of modes.WIDER_CHANGES)"""
+
+    reason: str
+    evidence: List[str]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"reason": self.reason, "evidence": list(self.evidence)}
+
+
+@dataclass
 class CheckAnswer:
     verdict: str
     reason: str = ""
     assumption: str = ""
     justifications: List[Justification] = field(default_factory=list)
+    # as stored: "none", or the declared kinds comma separated (modes.differences_text)
     result_differences: Optional[str] = None
+    changes: List[Change] = field(default_factory=list)
 
 
 @dataclass
@@ -112,8 +127,11 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def parse_check_answer(text: str, blocker_count: int, known_files: Optional[Collection[str]] = None) -> CheckAnswer:
-    """known_files: the paths the agent was shown; evidence has to cite a line of one of them"""
+def parse_check_answer(
+    text: str, blocker_count: int, known_files: Optional[Collection[str]] = None, allow_changes: bool = False
+) -> CheckAnswer:
+    """known_files: the paths the agent was shown; evidence has to cite a line of one of them. allow_changes: whether
+    "changes" (for problems which are no listed blockers) may be given; otherwise a non-empty list is sent back."""
     obj = _answer_object(text, "verdict")
     verdict = _text(obj.get("verdict")).lower()
     if verdict not in VERDICTS:
@@ -130,12 +148,18 @@ def parse_check_answer(text: str, blocker_count: int, known_files: Optional[Coll
     if not assumption:
         problems.append('An approval must state the assumption it rests on ("assumption").')
 
-    result_differences = _text(obj.get("result_differences")).lower()
-    if result_differences not in RESULT_DIFFERENCES:
+    result_differences = ""
+    try:
+        result_differences = differences_text(parse_differences(obj.get("result_differences")))
+    except DifferencesError as error:
         problems.append(
-            'An approval must state how the results may differ from the sequential program ("result_differences": '
-            + " or ".join('"' + d + '"' for d in RESULT_DIFFERENCES)
-            + ")."
+            'An approval must state how the results may differ from the sequential program ("result_differences": "'
+            + NO_DIFFERENCES
+            + '" or the kinds that apply, of '
+            + ", ".join('"' + d + '"' for d in DIFFERENCE_KINDS)
+            + "): "
+            + str(error)
+            + "."
         )
 
     justifications: Dict[int, Justification] = {}
@@ -162,6 +186,27 @@ def parse_check_answer(text: str, blocker_count: int, known_files: Optional[Coll
     if unknown:
         problems.append("There is no blocker " + ", ".join(str(i) for i in unknown) + ".")
 
+    changes: List[Change] = []
+    raw_changes = obj.get("changes")
+    entries = [c for c in (raw_changes if isinstance(raw_changes, list) else []) if c]
+    if entries and not allow_changes:
+        problems.append(
+            'This mode allows no changes for problems that are not listed blockers ("changes" must be empty): '
+            "resolve the blockers within the loop and the code of the blockers, or reject."
+        )
+    elif entries:
+        for number, item in enumerate(entries, start=1):
+            reason = _text(item.get("reason")) if isinstance(item, dict) else ""
+            evidence = _cited_lines(item.get("evidence"), known_files) if isinstance(item, dict) else []
+            if not reason or not evidence:
+                problems.append(
+                    "Change "
+                    + str(number)
+                    + ' needs a "reason" and "evidence" citing the changed lines of the files shown, as path:line.'
+                )
+            else:
+                changes.append(Change(reason, evidence))
+
     if problems:
         raise AnswerError(
             "The approval is incomplete:\n"
@@ -175,6 +220,7 @@ def parse_check_answer(text: str, blocker_count: int, known_files: Optional[Coll
         assumption=assumption,
         justifications=[justifications[i] for i in range(1, blocker_count + 1)],
         result_differences=result_differences,
+        changes=changes,
     )
 
 

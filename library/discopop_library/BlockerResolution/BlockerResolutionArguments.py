@@ -15,6 +15,7 @@ from discopop_library.ArgumentClasses.GeneralArguments import GeneralArguments
 from discopop_library.HostpotLoader.HotspotType import parse_hotspot_types
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.BlockerResolution.prompt_store import custom_prompt_dir
+from discopop_library.BlockerResolution.modes import DEFAULT_MODE, MODES
 
 VERIFY_NONE = "none"
 VERIFY_BUILD = "build"
@@ -47,8 +48,10 @@ class BlockerResolutionArguments(GeneralArguments):
     model: Optional[str] = None
     agent_timeout: float = 600.0
     llm_config: Optional[str] = None
-    # whether approvals whose results may differ by rounding count (floating-point operations in another order)
-    accept_rounding: bool = True
+    # the widest result differences an approval may declare (modes.py): accurate, rounding or relaxed
+    mode: str = DEFAULT_MODE
+    # check the hot loops (hotspot type YES) in each mode from accurate up to mode, until one approves
+    escalate_yes: bool = True
     # DiscoPoP's data for the agents, through its MCP server (read-only, bound to the project); on if it is found
     discopop_tools: bool = True
     # the project's own prompt templates; default: .discopop/project/prompts/blocker_resolution (see prompt_store)
@@ -72,6 +75,8 @@ class BlockerResolutionArguments(GeneralArguments):
             parse_hotspot_types(self.hotspot_types)
         except ValueError as error:
             problems.append("--hotspot-types: " + str(error).rstrip(".") + " (options: yes, maybe, no)")
+        if self.mode not in MODES:
+            problems.append("--mode must be one of " + ", ".join(MODES))
         if self.verify not in VERIFY_CHOICES:
             problems.append("--verify must be one of " + ", ".join(VERIFY_CHOICES))
         elif self.verify != VERIFY_NONE:

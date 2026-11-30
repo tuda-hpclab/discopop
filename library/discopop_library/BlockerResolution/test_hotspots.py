@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
@@ -21,7 +22,15 @@ from discopop_library.HostpotLoader.HotspotType import HotspotType
 from discopop_library.HostpotLoader.utilities import get_patterns_by_hotspot_type
 from discopop_library.BlockerResolution import hotspots
 from discopop_library.BlockerResolution.check import Agent
-from discopop_library.BlockerResolution.conftest import Project, ScriptedAgent, json_answer
+from discopop_library.BlockerResolution.conftest import (
+    AGREE,
+    APPROVED_SOURCE,
+    Project,
+    ScriptedAgent,
+    approval,
+    edits,
+    json_answer,
+)
 from discopop_library.BlockerResolution.run import EDIT, run
 from discopop_library.BlockerResolution.BlockerResolutionArguments import BlockerResolutionArguments
 from discopop_library.BlockerResolution.test_run import _arguments, _dot_discopop
@@ -115,7 +124,7 @@ def test_the_classes_agree_with_those_of_patch_repairs_suggestions() -> None:
 def test_cold_suggestions_are_skipped_and_recorded(project: Project, capsys: pytest.CaptureFixture[str]) -> None:
     dot = _project(project)
     agents = _Recorder()
-    assert run(_arguments(dot, review=False), agents) == 0
+    assert run(_arguments(dot, review=False, escalate_yes=False), agents) == 0
     # without a hotspot entry a suggestion is checked: there is nothing to filter it by
     assert _checked(dot) == {5: "yes", 7: "maybe", 8: "unknown"}
     assert agents.checked == 3
@@ -177,3 +186,69 @@ def test_unknown_hotspot_types_are_an_error(tmp_path: Path, types: str) -> None:
 def test_types_are_case_insensitive(tmp_path: Path) -> None:
     arguments = _arguments(tmp_path, hotspot_types=" YES, Maybe ")
     assert arguments.selected_hotspot_types() == ["yes", "maybe"]
+
+
+class _Ladder:
+    """one scripted check per call of the factory (one per mode), and the reviewer agrees"""
+
+    def __init__(self, checks: List[Any]) -> None:
+        self.checks = list(checks)
+        self.prompts: List[str] = []
+
+    def __call__(self, mode: str) -> Agent:
+        if mode == EDIT:
+            agent = ScriptedAgent([self.checks.pop(0)])
+            original = agent.__call__
+
+            def record(prompt: str, session: Any, workdir: str) -> Any:
+                self.prompts.append(prompt)
+                return original(prompt, session, workdir)
+
+            return record
+        return ScriptedAgent([AGREE])
+
+
+def test_a_hot_loop_climbs_the_modes_until_one_approves(project: Project) -> None:
+    dot = _project(project)
+    rounding = json_answer(**approval(result_differences="rounding"))
+    agents = _Ladder([json_answer(verdict="rejected", reason="the sum is reordered"), edits(APPROVED_SOURCE, rounding)])
+    assert run(_arguments(dot, suggestions="5", mode="relaxed"), agents) == 0
+    entry = _results(dot)["suggestions"][0]
+    assert (entry["state"], entry["mode"], entry["checked_mode"]) == ("approved", "rounding", "rounding")
+    assert [(level["mode"], level["state"]) for level in entry["levels"]] == [
+        ("accurate", "rejected"),
+        ("rounding", "approved"),
+    ]
+    # the calls of both modes, and the review
+    assert entry["calls"] == 3
+    # the first prompt states the accurate rule, the second the rounding rule; relaxed is never asked
+    assert "must be identical" in agents.prompts[0] and "**rounding**" in agents.prompts[1]
+    assert agents.checks == []
+    transcripts = dot / "blocker_resolution" / "transcripts" / "5"
+    assert sorted(p.name for p in transcripts.iterdir()) == ["accurate", "rounding"]
+    approved = json.loads((dot / "blocker_resolution" / "approved.json").read_text())["suggestions"]
+    assert [(a["pattern_id"], a["mode"]) for a in approved] == [(5, "rounding")]
+    # a later check of the suggestion replaces them, also those of other modes
+    run(_arguments(dot, suggestions="5", escalate_yes=False), _Ladder([json_answer(verdict="rejected", reason="no")]))
+    assert sorted(p.name for p in transcripts.iterdir()) == ["check_1_0_answer.txt", "check_1_0_prompt.txt"]
+
+
+def test_only_hot_loops_climb(project: Project) -> None:
+    dot = _project(project)
+    agents = _Recorder()
+    run(_arguments(dot, review=False, mode="relaxed"), agents)
+    # 5 (yes) three times, 7 (maybe) and 8 (unknown) once each, in the mode of --mode
+    assert agents.checked == 5
+    levels = {s["pattern_id"]: [level["mode"] for level in s["levels"]] for s in _results(dot)["suggestions"]}
+    assert levels == {5: ["accurate", "rounding", "relaxed"], 7: ["relaxed"], 8: ["relaxed"]}
+
+
+def test_nothing_climbs_without_hotspot_results_or_when_turned_off(project: Project) -> None:
+    for dot_kwargs, arguments in (({"with_hotspots": False}, {}), ({}, {"escalate_yes": False})):
+        dot = _project(project, **dot_kwargs)
+        agents = _Recorder()
+        run(_arguments(dot, review=False, suggestions="5", **arguments), agents)
+        assert agents.checked == 1
+        assert _results(dot)["escalate_yes"] is False
+        assert (dot / "blocker_resolution" / "transcripts" / "5" / "check_1_0_prompt.txt").exists()
+        shutil.rmtree(dot)

@@ -21,14 +21,23 @@ from discopop_library.PatchRepair.patchset import PatchSet
 from discopop_library.BlockerResolution.answers import (
     AGREE,
     APPROVED,
-    ROUNDING,
     AnswerError,
+    Change,
     Justification,
     cited_file,
     parse_check_answer,
     parse_review_answer,
 )
 from discopop_library.BlockerResolution.facts import SourceFiles
+from discopop_library.BlockerResolution.modes import (
+    CHANGES_OUTSIDE_BLOCKERS,
+    DEFAULT_MODE,
+    WIDER_CHANGES,
+    accepts,
+    mode_of_approval,
+    normalize,
+    parse_differences,
+)
 from discopop_library.BlockerResolution.prompts import check_prompt, retry_prompt, review_prompt
 from discopop_library.BlockerResolution.discopop_tools import SERVER_NAME as DISCOPOP_SERVER_NAME
 from discopop_library.BlockerResolution.tool_calls import mcp_server_failed, opened_files, tool_calls
@@ -78,8 +87,8 @@ class CheckOptions:
     ignore: Sequence[str] = ()
     # the project's own versions of the prompt templates (prompt_store), None for the shipped ones
     prompt_dir: Optional[str] = None
-    # whether an approval whose results may differ by rounding (floating-point operations in another order) counts
-    accept_rounding: bool = True
+    # the result differences an approval may declare (modes.py): accurate, rounding or relaxed
+    mode: str = DEFAULT_MODE
     # whether the agents can query DiscoPoP's data (the MCP server, see discopop_tools)
     discopop_tools: bool = False
 
@@ -93,8 +102,14 @@ class Outcome:
     verdict: Optional[str] = None
     assumption: str = ""
     justifications: List[Justification] = field(default_factory=list)
-    # as declared by an approval: "none" or "rounding"
+    # changes of an approval for problems which are no listed blockers (modes.WIDER_CHANGES only)
+    changes: List[Change] = field(default_factory=list)
+    # as declared by an approval: "none", or the kinds comma separated (modes.py)
     result_differences: Optional[str] = None
+    # the mode the check ran in (the last one, if run.py tried several: see levels)
+    checked_mode: Optional[str] = None
+    # one entry per mode tried (run.py's ladder for hot loops): mode, state, reason, calls
+    levels: List[Dict[str, Any]] = field(default_factory=list)
     review: Optional[Dict[str, str]] = None
     verification: Optional[str] = None
     patch: Optional[PatchSet] = None
@@ -109,6 +124,15 @@ class Outcome:
     discopop_tools_failed: bool = False
     gates: List[Dict[str, Any]] = field(default_factory=list)
 
+    @property
+    def mode(self) -> Optional[str]:
+        """the mode of an approval: the strictest one its declared differences and its changes outside the blockers
+        fit in; None for anything else"""
+        if self.state != STATE_APPROVED:
+            return None
+        kinds = normalize(self.result_differences)
+        return None if kinds is None else mode_of_approval(kinds, bool(self.changes))
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "pattern_id": self.pattern_id,
@@ -117,7 +141,12 @@ class Outcome:
             "verdict": self.verdict,
             "assumption": self.assumption,
             "justifications": [j.to_dict() for j in self.justifications],
+            "changes": [c.to_dict() for c in self.changes],
+            CHANGES_OUTSIDE_BLOCKERS: bool(self.changes),
             "result_differences": self.result_differences,
+            "mode": self.mode,
+            "checked_mode": self.checked_mode,
+            "levels": self.levels,
             "review": self.review,
             "verification": self.verification,
             "changed_files": sorted(self.patch.entries) if self.patch is not None else [],
@@ -316,7 +345,7 @@ def check_suggestion(
     """asks the agent, applies the gates and, for an approval, the review. Never approves without a usable,
     complete answer: anything else is a rejection or a failure."""
     options = options or CheckOptions()
-    outcome = Outcome(pattern_id=suggestion.pattern_id, state=STATE_FAILED)
+    outcome = Outcome(pattern_id=suggestion.pattern_id, state=STATE_FAILED, checked_mode=options.mode)
     conversation = _Conversation(agent, outcome, budget, artifacts, "check", guard)
     known_files = [files.display_path(i) for i in sorted(files.file_mapping)]
     required_files, unreadable_files = blocker_files(suggestion, files)
@@ -342,7 +371,7 @@ def check_suggestion(
         for attempt in range(1, budget.prompts + 1):
             workspace = Workspace(project_root, files, ignore=options.ignore)
             try:
-                message = check_prompt(suggestion, files, options.prompt_dir, options.discopop_tools)
+                message = check_prompt(suggestion, files, options.prompt_dir, options.discopop_tools, options.mode)
                 reading = _Reading(required_files)
                 session: Optional[str] = None
                 for turn in range(budget.retries + 1):
@@ -351,7 +380,9 @@ def check_suggestion(
                     reading.add(reply, workspace.root)
                     outcome.read_blocker_files = reading.verdict()
                     try:
-                        answer = parse_check_answer(reply.text, len(suggestion.blockers), known_files)
+                        answer = parse_check_answer(
+                            reply.text, len(suggestion.blockers), known_files, options.mode in WIDER_CHANGES
+                        )
                         failure = ""
                     except AnswerError as error:
                         failure = str(error)
@@ -371,7 +402,11 @@ def check_suggestion(
                             changes = workspace.changes()
                             patch, failure = change_gates(changes, suggestion, files)
                             unexplained = unexplained_files(
-                                list(changes.mapped), suggestion, files, answer.justifications
+                                list(changes.mapped),
+                                suggestion,
+                                files,
+                                answer.justifications
+                                + [Justification(0, c.reason, c.evidence) for c in answer.changes],
                             )
                             if not failure and unexplained:
                                 patch = None
@@ -380,7 +415,9 @@ def check_suggestion(
                                     "and no justification cites them: "
                                     + ", ".join(unexplained)
                                     + ". Undo changes the parallel loop does not need; cite the lines of a needed "
-                                    "change in the evidence of the blocker it resolves."
+                                    "change in the evidence of the blocker it resolves"
+                                    + (', or list it in "changes"' if options.mode in WIDER_CHANGES else "")
+                                    + "."
                                 )
                     if failure:
                         outcome.gates.append({"attempt": attempt, "turn": turn, "detail": failure})
@@ -395,13 +432,18 @@ def check_suggestion(
                     assert patch is not None
                     outcome.assumption = answer.assumption
                     outcome.justifications = answer.justifications
+                    outcome.changes = answer.changes
                     outcome.result_differences = answer.result_differences
-                    if answer.result_differences == ROUNDING and not options.accept_rounding:
-                        # final: the approval is complete, only its kind is not accepted
+                    declared = parse_differences(answer.result_differences)
+                    if not accepts(options.mode, declared):
+                        # final: the approval is complete, only its kind is not accepted in this mode
                         outcome.state = STATE_REJECTED
                         outcome.reason = (
-                            "the results may differ from the sequential program by rounding, which is not accepted "
-                            "(--reject-rounding)"
+                            "the results may differ from the sequential program ("
+                            + (answer.result_differences or "")
+                            + "), which the mode "
+                            + options.mode
+                            + " does not accept"
                         )
                         return outcome
                     outcome.patch = patch
@@ -429,6 +471,7 @@ def check_suggestion(
     outcome.verdict = None
     outcome.assumption = ""
     outcome.justifications = []
+    outcome.changes = []
     outcome.result_differences = None
     outcome.read_blocker_files = None
     outcome.review = None
@@ -463,6 +506,8 @@ def _review(
         outcome.result_differences or "",
         options.prompt_dir,
         options.discopop_tools,
+        options.mode,
+        changes=outcome.changes,
     )
     workspace = Workspace(project_root, files, ignore=options.ignore)
     try:

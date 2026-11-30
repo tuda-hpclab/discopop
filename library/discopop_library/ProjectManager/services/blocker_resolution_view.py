@@ -34,6 +34,7 @@ from discopop_library.ProjectManager.services.llm_connection_view import (  # no
     manual_choice_note as manual_choice_note,
     resolve_connection as resolve_connection,
 )
+from discopop_library.BlockerResolution.modes import MODE_DESCRIPTIONS, MODES, mode_of_record, normalize
 from discopop_library.BlockerResolution.unsure import UNSURE_SUGGESTIONS_FILE, Fingerprint
 
 if TYPE_CHECKING:
@@ -324,6 +325,37 @@ def review_verdict(record: Dict[str, Any]) -> str:
     return ""
 
 
+def levels_of(record: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """the modes a check tried, in order (one entry per mode); empty for results of runs before the modes"""
+    return [level for level in (record.get("levels") or []) if isinstance(level, dict) and level.get("mode")]
+
+
+def approval_mode(record: Dict[str, Any]) -> str:
+    """the mode of an approval (the strictest its declared differences fit in), "" for anything else"""
+    if record.get("state") != STATE_APPROVED:
+        return ""
+    return str(record.get("mode") or mode_of_record(record) or "")
+
+
+def mode_text(record: Dict[str, Any]) -> str:
+    """The Mode column: the mode of an approval; for a hot loop checked in several modes, those modes in order
+    (``accurate → rounding``: rejected in accurate, approved in rounding), with the approval's mode if it is another
+    one than the last mode tried (an approval in relaxed that changes nothing is accurate)."""
+    tried = [str(level["mode"]) for level in levels_of(record)]
+    mode = approval_mode(record)
+    if len(tried) > 1:
+        return " → ".join(tried) + (" (" + mode + ")" if mode and mode != tried[-1] else "")
+    return mode
+
+
+def differences_text(record: Dict[str, Any]) -> str:
+    """the declared result differences in words, e.g. "rounding, random"; "" without a declaration"""
+    kinds = normalize(record.get("result_differences"))
+    if kinds is None:
+        return ""
+    return ", ".join(kinds) if kinds else "none"
+
+
 def cost_text(record: Dict[str, Any]) -> str:
     """The cost of the agent calls, if the check recorded one (it does not so far)."""
     for key in ("cost", "cost_usd", "total_cost_usd"):
@@ -348,6 +380,7 @@ class ResultRow:
     published: bool = False
     blockers: str = ""
     hotspot: str = ""
+    mode: str = ""
 
     def cells(self) -> Tuple[str, ...]:
         state = self.state_label + (" (in use)" if self.published else "")
@@ -357,6 +390,7 @@ class ResultRow:
             self.blockers,
             self.hotspot,
             state,
+            self.mode,
             self.result_differences,
             self.tool_calls,
             self.review,
@@ -371,6 +405,7 @@ COLUMNS = (
     "Blockers",
     "Hotspot",
     "State",
+    "Mode",
     "Result differences",
     "Tool calls",
     "Review",
@@ -411,7 +446,6 @@ def result_rows(
             )
             continue
         label, tone = state_display(record)
-        differences = record.get("result_differences")
         model = str(record.get("model") or "")
         backend = str(record.get("backend") or "")
         location = location_text(record.get("start_line"), file_mapping)
@@ -424,7 +458,7 @@ def result_rows(
                 str(record.get("state") or ""),
                 label,
                 tone,
-                str(differences) if differences else "",
+                differences_text(record),
                 str(record.get("tool_calls") or 0),
                 review_verdict(record),
                 model or (backend + " (default)" if backend else ""),
@@ -432,6 +466,7 @@ def result_rows(
                 suggestion_id in published,
                 blockers,
                 hotspot,
+                mode_text(record),
             )
         )
     return rows
@@ -539,7 +574,17 @@ def detail_text(
         lines.append(AGENT_NOTE)
         lines.append("")
         lines.append("Assumption: " + (str(record.get("assumption") or "") or "(none stated)"))
-        lines.append("Result differences: " + str(record.get("result_differences") or "none"))
+        lines.append("Result differences: " + (differences_text(record) or "none"))
+        mode = approval_mode(record)
+        if mode:
+            lines.append("Mode: " + mode + " (" + MODE_DESCRIPTIONS.get(mode, "") + ")")
+        changes = [c for c in (record.get("changes") or []) if isinstance(c, dict)]
+        if changes:
+            lines.append("")
+            lines.append("Changes for problems that are no listed blockers:")
+            for change in changes:
+                cited = ", ".join(str(e) for e in (change.get("evidence") or []))
+                lines.append("  " + str(change.get("reason") or "") + (" (" + cited + ")" if cited else ""))
         lines.append("")
         blockers = list(unsure.blockers) if unsure is not None else []
         justifications = [j for j in (record.get("justifications") or []) if isinstance(j, dict)]
@@ -563,6 +608,14 @@ def detail_text(
             lines.append("Blockers:")
             for index, blocker in enumerate(unsure.blockers, start=1):
                 lines.append("  " + str(index) + ". " + blocker_text(blocker, file_mapping))
+    levels = levels_of(record)
+    if len(levels) > 1:
+        lines.append("")
+        lines.append("Checked in the modes from the strictest up (a hot loop):")
+        for level in levels:
+            outcome = str(level.get("state") or "")
+            reason = str(level.get("reason") or "")
+            lines.append("  " + str(level["mode"]) + ": " + outcome + (" - " + reason if reason else ""))
     lines.append("")
     review = record.get("review")
     if isinstance(review, dict):
@@ -603,7 +656,7 @@ def assumption_text(records: Dict[str, Dict[str, Any]], ids: Sequence[str]) -> s
         if record.get("state") != STATE_APPROVED:
             continue
         assumption = str(record.get("assumption") or "") or "(none stated)"
-        differences = str(record.get("result_differences") or "")
+        differences = differences_text(record)
         part = suggestion_id + ": " + assumption
         if differences and differences != "none":
             part += " [results may differ by " + differences + "]"
@@ -648,20 +701,25 @@ def patch_text(dot_dp: str, suggestion_id: Optional[str], file_id: str, record: 
 
 def transcript_files(dot_dp: str, suggestion_id: str) -> List[str]:
     """The text files of a suggestion's transcript in the order of the calls: the check's attempts and turns, then
-    the review; per call the prompt, the answer and the tool calls."""
+    the review; per call the prompt, the answer and the tool calls. A hot loop checked in several modes has a
+    directory per mode: its files are named ``<mode>/<file>``, the strictest mode first."""
     directory = os.path.join(check_dir(dot_dp), TRANSCRIPTS_DIR, suggestion_id)
     try:
         entries = [e for e in os.listdir(directory) if e.endswith(".txt")]
+        for mode in MODES:
+            if os.path.isdir(os.path.join(directory, mode)):
+                entries += [mode + "/" + e for e in os.listdir(os.path.join(directory, mode)) if e.endswith(".txt")]
     except OSError:
         return []
     kinds = {"prompt": 0, "answer": 1, "tools": 2}
 
     def key(name: str) -> Tuple[Any, ...]:
-        stem = name[: -len(".txt")]
+        mode, _, file_name = name.rpartition("/")
+        stem = file_name[: -len(".txt")]
         parts = stem.split("_")
         role = 0 if parts[0] == "check" else 1
         numbers = tuple(int(p) for p in parts[1:-1] if p.isdigit())
-        return (role, numbers, kinds.get(parts[-1], 3), stem)
+        return (MODES.index(mode) if mode in MODES else -1, role, numbers, kinds.get(parts[-1], 3), stem)
 
     return sorted(entries, key=key)
 
@@ -761,8 +819,15 @@ def confirm_publish_text(records: Dict[str, Dict[str, Any]], ids: Sequence[str])
     for suggestion_id in ids:
         record = records.get(suggestion_id) or {}
         lines.append(suggestion_id + ": " + (str(record.get("assumption") or "") or "(no assumption stated)"))
-        if record.get("result_differences") == "rounding":
-            lines.append("   The results may differ from the sequential program by rounding.")
+        differences = differences_text(record)
+        if differences and differences != "none":
+            lines.append(
+                "   The results may differ from the sequential program by "
+                + differences
+                + " (mode "
+                + str(record.get("mode") or mode_of_record(record) or "")
+                + ")."
+            )
     return "\n".join(lines)
 
 
@@ -786,6 +851,17 @@ def progress_summary(event: Dict[str, Any], total: int) -> List[Tuple[str, str]]
         return [("Checking " + str(count) + " unsure suggestion(s)...", TONE_BUSY)]
     if kind == "check":
         return [("Checking suggestion " + str(event.get("pattern_id")) + " (of " + str(total) + ")...", TONE_BUSY)]
+    if kind == "mode":
+        return [
+            (
+                "Checking suggestion "
+                + str(event.get("pattern_id"))
+                + " in the mode "
+                + str(event.get("mode"))
+                + "...",
+                TONE_BUSY,
+            )
+        ]
     if kind == "end":
         counts = event.get("counts") or {}
         approved = int(counts.get(STATE_APPROVED) or 0)

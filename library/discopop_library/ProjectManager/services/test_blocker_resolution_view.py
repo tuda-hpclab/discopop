@@ -90,8 +90,8 @@ def test_the_results_of_the_check_are_read(dot_dp: Path) -> None:
     assert records is not None and sorted(records) == ["12", "3"]
     rows = view.result_rows(records, view.read_file_mapping(str(dot_dp)))
     assert [row.cells() for row in rows] == [
-        ("3", "main.cpp:13", "", "", "Approved", "rounding", "7", "agree", "sonnet", ""),
-        ("12", "main.cpp:22", "", "", "Unsure", "", "0", "", "sonnet", ""),
+        ("3", "main.cpp:13", "", "", "Approved", "rounding", "rounding", "7", "agree", "sonnet", ""),
+        ("12", "main.cpp:22", "", "", "Unsure", "", "", "0", "", "sonnet", ""),
     ]
     assert [row.tone for row in rows] == [view.TONE_OK, view.TONE_STOP]
     assert not view.results_are_stale(str(dot_dp))
@@ -151,7 +151,19 @@ def test_the_model_cost_and_location_columns() -> None:
         {},
         published=["1"],
     )
-    assert rows[0].cells() == ("1", "9:4", "", "", "Error (in use)", "", "0", "", "opencode (default)", "$0.5000")
+    assert rows[0].cells() == (
+        "1",
+        "9:4",
+        "",
+        "",
+        "Error (in use)",
+        "",
+        "",
+        "0",
+        "",
+        "opencode (default)",
+        "$0.5000",
+    )
     assert rows[1].location == "bad" and rows[1].cost == ""
     assert view.has_cost(rows) and not view.has_cost(rows[1:])
     assert view.cost_text({"cost": True}) == ""
@@ -319,7 +331,7 @@ def test_the_publish_messages() -> None:
     assert message.endswith("\nNot used 7: not approved")
     text = view.confirm_publish_text({"3": {"assumption": "A", "result_differences": "rounding"}, "4": {}}, ["3", "4"])
     assert view.AGENT_NOTE in text
-    assert "3: A\n   The results may differ from the sequential program by rounding.\n4: (no assumption stated)" in text
+    assert "3: A\n   The results may differ from the sequential program by rounding (mode rounding).\n4: (no" in text
 
 
 def write_llm_config(dot_dp: Path, content: str) -> None:
@@ -426,3 +438,49 @@ def test_the_candidates_are_listed_before_they_are_checked(dot_dp: Path) -> None
     text = view.detail_text("12", None, unsure["12"], mapping, None, "no")
     assert "skipped by the hotspot filter (hotspot type NO)" in text and "Blockers" in text
     assert "not checked yet" in view.detail_text("3", None, unsure["3"], mapping)
+
+
+def test_the_mode_and_the_modes_a_hot_loop_was_checked_in() -> None:
+    levels = [
+        {"mode": "accurate", "state": STATE_REJECTED, "reason": "the order of the sum changes"},
+        {"mode": "rounding", "state": STATE_APPROVED, "reason": ""},
+    ]
+    climbed = {"state": STATE_APPROVED, "result_differences": "rounding", "mode": "rounding", "levels": levels}
+    widened = {
+        "state": STATE_APPROVED,
+        "result_differences": "none",
+        "changes_outside_blockers": True,
+        "changes": [{"reason": "the cache is shared", "evidence": ["cache.h:12"]}],
+    }
+    assert view.mode_text(widened) == "relaxed"
+    assert "  the cache is shared (cache.h:12)" in view.detail_text("6", widened, None, {})
+    assert view.mode_text(climbed) == "accurate → rounding"
+    assert view.mode_text(dict(climbed, result_differences="none", mode="accurate")) == "accurate → rounding (accurate)"
+    # an approval of an older run: its declared differences decide
+    assert view.mode_text({"state": STATE_APPROVED, "result_differences": "random,ties"}) == "relaxed"
+    assert view.mode_text({"state": STATE_REJECTED, "levels": levels[:1]}) == ""
+    assert view.differences_text({"result_differences": ["ties", "random"]}) == "random, ties"
+    text = view.detail_text("5", climbed, None, {})
+    assert "Mode: rounding (identical results up to rounding)" in text
+    assert "  accurate: rejected - the order of the sum changes" in text and "  rounding: approved" in text
+
+
+def test_the_transcripts_of_each_mode_follow_each_other(tmp_path: Path) -> None:
+    directory = tmp_path / "blocker_resolution" / "transcripts" / "5"
+    for mode in ("rounding", "accurate"):
+        (directory / mode).mkdir(parents=True)
+        for name in ("review_0_prompt.txt", "check_1_0_prompt.txt"):
+            (directory / mode / name).write_text(mode + name)
+    assert view.transcript_files(str(tmp_path), "5") == [
+        "accurate/check_1_0_prompt.txt",
+        "accurate/review_0_prompt.txt",
+        "rounding/check_1_0_prompt.txt",
+        "rounding/review_0_prompt.txt",
+    ]
+    assert view.transcript_text(str(tmp_path), "5", "rounding/review_0_prompt.txt") == "roundingreview_0_prompt.txt"
+
+
+def test_the_progress_of_a_mode() -> None:
+    assert view.progress_summary({"event": "mode", "pattern_id": 5, "mode": "relaxed"}, 3) == [
+        ("Checking suggestion 5 in the mode relaxed...", view.TONE_BUSY)
+    ]

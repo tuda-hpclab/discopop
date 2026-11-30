@@ -9,14 +9,23 @@ from __future__ import annotations
 
 import os
 import sys
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 
 from discopop_library.GlobalLogger.setup import setup_logger
 from discopop_library.BlockerResolution.BlockerResolutionArguments import VERIFY_CHOICES, VERIFY_NONE
 from discopop_library.BlockerResolution.BlockerResolutionArguments import BlockerResolutionArguments
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.BlockerResolution.publish import manage_published
+from discopop_library.BlockerResolution.modes import ACCURATE, DEFAULT_MODE, MODES
 from discopop_library.BlockerResolution.run import run
+
+
+def _mode(parser: ArgumentParser, arguments: Namespace) -> str:
+    if arguments.reject_rounding:
+        if arguments.mode not in (None, ACCURATE):
+            parser.error("--reject-rounding means --mode " + ACCURATE + ", not --mode " + arguments.mode)
+        return ACCURATE
+    return str(arguments.mode or DEFAULT_MODE)
 
 
 def parse_args() -> BlockerResolutionArguments:
@@ -53,9 +62,16 @@ def parse_args() -> BlockerResolutionArguments:
     parser.add_argument("--model", default=None, help="Model; overrides the connection.")
     parser.add_argument("--agent-timeout", type=float, default=600.0, help="Seconds per agent call. Default: 600")
     parser.add_argument("--llm-config", default=None, help="Alternative LLM configuration file.")
-    parser.add_argument("--reject-rounding", dest="accept_rounding", action="store_false", help="Reject approvals "
-                        "whose results may differ from the sequential program by rounding, i.e. through floating-point "
-                        "operations in another order. Accepted by default; such approvals are marked in the results.")
+    parser.add_argument("--mode", choices=MODES, default=None, help="How far the results of an approval may differ "
+                        "from the sequential program: accurate (identical), rounding (floating-point operations in "
+                        "another order) or relaxed (also other random numbers of the same distributions, another order "
+                        "of elements nothing depends on, another choice on ties). Every approval declares its "
+                        "differences and is marked with the mode they fit in. Default: " + DEFAULT_MODE)
+    parser.add_argument("--no-escalate-yes", dest="escalate_yes", action="store_false", help="Check the hot loops "
+                        "(hotspot type YES) in the mode of --mode only. By default they are checked in each mode from "
+                        "accurate up to --mode until one approves, so that an approval keeps the results identical "
+                        "where it can; without hotspot results every loop counts as hot, and none is checked twice.")
+    parser.add_argument("--reject-rounding", action="store_true", help="The same as --mode " + ACCURATE + ".")
     parser.add_argument("--no-discopop-tools", dest="discopop_tools", action="store_false", help="Do not give "
                         "the agents DiscoPoP's data (side effects of functions, why code was not parallelized) through "
                         "the MCP server. By default they get it if discopop_mcp_server is found, read-only.")
@@ -96,7 +112,8 @@ def parse_args() -> BlockerResolutionArguments:
             model=arguments.model,
             agent_timeout=arguments.agent_timeout,
             llm_config=arguments.llm_config,
-            accept_rounding=arguments.accept_rounding,
+            mode=_mode(parser, arguments),
+            escalate_yes=arguments.escalate_yes,
             prompt_dir=arguments.prompt_dir,
             discopop_tools=arguments.discopop_tools,
             use_approved=arguments.use_approved,

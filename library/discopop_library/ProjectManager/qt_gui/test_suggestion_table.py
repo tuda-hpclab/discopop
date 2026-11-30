@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt
 from discopop_library.ProjectManager.plots import hotspot_charts
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
 from discopop_library.ProjectManager.qt_gui.suggestion_table import AGENT_APPROVED_COLOR, SuggestionTable
-from discopop_library.ProjectManager.services.suggestions import SuggestionInfo
+from discopop_library.ProjectManager.services.suggestions import ORIGIN_ALL, SuggestionInfo
 
 INFOS = [
     SuggestionInfo("10", "reduction", "b.c", "/p/b.c", 7, 9, "#pragma omp parallel for reduction(+:s)", "sum", "NO"),
@@ -116,8 +116,15 @@ def test_selector_filters_do_not_change_the_selection(qtbot: QtBot, tmp_path) ->
     qtbot.addWidget(selector)
     selector.table.filter_edit.setText("2")
     assert selector.table.visible_ids() == ["2"] and selector.get_selected_ids() == ["1", "2"]
+    # while a filter hides rows, the toggle acts on the rows shown only
+    assert selector.toggle_button.text() == "Deselect shown"
     selector.toggle_button.click()
-    assert selector.get_selected_ids() == [] and selector.table.visible_ids() == ["2"]
+    assert selector.get_selected_ids() == ["1"] and selector.table.visible_ids() == ["2"]
+    assert selector.toggle_button.text() == "Select shown"
+    selector.table.filter_edit.setText("")
+    assert selector.toggle_button.text() == "Select all"
+    selector.toggle_button.click()
+    assert selector.get_selected_ids() == ["1", "2"] and selector.toggle_button.text() == "Deselect all"
 
 
 def test_a_suggestion_outside_the_project_says_so_in_its_tooltip(qtbot: QtBot) -> None:
@@ -151,3 +158,59 @@ def test_an_agent_approved_suggestion_says_so_in_its_tooltip(qtbot: QtBot) -> No
     assert table.proxy.index(rows.index("9"), 1).data(Qt.ItemDataRole.FontRole).italic()
     plain = table.proxy.index(rows.index("2"), 0)
     assert plain.data(Qt.ItemDataRole.ForegroundRole) is None and plain.data(Qt.ItemDataRole.FontRole) is None
+
+
+def _approved(sid: str, mode: str) -> SuggestionInfo:
+    return SuggestionInfo(
+        sid,
+        "doall (agent-approved, " + mode + ")",
+        "a.c",
+        "/p/a.c",
+        int(sid),
+        int(sid) + 1,
+        agent_approved=True,
+        agent_assumption="draws are independent",
+        agent_mode=mode,
+        agent_differences="random" if mode == "relaxed" else "none",
+    )
+
+
+def test_the_origin_filter_tells_the_approvals_of_each_mode_apart(qtbot: QtBot) -> None:
+    table = SuggestionTable()
+    qtbot.addWidget(table)
+    table.set_suggestions(INFOS)
+    # nothing to tell apart without approvals
+    assert table.origin_combo.isHidden()
+    table.set_suggestions([*INFOS, _approved("30", "relaxed"), _approved("31", "accurate")])
+    assert not table.origin_combo.isHidden()
+    choices = [table.origin_combo.itemText(i) for i in range(table.origin_combo.count())]
+    assert choices == [
+        ORIGIN_ALL,
+        "DiscoPoP",
+        "Agent-approved",
+        "Agent-approved: accurate",
+        "Agent-approved: relaxed",
+    ]
+    table.origin_combo.setCurrentText("Agent-approved: relaxed")
+    assert table.visible_ids() == ["30"] and table.is_filtered()
+    tip = table.proxy.index(0, 1).data(Qt.ItemDataRole.ToolTipRole)
+    assert "mode relaxed" in tip and "the results may differ by random" in tip
+    table.origin_combo.setCurrentText("Agent-approved")
+    assert sorted(table.visible_ids()) == ["30", "31"]
+    table.origin_combo.setCurrentText("DiscoPoP")
+    assert sorted(table.visible_ids(), key=int) == ["1", "2", "9", "10"]
+    # kept over a refresh while it still exists
+    table.set_suggestions([*INFOS, _approved("30", "relaxed"), _approved("31", "accurate")])
+    assert table.origin_combo.currentText() == "DiscoPoP"
+
+
+def test_the_approvals_of_a_mode_leave_a_selection_at_once(qtbot: QtBot, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    selector = SuggestionSelector(str(tmp_path), "execute")
+    qtbot.addWidget(selector)
+    selector.table.set_suggestions(
+        [INFOS[1], _approved("30", "relaxed"), _approved("31", "relaxed"), _approved("32", "accurate")]
+    )
+    selector._ids = ["2", "30", "31", "32"]
+    selector.table.origin_combo.setCurrentText("Agent-approved: relaxed")
+    selector.toggle_button.click()
+    assert selector.get_selected_ids() == ["2", "32"]

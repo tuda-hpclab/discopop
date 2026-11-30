@@ -130,6 +130,8 @@ def blocker_resolution_command(
         request.log_level,
         "--hotspot-types",
         request.hotspot_types,
+        "--mode",
+        request.mode,
     ]
     if request.connection:
         # the connection decides the backend and the model
@@ -141,8 +143,8 @@ def blocker_resolution_command(
             command += ["--model", request.model]
     if not request.review:
         command.append("--no-review")
-    if not request.accept_rounding:
-        command.append("--reject-rounding")
+    if not request.escalate_yes:
+        command.append("--no-escalate-yes")
     if not request.discopop_tools:
         command.append("--no-discopop-tools")
     if not request.use_approved:

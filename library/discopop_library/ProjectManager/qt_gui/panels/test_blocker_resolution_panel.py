@@ -188,7 +188,7 @@ def status_text(panel: BlockerResolutionPanel) -> str:
 
 def row_texts(panel: BlockerResolutionPanel) -> List[List[str]]:
     return [
-        [panel.table.item(row, column).text() for column in range(8)]  # type: ignore[union-attr]
+        [panel.table.item(row, column).text() for column in range(9)]  # type: ignore[union-attr]
         for row in range(panel.table.rowCount())
     ]
 
@@ -210,8 +210,14 @@ def test_defaults(panel: BlockerResolutionPanel) -> None:
     assert (panel.timeout_spin.value(), panel.prompts_spin.value(), panel.retries_spin.value()) == (600, 2, 2)
     assert panel.max_spin.value() == 0 and panel.max_spin.text() == "no limit"
     assert panel.log_level_combo.currentText() == "WARNING"
-    assert panel.review_check.isChecked() and panel.rounding_check.isChecked() and panel.tools_check.isChecked()
-    assert panel.rounding_check.text() == "Accept rounding differences"
+    assert panel.review_check.isChecked() and panel.escalate_check.isChecked() and panel.tools_check.isChecked()
+    # relaxed is opt-in
+    assert panel.mode_combo.currentData() == "rounding"
+    assert [panel.mode_combo.itemData(i) for i in range(panel.mode_combo.count())] == [
+        "accurate",
+        "rounding",
+        "relaxed",
+    ]
     assert panel.tools_check.text() == "Give the agent DiscoPoP's data (MCP)"
     assert panel.header.chip.text() == "No unsure suggestions" and panel.header.chip.level == widgets.CHIP_IDLE
     assert not panel.run_button.isEnabled() and not panel.run_button.is_running()
@@ -443,14 +449,20 @@ def test_the_request_is_read_from_the_widgets(panel: BlockerResolutionPanel) -> 
     panel.max_spin.setValue(2)
     panel.model_combo.setCurrentText("  m  ")
     panel.review_check.setChecked(False)
-    panel.rounding_check.setChecked(False)
+    panel.mode_combo.setCurrentIndex(2)
+    panel.escalate_check.setChecked(False)
     panel.tools_check.setChecked(False)
     panel.scope_edit.setText("12, 3-4")
     request = panel._snapshot_request()
     assert (request.prompts, request.retries, request.agent_timeout, request.max_suggestions) == (3, 1, 60, 2)
     assert request.model == "m" and request.backend == "alpha" and request.connection == ""
     assert request.log_level == "WARNING"
-    assert (request.review, request.accept_rounding, request.discopop_tools) == (False, False, False)
+    assert (request.review, request.mode, request.escalate_yes, request.discopop_tools) == (
+        False,
+        "relaxed",
+        False,
+        False,
+    )
     assert request.suggestion_ids == ("3", "4", "12")
 
 
@@ -466,7 +478,10 @@ def test_the_request_is_announced_in_the_console(panel: BlockerResolutionPanel) 
     text = panel.console.text()
     assert "Restricting to unsure suggestions: 4" in text
     assert "  Backend: alpha" in text and "  Model: (default)" in text and "  Review: on" in text
-    assert "  Rounding differences: accepted" in text and "  DiscoPoP's data (MCP): on" in text
+    assert (
+        "  Mode: rounding (identical results up to rounding), hot loops from accurate up" in text
+        and "  DiscoPoP's data (MCP): on" in text
+    )
 
 
 # ── running ──────────────────────────────────────────────────────────────────
@@ -665,10 +680,10 @@ def test_a_run_opens_the_output_pane(qtbot: QtBot, panel: BlockerResolutionPanel
 
 def test_the_results_of_an_earlier_session_are_shown(checked: BlockerResolutionPanel) -> None:
     assert row_texts(checked) == [
-        ["3", "main.cpp:13", "1", "", "Approved", "none", "4", "agree"],
-        ["4", "main.cpp:14", "1", "", "Unsure", "", "0", ""],
-        ["5", "main.cpp:15", "1", "", "Error", "", "0", ""],
-        ["12", "main.cpp:13", "1", "", "Approved", "rounding", "4", "agree"],
+        ["3", "main.cpp:13", "1", "", "Approved", "accurate", "none", "4", "agree"],
+        ["4", "main.cpp:14", "1", "", "Unsure", "", "", "0", ""],
+        ["5", "main.cpp:15", "1", "", "Error", "", "", "0", ""],
+        ["12", "main.cpp:13", "1", "", "Approved", "rounding", "rounding", "4", "agree"],
     ]
     assert checked.header.chip.text() == "4 checked, 2 approved"
     assert checked.header.chip.level == widgets.CHIP_OK
@@ -928,7 +943,7 @@ def test_a_run_which_skipped_everything_is_no_run_without_results(qtbot: QtBot, 
     panel = make_panel(qtbot, tmp_path)
     assert panel.header.chip.text() == "0 checked, 0 approved, 1 skipped (cold)"
     # the skipped candidate is a row of the table
-    assert row_texts(panel) == [["4", "main.cpp:14", "1", "", "Skipped (cold)", "", "", ""]]
+    assert row_texts(panel) == [["4", "main.cpp:14", "1", "", "Skipped (cold)", "", "", "", ""]]
     assert not panel.skipped_label.isHidden()
 
 
@@ -961,8 +976,8 @@ def test_the_candidates_are_listed_before_the_first_run(qtbot: QtBot, tmp_path: 
     write_unsure(dot, [3, 4])
     panel = make_panel(qtbot, tmp_path)
     assert row_texts(panel) == [
-        ["3", "main.cpp:13", "1", "", "Not checked", "", "", ""],
-        ["4", "main.cpp:14", "1", "", "Not checked", "", "", ""],
+        ["3", "main.cpp:13", "1", "", "Not checked", "", "", "", ""],
+        ["4", "main.cpp:14", "1", "", "Not checked", "", "", "", ""],
     ]
     panel.table.selectRow(0)
     details = panel.details_view.toPlainText()

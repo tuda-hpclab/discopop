@@ -236,7 +236,9 @@ def test_suggestions_with_targets_outside_the_project_are_marked(tmp_path: Path)
     assert "outside the project" in dict(suggestion_detail_fields(outside))["Outside the project"]
 
 
-def _publish_agent_approval(root: Path, pattern_id: int, assumption: str = "the order does not matter") -> None:
+def _publish_agent_approval(
+    root: Path, pattern_id: int, assumption: str = "the order does not matter", **marker: Any
+) -> None:
     """What the blocker resolution's publish_approved leaves: the patch and the marker, and the unsure suggestion."""
     (root / "explorer" / "unsure_suggestions.json").write_text(
         json.dumps(
@@ -259,7 +261,7 @@ def _publish_agent_approval(root: Path, pattern_id: int, assumption: str = "the 
     directory = root / "patch_generator" / str(pattern_id)
     directory.mkdir(parents=True)
     (directory / "2.patch").write_text("")
-    (directory / suggestions.AGENT_APPROVED_MARKER).write_text(json.dumps({"assumption": assumption}))
+    (directory / suggestions.AGENT_APPROVED_MARKER).write_text(json.dumps({"assumption": assumption, **marker}))
 
 
 def test_the_marker_is_the_one_the_blocker_resolution_writes() -> None:
@@ -302,3 +304,26 @@ def test_an_agent_approval_without_its_unsure_suggestion(tmp_path: Path) -> None
     [approved] = load_suggestions(dot_dp)
     assert approved.agent_approved and approved.pattern_type == "doall (agent-approved)" and approved.location == ""
     assert suggestions.agent_approved_note(approved).endswith("it assumes: (nothing stated)")
+
+
+@pytest.mark.parametrize(
+    "marker, mode, differences",
+    [
+        ({"result_differences": "none", "mode": "accurate"}, "accurate", "none"),
+        # a marker of an older run has no mode: its declared differences decide
+        ({"result_differences": "rounding"}, "rounding", "rounding"),
+        ({"result_differences": "random,order", "mode": "relaxed"}, "relaxed", "random, order"),
+        # identical results, but changes outside the blockers: relaxed
+        ({"result_differences": "none", "changes_outside_blockers": True}, "relaxed", "none"),
+    ],
+)
+def test_the_mode_of_an_agent_approval(tmp_path: Path, marker: Dict[str, Any], mode: str, differences: str) -> None:
+    dot_dp = _project(tmp_path, {}, [])
+    _publish_agent_approval(tmp_path, 9, **marker)
+    (approved,) = load_suggestions(dot_dp)
+    assert (approved.agent_mode, approved.agent_differences) == (mode, differences)
+    assert approved.pattern_type == "doall (agent-approved, " + mode + ")"
+    assert "mode " + mode + " (" in suggestions.agent_approved_note(approved)
+    assert suggestions.origin_of(approved) == "Agent-approved: " + mode
+    assert suggestions.matches_origin(approved, "Agent-approved")
+    assert not suggestions.matches_origin(approved, "DiscoPoP")

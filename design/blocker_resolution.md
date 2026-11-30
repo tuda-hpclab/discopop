@@ -304,13 +304,54 @@ the static analysis). If a line calls a function, the access may happen inside i
 
 **What counts as correct.** The same results as the sequential program in exact
 arithmetic, for every input (output, files, returned values, state visible after
-the loop). The only differences allowed are rounding differences from
-floating-point operations in another order. Lost or duplicated updates, other
-random numbers or the same ones in other places, another order of elements or
-output, and another choice on ties are different results. Comments are hints about
-intent, not facts. "Intent" in a wider sense (e.g. "only the distribution of the
-random numbers matters") is deliberately not accepted: it would rest on the agent's
-reading of the program's purpose.
+the loop), except for the differences the mode of the run allows. Lost or
+duplicated updates and data races are never allowed. Comments are hints about
+intent, not facts.
+
+**Modes** (`modes.py`, `--mode`). The kinds of differences an approval can declare
+are `rounding` (floating-point operations in another order), `random` (other random
+numbers of the same distributions, e.g. a generator per iteration instead of a
+shared one), `order` (another order of elements or output nothing depends on) and
+`ties` (another choice among candidates the program's comparison treats as equal).
+A mode is the set of kinds a run accepts: `accurate` none, `rounding` (default)
+rounding, `relaxed` all four. "Intent" in a wider sense (e.g. "only the
+distribution of the random numbers matters") cannot be read from the code: the
+agent is never asked to judge it. The user decides it by choosing `relaxed`, and the
+agent only shows that its change stays within the declared kinds; the reviewer
+checks the declaration. The prompts get the rule of the mode through placeholders,
+and the gate rejects an approval that declares a kind outside the mode. An
+approval's mode is the strictest one its declared kinds fit in (not the mode of the
+run): it marks the approval in the results, the marker of a published one, the GUI
+(type suffix, origin filter) and the autotuner (`--agent-approved-modes`). Restructuring
+the code to keep the results identical (e.g. per-thread buffers merged in iteration
+order) is always preferred to declaring a difference, and needs no wider mode.
+(Found on relearn: the loop taking 63% of the runtime draws random numbers; in
+`accurate` and `rounding` it was rejected for that, in `relaxed` for what remains: a
+shared node cache that may download remote nodes (MPI) inside the loop, and
+`thread_local` generators that only the main thread seeds, so that worker threads
+would draw correlated numbers. `relaxed` is no free pass: the draws must stay
+independent and from the same distributions.)
+
+**Changes outside the blockers** (`relaxed` only, `modes.WIDER_CHANGES`). The
+blockers come from one profiled run (one MPI rank, one thread), so a loop can need
+more than they show; on relearn the original program parallelizes the main loop with
+a critical section in a callee (`NodeCache::download_children`) and per-thread
+seeding in `RandomHolder::seed`, neither of which is a blocker. In `relaxed` mode the
+agent may change code no blocker covers, in callees or before / after the loop,
+listing each change in `"changes"` (reason, `path:line`); the placeholder
+`{change_scope}` states the rule, without proposing a remedy, and the file gate counts
+these citations. In the other modes a non-empty `"changes"` is sent back. Such an
+approval is `relaxed` whatever its declared differences (`mode_of_approval`), since
+the change was not allowed in the stricter modes and reaches every caller of the
+changed code, which the reviewer checks.
+
+**Climbing the modes for hot loops.** A loop of hotspot type YES is checked in each
+mode from `accurate` up to `--mode` until one approves (`run._check_in_modes`), so an
+approval with identical results is found where there is one, even if a wider mode
+would also accept one with differences; the others are checked in `--mode` only, as
+the calls are not worth it. A failure without a usable answer ends the climb. Without
+hotspot results every loop counts as YES, so nothing climbs. The history is kept per
+suggestion (`levels`), the transcripts per mode.
 
 **Correctness only.** Profitability is not the agent's question: it is measured
 later with production inputs, much larger than the profiled run. The prompts say so
@@ -319,11 +360,13 @@ to reject because the body looks small or a correct version needs more work. (Fo
 on relearn: a rejection "a restructuring the tiny body does not justify".)
 Additional dependencies of larger inputs are left to the profiler.
 
-Rounding differences are accepted by default, since they are usually acceptable,
-but an approval declares them (§5.4), the reviewer checks the declaration, and
-`--reject-rounding` rejects them. Small differences can grow where the results
-decide comparisons or branches; the approval states whether they do, and only
-`--verify run` with a tolerance can settle it.
+Rounding differences are accepted by default (mode `rounding`), since they are
+usually acceptable, but an approval declares them (§5.4), the reviewer checks the
+declaration, and `--mode accurate` (or `--reject-rounding`) rejects them. Small
+differences can grow where the results decide comparisons or branches; the approval
+states whether they do, and only `--verify run` with a tolerance can settle it. The
+same holds, more so, for `relaxed`: its results can only be validated by a
+`validate.sh` that compares them statistically or as sets.
 
 * **Rejection is the default.** Approve only if every blocker is justified by code
   you have read. "Probably", "likely" or "usually" is a rejection.
@@ -350,7 +393,8 @@ in the workspace:
   "reason": "for rejected / unsure",
   "blockers": [ { "index": 1, "justification": "...", "evidence": ["file:line"] } ],
   "assumption": "for approved",
-  "result_differences": "none | rounding, for approved"
+  "result_differences": "none, or the kinds the mode allows (a list if several), for approved",
+  "changes": [ { "reason": "...", "evidence": ["file:line"] } ]  (relaxed only)
 }
 ```
 

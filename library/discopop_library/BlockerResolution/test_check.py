@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 import pytest
 
-from discopop_library.BlockerResolution.answers import Justification, parse_check_answer
+from discopop_library.BlockerResolution.answers import AnswerError, Justification, parse_check_answer
 from discopop_library.BlockerResolution.facts import SourceFiles
 from discopop_library.BlockerResolution.check import (
     STATE_APPROVED,
@@ -257,7 +257,7 @@ def test_the_prompt_states_facts_and_proposes_no_fix(project: Project) -> None:
     for remedy in ("thread_local", "critical", "atomic", "threadprivate", "private(state"):
         assert remedy not in prompt
     # correctness only: profitability is measured later, with production inputs
-    assert "Speedup is not your\nquestion" in prompt
+    assert "Speedup is not your question" in prompt
 
 
 ROUNDING_APPROVAL = json_answer(**approval(result_differences="rounding"))
@@ -273,24 +273,69 @@ def test_a_rounding_approval_is_accepted_by_default_and_marked(project: Project)
     assert "Result differences: rounding" in reviewer.prompts[0]
 
 
-def test_a_rounding_approval_is_rejected_if_rounding_is_not_accepted(project: Project) -> None:
+def test_a_rounding_approval_is_rejected_in_the_accurate_mode(project: Project) -> None:
     reviewer = ScriptedAgent([AGREE])
     outcome = run(
         project,
         ScriptedAgent([edits(APPROVED_SOURCE, ROUNDING_APPROVAL)]),
         reviewer,
-        CheckOptions(accept_rounding=False),
+        CheckOptions(mode="accurate"),
     )
     assert outcome.state == STATE_REJECTED
-    assert "rounding" in outcome.reason
+    assert "rounding" in outcome.reason and "accurate" in outcome.reason
     assert outcome.patch is None
     # no review is spent on it
     assert reviewer.prompts == []
 
 
-def test_an_approval_without_differences_passes_even_if_rounding_is_not_accepted(project: Project) -> None:
-    outcome = run(project, ScriptedAgent([approve()]), ScriptedAgent([AGREE]), CheckOptions(accept_rounding=False))
+def test_an_approval_without_differences_passes_in_the_accurate_mode(project: Project) -> None:
+    outcome = run(project, ScriptedAgent([approve()]), ScriptedAgent([AGREE]), CheckOptions(mode="accurate"))
     assert (outcome.state, outcome.result_differences) == (STATE_APPROVED, "none")
+    assert outcome.to_dict()["mode"] == "accurate"
+    assert outcome.to_dict()["checked_mode"] == "accurate"
+
+
+@pytest.mark.parametrize(
+    "declared, mode, state",
+    [
+        (["random"], "rounding", STATE_REJECTED),
+        (["random"], "relaxed", STATE_APPROVED),
+        ("ties, rounding", "relaxed", STATE_APPROVED),
+        (["order"], "accurate", STATE_REJECTED),
+    ],
+)
+def test_the_mode_decides_which_differences_pass(project: Project, declared: Any, mode: str, state: str) -> None:
+    answer = json_answer(**{**approval(), "result_differences": declared})
+    reviewer = ScriptedAgent([AGREE])
+    outcome = run(project, ScriptedAgent([edits(APPROVED_SOURCE, answer)]), reviewer, CheckOptions(mode=mode))
+    assert outcome.state == state
+    if state == STATE_APPROVED:
+        assert outcome.mode == "relaxed"
+        # stored in the order of the kinds, whatever the agent's order or form
+        assert outcome.result_differences in ("random", "rounding,ties")
+        assert "**random**" in reviewer.prompts[0] and "**ties**" in reviewer.prompts[0]
+    else:
+        assert mode in outcome.reason and outcome.patch is None and reviewer.prompts == []
+
+
+def test_an_unknown_difference_is_sent_back(project: Project) -> None:
+    unknown = json_answer(**{**approval(), "result_differences": "speed"})
+    agent = ScriptedAgent([edits(APPROVED_SOURCE, unknown), approve()])
+    outcome = run(project, agent, ScriptedAgent([AGREE]))
+    assert outcome.state == STATE_APPROVED
+    assert "speed" in agent.prompts[1]
+
+
+@pytest.mark.parametrize("mode", ["accurate", "rounding", "relaxed"])
+def test_the_prompt_states_the_rule_of_the_mode(project: Project, mode: str) -> None:
+    agent = ScriptedAgent([json_answer(verdict="unsure", reason="?")])
+    run(project, agent, options=CheckOptions(mode=mode))
+    prompt = agent.prompts[0]
+    assert "{allowed_differences}" not in prompt and "{result_differences_format}" not in prompt
+    assert ("**rounding**" in prompt) == (mode != "accurate")
+    assert ("**random**" in prompt) == (mode == "relaxed")
+    assert ("must be identical" in prompt) == (mode == "accurate")
+    assert "lost updates" in prompt
 
 
 def test_the_projects_own_prompts_are_used(project: Project, tmp_path: Path) -> None:
@@ -418,3 +463,42 @@ def test_the_debug_level_shows_the_prompt_and_the_response(project: Project, cap
     messages = [r.getMessage() for r in caplog.records if r.name == "BlockerResolution"]
     assert any(m.startswith("Prompt ") and "checking whether a loop" in m for m in messages)
     assert any(m.startswith("Response ") and "cannot tell here" in m for m in messages)
+
+
+def _with_change(**fields: Any) -> str:
+    """an approval which lists a change in other.h for a problem that is no listed blocker"""
+    change = {"reason": "the loop calls code that shares state", "evidence": ["other.h:1"]}
+    return json_answer(**{**approval(), "changes": [change], **fields})
+
+
+def test_relaxed_allows_changes_for_problems_that_are_no_listed_blockers(project: Project) -> None:
+    project = _with_header(project)
+    reviewer = ScriptedAgent([AGREE])
+    outcome = run(project, ScriptedAgent([_edits_both(_with_change())]), reviewer, CheckOptions(mode="relaxed"))
+    assert outcome.state == STATE_APPROVED and sorted(outcome.patch.entries) == [1, 2]  # type: ignore[union-attr]
+    assert [c.evidence for c in outcome.changes] == [["other.h:1"]]
+    # identical results, but a change the stricter modes do not allow: the approval is relaxed
+    assert outcome.result_differences == "none" and outcome.mode == "relaxed"
+    record = outcome.to_dict()
+    assert record["changes_outside_blockers"] is True and record["changes"][0]["evidence"] == ["other.h:1"]
+    assert "Changes for problems that are no listed blockers:" in reviewer.prompts[0]
+    assert "caller of the changed code" in reviewer.prompts[0]
+
+
+@pytest.mark.parametrize("mode", ["accurate", "rounding"])
+def test_the_stricter_modes_send_changes_back(project: Project, mode: str) -> None:
+    project = _with_header(project)
+    agent = ScriptedAgent([_edits_both(_with_change()), json_answer(verdict="rejected", reason="needs more")])
+    outcome = run(project, agent, ScriptedAgent([AGREE]), CheckOptions(mode=mode))
+    assert '"changes" must be empty' in agent.prompts[1]
+    assert outcome.state == STATE_REJECTED
+    assert 'Leave "changes" empty' in agent.prompts[0]
+
+
+def test_a_change_needs_a_reason_and_evidence(project: Project) -> None:
+    answer = json_answer(**{**approval(), "changes": [{"reason": "", "evidence": ["other.h:1"]}]})
+    with pytest.raises(AnswerError, match="Change 1 needs"):
+        parse_check_answer(answer, 1, ["code.cpp", "other.h"], allow_changes=True)
+    # an empty list is no change, in any mode
+    empty = json_answer(**{**approval(), "changes": []})
+    assert parse_check_answer(empty, 1, ["code.cpp"]).changes == []

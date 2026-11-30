@@ -15,6 +15,7 @@ import shutil
 from typing import Any, Dict, List, Optional
 
 from discopop_library.BlockerResolution.check import STATE_APPROVED, Outcome
+from discopop_library.BlockerResolution.modes import CHANGES_OUTSIDE_BLOCKERS, mode_of_record
 from discopop_library.BlockerResolution.unsure import Fingerprint, UnsureSuggestion
 
 FORMAT_VERSION = 1
@@ -62,6 +63,11 @@ class Results:
     def transcripts_dir(self, pattern_id: int) -> str:
         return os.path.join(self.path, TRANSCRIPTS_DIR, str(pattern_id))
 
+    def clear_transcripts(self, pattern_id: int) -> None:
+        """a new check of a suggestion replaces its transcripts: files of an earlier check (other turns, other modes)
+        would be shown as if they were part of it"""
+        shutil.rmtree(self.transcripts_dir(pattern_id), ignore_errors=True)
+
     def progress(self, event: str, **fields: Any) -> None:
         line = json.dumps({"event": event, **fields}, sort_keys=True)
         print(PROGRESS_PREFIX + line, flush=True)
@@ -104,6 +110,8 @@ class Results:
                 "pattern_id": e["pattern_id"],
                 "assumption": e.get("assumption"),
                 "result_differences": e.get("result_differences"),
+                "mode": e.get("mode") or mode_of_record(e),
+                CHANGES_OUTSIDE_BLOCKERS: bool(e.get(CHANGES_OUTSIDE_BLOCKERS)),
                 "verification": e.get("verification"),
                 "review": e.get("review"),
                 "backend": e.get("backend"),

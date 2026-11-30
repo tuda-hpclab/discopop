@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import logging
 import os
@@ -22,6 +23,7 @@ from discopop_library.BlockerResolution.BlockerResolutionArguments import Blocke
 from discopop_library.BlockerResolution.check import (
     STATE_APPROVED,
     STATE_FAILED,
+    STATE_REJECTED,
     Agent,
     AgentReply,
     Budget,
@@ -30,6 +32,8 @@ from discopop_library.BlockerResolution.check import (
     check_suggestion,
 )
 from discopop_library.BlockerResolution import hotspots
+from discopop_library.BlockerResolution.modes import ladder
+from discopop_library.BlockerResolution.prompt_store import missing_placeholders, effective_template
 from discopop_library.BlockerResolution.discopop_tools import EXECUTABLE as DISCOPOP_TOOLS_EXECUTABLE
 from discopop_library.BlockerResolution.discopop_tools import DiscoPoPTools
 from discopop_library.BlockerResolution.discopop_tools import locate as locate_discopop_tools
@@ -141,11 +145,73 @@ def _select(
     return suggestions, skipped
 
 
+def _check_in_modes(
+    suggestion: UnsureSuggestion,
+    modes: List[str],
+    check: Callable[[str, str], Outcome],
+    transcripts: str,
+    results: Results,
+) -> Outcome:
+    """Checks the suggestion in each mode in turn until one approves it; the outcome of the last mode tried, with the
+    history of all of them in ``levels`` and their calls summed up. A failure (no usable answer, the agent
+    unreachable) ends the ladder: a wider mode would not answer it."""
+    outcome: Optional[Outcome] = None
+    levels: List[Dict[str, Any]] = []
+    calls = unanswered = tool_calls = 0
+    for mode in modes:
+        if len(modes) > 1:
+            results.progress("mode", pattern_id=suggestion.pattern_id, mode=mode)
+        # one transcript directory per mode, so that the attempts of the modes do not overwrite each other
+        outcome = check(mode, os.path.join(transcripts, mode) if len(modes) > 1 else transcripts)
+        calls += outcome.calls
+        unanswered += outcome.unanswered
+        tool_calls += outcome.tool_calls
+        levels.append(
+            {
+                "mode": mode,
+                "state": outcome.state,
+                "verdict": outcome.verdict,
+                "reason": outcome.reason,
+                "result_differences": outcome.result_differences,
+                "calls": outcome.calls,
+            }
+        )
+        if outcome.state != STATE_REJECTED:
+            break
+    assert outcome is not None
+    outcome.calls, outcome.unanswered, outcome.tool_calls = calls, unanswered, tool_calls
+    outcome.levels = levels
+    return outcome
+
+
+def _warn_about_custom_templates(prompt_dir: Optional[str]) -> None:
+    """a project's own template without the placeholders of the mode keeps the rules it states: the agents do not
+    learn which differences the run accepts"""
+    for name in ("check", "review"):
+        missing = [
+            p
+            for p in missing_placeholders(name, effective_template(name, prompt_dir))
+            if p in ("allowed_differences", "result_differences_format", "change_scope")
+        ]
+        if missing:
+            message = (
+                "The project's prompt template "
+                + name
+                + ".md lacks "
+                + ", ".join("{" + p + "}" for p in missing)
+                + ": the agents do not learn which result differences and changes the mode accepts. Reset the "
+                "template or add the placeholders (Settings > Blocker resolution prompts)."
+            )
+            logger.warning(message)
+            print(message)
+
+
 def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFactory] = None) -> int:
     dot = os.path.abspath(arguments.dot_dp_path)
     try:
         unsure = load_unsure_suggestions(dot)
-        classes = hotspots.classify(unsure, hotspots.load(dot))
+        hotspot_information = hotspots.load(dot)
+        classes = hotspots.classify(unsure, hotspot_information)
         suggestions, skipped = _select(unsure, arguments, classes)
     except UnsureSuggestionsError as error:
         logger.error(str(error))
@@ -179,14 +245,19 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
     options = CheckOptions(
         ignore=load_fingerprint_ignore(os.path.join(dot, "project")),
         prompt_dir=arguments.effective_prompt_dir,
-        accept_rounding=arguments.accept_rounding,
+        mode=arguments.mode,
         discopop_tools=tools is not None,
     )
+    # the hot loops are checked in the strictest mode first: an approval with identical results is worth more calls
+    # than one that changes them. Without hotspot results every loop counts as hot, so nothing climbs then.
+    escalate = arguments.escalate_yes and bool(hotspot_information) and len(ladder(arguments.mode)) > 1
+    _warn_about_custom_templates(options.prompt_dir)
 
     run_info: Dict[str, Any] = {
         "review_enabled": arguments.review,
         "verify": arguments.verify,
-        "accept_rounding": arguments.accept_rounding,
+        "run_mode": arguments.mode,
+        "escalate_yes": escalate,
         "discopop_tools": tools_state,
         # which templates were used: a project can replace them (prompt_store)
         "prompts": prompt_info(options.prompt_dir),
@@ -233,17 +304,29 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
         results.progress("start", suggestions=[s.pattern_id for s in suggestions])
         for suggestion in suggestions:
             results.progress("check", pattern_id=suggestion.pattern_id)
+            results.clear_transcripts(suggestion.pattern_id)
+            modes = (
+                ladder(arguments.mode)
+                if escalate and classes.get(suggestion.pattern_id) == hotspots.YES
+                else [arguments.mode]
+            )
             try:
-                outcome = check_suggestion(
+                outcome = _check_in_modes(
                     suggestion,
-                    files,
-                    project_root,
-                    agent_factory(EDIT),
-                    agent_factory(READ) if arguments.review else None,
-                    budget,
+                    modes,
+                    lambda mode, artifacts: check_suggestion(
+                        suggestion,
+                        files,
+                        project_root,
+                        agent_factory(EDIT),
+                        agent_factory(READ) if arguments.review else None,
+                        budget,
+                        artifacts,
+                        guard.check,
+                        dataclasses.replace(options, mode=mode),
+                    ),
                     results.transcripts_dir(suggestion.pattern_id),
-                    guard.check,
-                    options,
+                    results,
                 )
             except ProjectChanged:
                 raise

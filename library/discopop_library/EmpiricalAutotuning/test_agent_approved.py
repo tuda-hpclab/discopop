@@ -85,3 +85,16 @@ def test_the_search_includes_published_approvals_unless_told_not_to(monkeypatch:
     assert autotuner_main.parse_args().include_agent_approved
     monkeypatch.setattr(sys, "argv", ["discopop_auto_tuner", "--no-agent-approved"])
     assert not autotuner_main.parse_args().include_agent_approved
+
+
+def test_only_the_approvals_of_the_given_modes_are_searched(tmp_path: Path) -> None:
+    dot = _dot(tmp_path, [7, 8, 9], [7, 8, 9])
+    markers = {7: {"result_differences": "none"}, 8: {"result_differences": "random", "mode": "relaxed"}, 9: {}}
+    for i, marker in markers.items():
+        (dot / "patch_generator" / str(i) / MARKER_FILE).write_text(json.dumps(marker))
+    result = _result([1])
+    assert add_published_approvals(result, str(dot), logging.getLogger("t"), ["accurate"]) == [7]
+    result = _result([1])
+    assert add_published_approvals(result, str(dot), logging.getLogger("t"), ["accurate", "relaxed"]) == [7, 8]
+    # without a filter all of them, also those without a declaration
+    assert add_published_approvals(_result([1]), str(dot), logging.getLogger("t")) == [7, 8, 9]

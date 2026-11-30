@@ -223,14 +223,14 @@ def test_the_fingerprint_ignore_patterns_are_not_copied(project: Project) -> Non
     assert seen == [False]
 
 
-def test_the_results_record_the_prompts_and_whether_rounding_is_accepted(project: Project) -> None:
+def test_the_results_record_the_prompts_and_the_mode(project: Project) -> None:
     dot = _dot_discopop(project, [5])
     prompt_dir = custom_prompt_dir(str(dot))
     save_template(prompt_dir, "check", default_template("check") + "\nBe brief.\n")
     factory = _factory({EDIT: [json_answer(verdict="rejected", reason="no")], READ: []})
-    assert run(_arguments(dot, accept_rounding=False), factory) == 0
+    assert run(_arguments(dot, mode="accurate"), factory) == 0
     results = json.loads((dot / "blocker_resolution" / "results.json").read_text())
-    assert results["accept_rounding"] is False
+    assert results["run_mode"] == "accurate"
     assert results["prompts"]["check"]["custom"] is True
     assert results["prompts"]["review"]["custom"] is False
 

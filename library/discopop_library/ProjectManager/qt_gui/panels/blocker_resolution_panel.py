@@ -63,6 +63,7 @@ from discopop_library.ProjectManager.services.project_state import (
 )
 from discopop_library.ProjectManager.services.requests import BlockerResolutionRequest
 from discopop_library.ProjectManager.services.text import clean_ansi_output
+from discopop_library.BlockerResolution.modes import DEFAULT_MODE, MODE_DESCRIPTIONS, MODES
 from discopop_library.BlockerResolution.results import PROGRESS_PREFIX
 
 RUN_TEXT = "Run Blocker Resolution"
@@ -186,8 +187,15 @@ class BlockerResolutionPanel(LlmAgentPanel):
     def _build_check_settings(self) -> None:
         self.review_check = QCheckBox("Have every approval reviewed by a second agent call")
         self.review_check.setChecked(True)
-        self.rounding_check = QCheckBox("Accept rounding differences")
-        self.rounding_check.setChecked(True)
+        self.mode_combo = QComboBox()
+        for mode in MODES:
+            self.mode_combo.addItem(mode, mode)
+            self.mode_combo.setItemData(
+                self.mode_combo.count() - 1, MODE_DESCRIPTIONS[mode], Qt.ItemDataRole.ToolTipRole
+            )
+        self.mode_combo.setCurrentIndex(MODES.index(DEFAULT_MODE))
+        self.escalate_check = QCheckBox("Check hot loops in the stricter modes first")
+        self.escalate_check.setChecked(True)
         self.use_check = QCheckBox("Use approvals right away")
         self.use_check.setChecked(True)
         self.tools_check = QCheckBox("Give the agent DiscoPoP's data (MCP)")
@@ -199,10 +207,21 @@ class BlockerResolutionPanel(LlmAgentPanel):
             self.review_check,
             "A fresh conversation reads the changes in a read-only copy; if it disagrees, the suggestion is rejected.",
         )
+        section.add_row(
+            "Result differences:",
+            self.mode_combo,
+            "How far the results of an approval may differ from the sequential program: accurate - identical; "
+            "rounding - floating-point operations in another order; relaxed - also other random numbers of the same "
+            "distributions, another order of elements nothing depends on, another choice on ties, and changes outside "
+            "the loop for problems that are no listed blockers. Every approval declares its differences and is marked "
+            "with the mode they fit in. relaxed only for programs whose results are judged that way, with a "
+            "validate.sh that does not compare them exactly.",
+        )
         section.add_widget(
-            self.rounding_check,
-            "Approve loops whose results may differ from the sequential program by rounding (floating-point "
-            "operations in another order). Such approvals are marked. Off: they are rejected.",
+            self.escalate_check,
+            "Loops of hotspot type YES are worth more agent calls: they are checked in each mode from accurate up "
+            "to the one above until one approves, so that an approval keeps the results identical where it can. "
+            "Without hotspot results every loop counts as YES, and none is checked twice.",
         )
         section.add_widget(
             self.tools_check,
@@ -300,7 +319,8 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
-        for column, width in enumerate((80, 130, 70, 75, 110, 120, 75, 75, 120)):
+        # Suggestion, Location, Blockers, Hotspot, State, Mode, Result differences, Tool calls, Review, Model
+        for column, width in enumerate((80, 130, 70, 75, 110, 200, 130, 75, 75, 120)):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
             self.table.setColumnWidth(column, width)
         header.setStretchLastSection(True)
@@ -517,7 +537,8 @@ class BlockerResolutionPanel(LlmAgentPanel):
             backend=self.backend_combo.currentText(),
             model=self.model_combo.currentText().strip(),
             review=self.review_check.isChecked(),
-            accept_rounding=self.rounding_check.isChecked(),
+            mode=str(self.mode_combo.currentData()),
+            escalate_yes=self.escalate_check.isChecked(),
             discopop_tools=self.tools_check.isChecked(),
             use_approved=self.use_check.isChecked(),
             max_suggestions=self.max_spin.value(),
@@ -540,7 +561,9 @@ class BlockerResolutionPanel(LlmAgentPanel):
             self.console.append_text("  Backend: " + request.backend + "\n")
             self.console.append_text("  Model: " + (request.model or "(default)") + "\n")
         self.console.append_text("  Review: " + ("on" if request.review else "off") + "\n")
-        self.console.append_text("  Rounding differences: " + ("accepted" if request.accept_rounding else "rejected"))
+        self.console.append_text("  Mode: " + request.mode + " (" + MODE_DESCRIPTIONS[request.mode] + ")")
+        if request.escalate_yes and request.mode != MODES[0]:
+            self.console.append_text(", hot loops from " + MODES[0] + " up")
         self.console.append_text("\n  DiscoPoP's data (MCP): " + ("on" if request.discopop_tools else "off") + "\n\n")
 
     def _on_job_event(self, event: JobEvent) -> None:

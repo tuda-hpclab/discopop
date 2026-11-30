@@ -39,14 +39,17 @@ from discopop_library.ProjectManager.plots.hotspot_data import HOTNESS_ORDER
 from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.services.patches import suggestion_order
 from discopop_library.ProjectManager.services.suggestions import (
+    ORIGIN_ALL,
     SuggestionInfo,
     agent_approved_note,
+    matches_origin,
+    origin_choices,
     outside_files_note,
 )
 
 COLUMN_ID = "ID"
 # the marker of a suggestion an LLM agent approved (blocker resolution) rather than DiscoPoP's analysis: its id and type
-# in this color and in italics, next to the " (agent-approved)" of its type and the note in its tool tip
+# in this color and in italics, next to the " (agent-approved, <mode>)" of its type and the note in its tool tip
 AGENT_APPROVED_COLOR = widgets.STATUS_STOP
 _MARKED_COLUMNS = (COLUMN_ID, "Type")
 COLUMNS = (COLUMN_ID, "Type", "Location", "Function", "Hotness", "Pragma")
@@ -55,6 +58,7 @@ NO_SUGGESTIONS_TEXT = "No suggestions yet. Run pattern detection to find paralle
 NO_MATCH_TEXT = "No suggestion matches the filter."
 _MISSING = "—"
 _SORT_ROLE = Qt.ItemDataRole.UserRole + 1
+_APPROVAL_TYPE_WIDTH = 210
 
 _Index = Any  # QModelIndex or QPersistentModelIndex
 
@@ -208,14 +212,16 @@ class _FilterProxy(QSortFilterProxyModel):
         super().__init__(parent)
         self.text = ""
         self.pattern_type = ""
+        self.origin = ORIGIN_ALL
         self.setSortRole(_SORT_ROLE)
 
-    def set_filters(self, text: str, pattern_type: str) -> None:
+    def set_filters(self, text: str, pattern_type: str, origin: str = ORIGIN_ALL) -> None:
         begin = getattr(self, "beginFilterChange", None)  # Qt >= 6.9 deprecates invalidateFilter
         if begin is not None:
             begin()
         self.text = text.strip().lower()
         self.pattern_type = pattern_type
+        self.origin = origin
         if begin is not None:
             self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
         else:
@@ -227,6 +233,8 @@ class _FilterProxy(QSortFilterProxyModel):
         if info is None:
             return False
         if self.pattern_type and info.pattern_type != self.pattern_type:
+            return False
+        if not matches_origin(info, self.origin):
             return False
         if not self.text:
             return True
@@ -251,6 +259,8 @@ class SuggestionTable(QWidget):
 
     current_changed = Signal(object)
     checks_changed = Signal()
+    # the filters changed what is shown
+    filters_changed = Signal()
 
     def __init__(
         self,
@@ -270,6 +280,19 @@ class SuggestionTable(QWidget):
         self.filter_edit.setClearButtonEnabled(True)
         self.type_combo = QComboBox()
         self.type_combo.addItem(ALL_TYPES)
+        # DiscoPoP's suggestions or the agent's approvals (of one mode); shown only if there are approvals
+        self.origin_combo = QComboBox()
+        self.origin_combo.addItem(ORIGIN_ALL)
+        self.origin_combo.setToolTip(
+            "DiscoPoP's own suggestions, or those an LLM agent approved (Blocker Resolution), by the mode their "
+            "result differences fit in"
+        )
+        self.origin_combo.hide()
+        # sized by a short text, not by their longest item (e.g. "doall (agent-approved, rounding)"): the filter line
+        # takes the room, also in the narrow selectors
+        for combo in (self.type_combo, self.origin_combo):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(12)
         self.count_label = widgets.caption_label("")
 
         self.view = QTableView()
@@ -302,7 +325,8 @@ class SuggestionTable(QWidget):
         self.stack.addWidget(self.empty_label)
 
         self.filter_bar = QWidget()
-        bar = widgets.hbox(self.filter_edit, self.type_combo, margins=0)
+        bar = widgets.hbox(self.filter_edit, self.type_combo, self.origin_combo, margins=0)
+        bar.setStretch(0, 1)
         self.filter_bar.setLayout(bar)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -315,6 +339,7 @@ class SuggestionTable(QWidget):
 
         self.filter_edit.textChanged.connect(self._filters_changed)
         self.type_combo.currentTextChanged.connect(self._filters_changed)
+        self.origin_combo.currentTextChanged.connect(self._filters_changed)
         self.view.selectionModel().currentRowChanged.connect(self._on_current_row_changed)
         self.model.checks_changed.connect(self.checks_changed)
         self.proxy.layoutChanged.connect(self._update_state)
@@ -336,7 +361,20 @@ class SuggestionTable(QWidget):
         self.type_combo.addItems([ALL_TYPES, *types])
         self.type_combo.setCurrentText(previous_type if previous_type in types else ALL_TYPES)
         self.type_combo.blockSignals(False)
-        self.proxy.set_filters(self.filter_edit.text(), self._type_filter())
+        previous_origin = self.origin_combo.currentText()
+        origins = origin_choices(infos)
+        self.origin_combo.blockSignals(True)
+        self.origin_combo.clear()
+        self.origin_combo.addItems(origins)
+        self.origin_combo.setCurrentText(previous_origin if previous_origin in origins else ORIGIN_ALL)
+        self.origin_combo.blockSignals(False)
+        self.origin_combo.setVisible(len(origins) > 1)
+        if len(origins) > 1:
+            # room for the mode in the type of an approval, e.g. "doall (agent-approved, rounding)"
+            type_column = self.model.offset + COLUMNS.index("Type")
+            header = self.view.horizontalHeader()
+            header.resizeSection(type_column, max(header.sectionSize(type_column), _APPROVAL_TYPE_WIDTH))
+        self.proxy.set_filters(self.filter_edit.text(), self._type_filter(), self.origin_combo.currentText())
         self.model.set_suggestions(infos, checked)
         self.filter_bar.setVisible(bool(infos))
         self._update_state()
@@ -392,9 +430,14 @@ class SuggestionTable(QWidget):
         text = self.type_combo.currentText()
         return "" if text == ALL_TYPES else text
 
+    def is_filtered(self) -> bool:
+        """whether a filter hides rows"""
+        return self.proxy.rowCount() < self.model.rowCount()
+
     def _filters_changed(self, *_args: Any) -> None:
-        self.proxy.set_filters(self.filter_edit.text(), self._type_filter())
+        self.proxy.set_filters(self.filter_edit.text(), self._type_filter(), self.origin_combo.currentText())
         self._update_state()
+        self.filters_changed.emit()
         if self.current_suggestion() is None:
             self.current_changed.emit(None)
 
