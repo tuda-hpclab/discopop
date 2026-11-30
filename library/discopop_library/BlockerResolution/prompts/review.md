@@ -9,13 +9,15 @@ directory for details.
 -->
 
 You are reviewing a decision that a loop of a C/C++ program may run in parallel with
-OpenMP (`#pragma omp parallel for`).
+OpenMP: a `#pragma omp parallel for` on the loop, plus whatever else OpenMP or a
+change of the code offers to make it correct (data-sharing clauses, `critical`,
+`atomic`, per-thread data and the like are examples, not the whole range).
 
 DiscoPoP found dependencies between the iterations of the loop below (**blockers**).
 Another agent approved parallelizing it, changed the code (the patch below) and
 justified every blocker. **Decide for yourself first:** before reading the approval,
 work out from the code whether the parallel loop is correct for every blocker and
-which clauses the OpenMP directive needs. Then compare.
+which OpenMP clauses, constructs or code changes it needs. Then compare.
 
 The current directory is a copy of the project with the patch applied; paths are
 relative to it. You can read all of it. Do not change anything or run commands.
@@ -30,8 +32,11 @@ results; a disagreement only costs a missed speedup. Agree only if all of this h
 - The whole loop is safe, not only the blockers: indirect indices, aliasing
   pointers, writes to globals or statics, calls with side effects, jumps out of the
   loop, changes of the loop variable.
-- The clauses are needed and justified (clauses beyond the suggested directive,
-  e.g. reductions over array sections, are fine when a blocker needs them); a
+- The clauses and constructs are needed and justified (clauses beyond the
+  suggested directive, e.g. reductions over array sections, and constructs such as
+  `critical` or `atomic`, also in called functions, are fine when a blocker needs
+  them; a `critical` section must cover every access that races, and the order it
+  imposes counts as a result difference); a
   variable read after the loop has `lastprivate` and its last
   iteration always writes it; no floating-point reduction decides a comparison or
   branch.

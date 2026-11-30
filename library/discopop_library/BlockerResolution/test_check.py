@@ -254,8 +254,14 @@ def test_the_prompt_states_facts_and_proposes_no_fix(project: Project) -> None:
     assert "`code.cpp:8`: `state = state * 3u + 1u;`" in prompt
     assert "_ZL5state" in prompt
     assert " 8 |     state = state * 3u + 1u;" in prompt
-    for remedy in ("thread_local", "critical", "atomic", "threadprivate", "private(state"):
-        assert remedy not in prompt
+    # the general means are examples, not a fix for the blocker: none is attached to it
+    assert "examples, not the whole" in prompt
+    for means in ("`critical`", "`atomic`", "`threadprivate`", "`firstprivate`"):
+        assert means in prompt
+    blockers = prompt.split("## Blockers", 1)[1].split("## Code", 1)[0]
+    for remedy in ("thread_local", "critical", "atomic", "threadprivate", "private"):
+        assert remedy not in blockers
+    assert "private(state" not in prompt
     # correctness only: profitability is measured later, with production inputs
     assert "Speedup is not your question" in prompt
 

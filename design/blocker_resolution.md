@@ -48,7 +48,7 @@ meaning.
 | --- | --- |
 | Safe suggestions are unchanged. | Nothing here adds, removes or reorders a safe suggestion, its pattern id or its patch. |
 | An unsure suggestion is not a suggestion. | It has no patch: the plain directive would be incorrect. It never appears where tools look for suggestions (§3). |
-| The explorer states facts, never remedies. | No `thread_local`, `critical`, `atomic` or similar in its output or in the prompt. The agent decides how, and whether, the code can be parallelized. |
+| The explorer states facts, never remedies. | No `thread_local`, `critical`, `atomic` or similar in its output or attached to a blocker. The prompt names the general means (data-sharing clauses, `critical`, `atomic`, `ordered`, locks, per-thread data, code changes) as examples, not as a closed list and not for a particular blocker, so the agent does not fix on a plain `parallel for` with clauses. The agent decides how, and whether, the code can be parallelized. |
 | The assumption comes from the agent. | The explorer does not guess why a dependency could be harmless. The agent names the assumption its change rests on, citing code. |
 | The agent is conservative. | Rejection is the default. An approval must justify every blocker; anything left unclear is a rejection (§5.3). |
 | Execution can disprove, not prove. | Building and running the approved change is a check, and can be switched off (§5.5). An approval records how far it was verified. |
@@ -339,7 +339,7 @@ a critical section in a callee (`NodeCache::download_children`) and per-thread
 seeding in `RandomHolder::seed`, neither of which is a blocker. In `relaxed` mode the
 agent may change code no blocker covers, in callees or before / after the loop,
 listing each change in `"changes"` (reason, `path:line`); the placeholder
-`{change_scope}` states the rule, without proposing a remedy, and the file gate counts
+`{change_scope}` states the rule, without proposing a remedy for the loop, and the file gate counts
 these citations. In the other modes a non-empty `"changes"` is sent back. Such an
 approval is `relaxed` whatever its declared differences (`mode_of_approval`), since
 the change was not allowed in the stricter modes and reaches every caller of the
