@@ -63,7 +63,9 @@ from discopop_library.ProjectManager.services.project_state import (
 )
 from discopop_library.ProjectManager.services.requests import BlockerResolutionRequest
 from discopop_library.ProjectManager.services.text import clean_ansi_output
-from discopop_library.BlockerResolution.modes import DEFAULT_MODES, MODE_DESCRIPTIONS, MODES, OPTIMISTIC
+from discopop_library.BlockerResolution import mode_settings
+from discopop_library.BlockerResolution.modes import MODE_DESCRIPTIONS, MODES, OPTIMISTIC
+from discopop_library.ProjectManager.qt_gui.mode_settings_dialog import OPTIMISTIC_HINT
 from discopop_library.BlockerResolution.results import PROGRESS_PREFIX
 
 RUN_TEXT = "Run Blocker Resolution"
@@ -201,13 +203,15 @@ class BlockerResolutionPanel(LlmAgentPanel):
         # one check box per mode: the widest selected one is the mode of the run, the hot loops climb through the
         # selected ones; optimistic is opt-in
         self.mode_checks: Dict[str, QCheckBox] = {}
+        # the project's defaults (Settings > Blocker resolution modes), otherwise DiscoPoP's
+        default_modes = mode_settings.default_modes(self.arguments.dot_dp)
         for mode in MODES:
             check = QCheckBox(mode)
             check.setToolTip(MODE_DESCRIPTIONS[mode])
-            check.setChecked(mode in DEFAULT_MODES)
+            check.setChecked(mode in default_modes)
             check.toggled.connect(lambda _checked: self._update_mode_hint())
             self.mode_checks[mode] = check
-        self.optimistic_hint = widgets.caption_label("optimistic may enable additional speedups; validate its results.")
+        self.optimistic_hint = widgets.caption_label(OPTIMISTIC_HINT)
         self.optimistic_hint.setToolTip(MODE_DESCRIPTIONS[OPTIMISTIC])
         self.escalate_check = QCheckBox("Check hot loops in each selected mode, the strictest first")
         self.escalate_check.setChecked(True)
@@ -563,6 +567,13 @@ class BlockerResolutionPanel(LlmAgentPanel):
             hotspot_types=self._hotspot_types(),
         )
 
+    def reload_default_modes(self) -> None:
+        """select the project's default modes again (after Settings > Blocker resolution modes saved them)"""
+        default_modes = mode_settings.default_modes(self.arguments.dot_dp)
+        for mode, check in self.mode_checks.items():
+            check.setChecked(mode in default_modes)
+        self._update_mode_hint()
+
     def selected_modes(self) -> Tuple[str, ...]:
         return tuple(mode for mode, check in self.mode_checks.items() if check.isChecked())
 
@@ -571,6 +582,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
         modes = self.selected_modes()
         self.mode_caption.setText(
             ("Select at least one mode." if not modes else "Every loop is checked in " + modes[-1] + ".")
+            + " The selection at the start: Settings > Blocker resolution modes."
             + " "
             + MODES_HELP
         )

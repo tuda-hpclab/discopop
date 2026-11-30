@@ -26,7 +26,7 @@ The blocker resolution turns such loops into new candidates for parallelization.
 
 ### Modes
 
-How far the results of an approval may differ from the sequential program, and what it may assume, is decided by the modes selected with `--modes` (default `accurate,rounding,relaxed`; `optimistic` is opt-in). Every loop is checked in the widest selected mode; each mode allows what the stricter ones allow:
+How far the results of an approval may differ from the sequential program, and what it may assume, is decided by the modes selected with `--modes`. Without it, a run uses the project's default modes (GUI: *Settings > Blocker resolution modes*, stored in `.discopop/project/blocker_resolution_modes.json`), otherwise DiscoPoP's: `accurate,rounding,relaxed` (`optimistic` is opt-in). Every loop is checked in the widest selected mode; each mode allows what the stricter ones allow:
 
 | Mode | Allowed result differences |
 |------|----------------------------|
@@ -99,7 +99,7 @@ discopop_blocker_resolution --backend opencode --model <provider/model>
 | `--retries <n>` | 2 | Follow-up turns within one attempt for answers that cannot be used. |
 | `--agent-error-retries <n>` | 2 | Calls without an answer allowed per suggestion; they do not use up the attempts. |
 | `--no-review` | review on | Do not have approvals reviewed. |
-| `--modes <modes>` | `accurate,rounding,relaxed` | The modes to check in, comma separated, of `accurate`, `rounding`, `relaxed` and `optimistic` (see [Modes](#modes)): every loop is checked in the widest one, the hot loops climb through the selected ones. |
+| `--modes <modes>` | the project's default modes, otherwise `accurate,rounding,relaxed` | The modes to check in, comma separated, of `accurate`, `rounding`, `relaxed` and `optimistic` (see [Modes](#modes)): every loop is checked in the widest one, the hot loops climb through the selected ones. |
 | `--mode <mode>` | | Short for `--modes` with this mode and every stricter one. |
 | `--no-escalate-yes` | climb on | Check the loops of hotspot type `YES` in the widest selected mode only, not in each selected mode first. |
 | `--reject-rounding` | | The same as `--modes accurate`. |

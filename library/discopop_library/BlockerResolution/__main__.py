@@ -17,6 +17,7 @@ from discopop_library.BlockerResolution.BlockerResolutionArguments import VERIFY
 from discopop_library.BlockerResolution.BlockerResolutionArguments import BlockerResolutionArguments
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.BlockerResolution.publish import manage_published
+from discopop_library.BlockerResolution.mode_settings import default_modes
 from discopop_library.BlockerResolution.modes import ACCURATE, DEFAULT_MODES, MODES, ladder, parse_modes
 from discopop_library.BlockerResolution.run import run
 
@@ -40,10 +41,11 @@ def _modes(parser: ArgumentParser, arguments: Namespace) -> Tuple[str, ...]:
         if not selected:
             parser.error("--modes: select at least one mode")
         return tuple(selected)
-    return DEFAULT_MODES
+    # the project's defaults (Settings > Blocker resolution modes in the GUI), otherwise DiscoPoP's
+    return default_modes(arguments.dot_dp_path)
 
 
-def parse_args() -> BlockerResolutionArguments:
+def build_parser() -> ArgumentParser:
     parser = ArgumentParser(
         description="Resolves the blockers of the unsure suggestions of discopop_explorer --unsure-suggestions "
         "with an LLM agent, which turns them into new candidates. An approved one rests on an assumption the agent "
@@ -85,7 +87,8 @@ def parse_args() -> BlockerResolutionArguments:
                         "unproven_assumptions; may find additional speedups, validate its results). Every loop is "
                         "checked in the widest selected mode; hot loops climb through the selected ones (see "
                         "--no-escalate-yes). Every approval declares its differences and is marked with the mode they "
-                        "fit in. Default: " + ",".join(DEFAULT_MODES))
+                        "fit in. Default: the project's defaults (GUI: Settings > Blocker resolution modes, stored in "
+                        ".discopop/project/blocker_resolution_modes.json), otherwise " + ",".join(DEFAULT_MODES))
     parser.add_argument("--mode", choices=MODES, default=None, help="Short for --modes with this mode and every "
                         "stricter one.")
     parser.add_argument("--no-escalate-yes", dest="escalate_yes", action="store_false", help="Check the hot loops "
@@ -114,6 +117,11 @@ def parse_args() -> BlockerResolutionArguments:
     parser.add_argument("--log", dest="log_level", default="WARNING", help="Log level. Default: WARNING")
     parser.add_argument("--write-log", action="store_true", help="Create a log file.")
     # fmt: on
+    return parser
+
+
+def parse_args() -> BlockerResolutionArguments:
+    parser = build_parser()
     arguments = parser.parse_args()
     try:
         return BlockerResolutionArguments(

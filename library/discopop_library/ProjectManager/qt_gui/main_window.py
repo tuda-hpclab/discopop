@@ -38,6 +38,7 @@ from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManag
 from discopop_library.ProjectManager.qt_gui import llm_dialogs, llm_logic, theme, widgets
 from discopop_library.ProjectManager.qt_gui.output_pane import OutputPane
 from discopop_library.ProjectManager.qt_gui.panel import Panel
+from discopop_library.ProjectManager.qt_gui.mode_settings_dialog import ModeSettingsDialog
 from discopop_library.ProjectManager.qt_gui.prompt_settings_dialog import PromptSettingsDialog
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
 from discopop_library.ProjectManager.qt_gui.panels.config_list_panel import ConfigListPanel
@@ -263,7 +264,7 @@ class MainWindow(QMainWindow):
 
     def _build_menu_bar(self) -> None:
         """The menu bar: "View" with "Reset" (the layout as at the start), "Settings" with the LLM configuration
-        (connections, backends, reload) and the prompts of the blocker resolution."""
+        (connections, backends, reload), the prompts and the default modes of the blocker resolution."""
         # in the window, at its top (not in the global menu bar of the desktop)
         self.menuBar().setNativeMenuBar(False)
         self.view_menu = self.menuBar().addMenu("&View")
@@ -290,6 +291,25 @@ class MainWindow(QMainWindow):
         self.prompt_settings_action.setToolTip("Edit the prompts the blocker resolution sends to the LLM agent")
         self.prompt_settings_action.triggered.connect(lambda _checked=False: self.open_prompt_settings())
         self.prompt_settings_dialog: Optional[PromptSettingsDialog] = None
+        self.mode_settings_action = self.settings_menu.addAction("Blocker resolution modes\u2026")
+        self.mode_settings_action.setToolTip("Choose the modes the blocker resolution checks in by default")
+        self.mode_settings_action.triggered.connect(lambda _checked=False: self.open_mode_settings())
+        self.mode_settings_dialog: Optional[ModeSettingsDialog] = None
+
+    def open_mode_settings(self) -> ModeSettingsDialog:
+        """Open (or raise) the dialog choosing the default modes of the blocker resolution of this project; a save
+        selects them in the Blocker Resolution stage."""
+        dialog = self.mode_settings_dialog
+        if dialog is None:
+            dialog = ModeSettingsDialog(self.arguments.dot_dp, self)
+            self.mode_settings_dialog = dialog
+            dialog.saved.connect(self.blocker_resolution_panel.reload_default_modes)
+            dialog.finished.connect(lambda _result=0: setattr(self, "mode_settings_dialog", None))
+            dialog.finished.connect(dialog.deleteLater)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
 
     def open_prompt_settings(self) -> PromptSettingsDialog:
         """Open (or raise) the dialog editing the prompt templates of the blocker resolution of this project."""

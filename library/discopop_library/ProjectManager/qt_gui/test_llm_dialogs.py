@@ -582,6 +582,7 @@ def test_settings_menu_entries(qtbot: QtBot, tmp_path: Path) -> None:
         "LLM backends…",
         "Reload LLM configuration from disk",
         "Blocker resolution prompts…",
+        "Blocker resolution modes…",
     ]
 
 
