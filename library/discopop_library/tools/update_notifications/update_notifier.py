@@ -16,10 +16,11 @@ or a pinned pre-release), a final release means stable updates only. Without the
 decides by its own installed version. A package that has no final release at all is offered its pre-releases on
 either channel, as pip does.
 
-On the stable channel with the meta-package installed, only the meta-package is checked: a new release of it raises
-the minimum versions of the sub-packages it needs, and pip installs those. On the pre-release channel (or without the
-meta-package), every package is checked, and the update pins each one, since pip only accepts a pre-release that is
-named explicitly (or with ``--pre``, which would apply to all packages of the command).
+Every installed package is checked on either channel, and the update pins each outdated one to its newest version
+(``name==version``). The meta-package only names minimum versions of the sub-packages (``>=``), so updating it alone
+would not update a sub-package whose installed version still satisfies them; and pip only accepts a pre-release that is
+named explicitly (or with ``--pre``, which would apply to all packages of the command, third-party ones included).
+That the newest versions of all packages work together is checked after every release (workflow "Published packages").
 
 Only packages that pip (or uv) installed from an index are updated this way. A package installed from a local
 directory, an archive or a VCS URL, or in editable mode (``direct_url.json``, PEP 610), is a development install:
@@ -321,11 +322,7 @@ def check_for_updates(
     used_channel = effective_channel(channel, packages)
     not_checked = tuple(p for p in packages if not p.from_index)
     development = is_development_install(packages)
-    meta = _meta_of(packages)
-    if used_channel == CHANNEL_STABLE and meta is not None:
-        targets = [meta] if meta.from_index else []
-    else:
-        targets = [p for p in packages if p.from_index]
+    targets = [p for p in packages if p.from_index]
 
     def allow_prereleases(package: InstalledPackage) -> bool:
         if used_channel == CHANNEL_AUTO:

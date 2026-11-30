@@ -181,7 +181,8 @@ def test_automatic_check_honours_the_setting_and_development_installs(
 def test_the_check_contacts_nobody_in_the_tests(update_settings_in_tmp: Path) -> None:
     # the fixture of conftest.py: the real check runs, but every request fails
     result = update_notifier.check_for_updates("auto", FROM_PYPI)
-    assert result.updates == () and len(result.errors) == 1 and "do not contact PyPI" in result.errors[0]
+    assert result.updates == () and len(result.errors) == len(FROM_PYPI)
+    assert all("do not contact PyPI" in error for error in result.errors)
 
 
 # --- Settings -> Updates ---

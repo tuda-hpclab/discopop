@@ -209,17 +209,38 @@ def test_fetch_skips_yanked_and_empty_releases(monkeypatch: pytest.MonkeyPatch) 
     assert requested == [("https://pypi.org/pypi/discopop/json", un.REQUEST_TIMEOUT_S)]
 
 
-def test_stable_user_gets_only_the_meta_package_and_no_alphas() -> None:
+def test_stable_user_gets_every_package_but_no_alphas_of_released_packages() -> None:
     calls: List[str] = []
-    result = un.check_for_updates(un.CHANNEL_AUTO, STABLE_USER, fetcher(RELEASES, calls))
+    released = {"discopop": RELEASES["discopop"], "discopop-library": ["1.0", "1.1a1"], "discopop-profiler": ["1.0"]}
+    packages = [pkg("discopop", "5.0.2"), pkg("discopop-library", "1.0"), pkg("discopop-profiler", "1.0")]
+    result = un.check_for_updates(un.CHANNEL_AUTO, packages, fetcher(released, calls))
     assert result.channel == un.CHANNEL_STABLE
-    # the new alpha of discopop-library is not offered to a stable user
-    assert calls == ["discopop"]
+    assert sorted(calls) == ["discopop", "discopop-library", "discopop-profiler"]
+    # neither the alphas of discopop nor the one of discopop-library are offered to a stable user
     assert result.updates == ()
-    released = dict(RELEASES, discopop=RELEASES["discopop"] + ["5.0.3"])
-    result = un.check_for_updates(un.CHANNEL_AUTO, STABLE_USER, fetcher(released))
-    assert result.updates == (AvailableUpdate("discopop", "5.0.2", "5.0.3"),)
+    released = dict(released, discopop=released["discopop"] + ["5.0.3"], **{"discopop-library": ["1.0", "1.1"]})
+    result = un.check_for_updates(un.CHANNEL_AUTO, packages, fetcher(released))
+    assert result.updates == (
+        AvailableUpdate("discopop", "5.0.2", "5.0.3"),
+        AvailableUpdate("discopop-library", "1.0", "1.1"),
+    )
     assert result.can_update_with_pip
+
+
+def test_stable_user_gets_a_sub_package_update_the_meta_package_does_not_require() -> None:
+    # discopop 5.0.3 needs discopop-library>=1.0 only: updating discopop alone would keep the installed 1.0
+    packages = [pkg("discopop", "5.0.3"), pkg("discopop-library", "1.0")]
+    released = {"discopop": ["5.0.3"], "discopop-library": ["1.0", "1.0.1"]}
+    result = un.check_for_updates(un.CHANNEL_AUTO, packages, fetcher(released))
+    assert result.updates == (AvailableUpdate("discopop-library", "1.0", "1.0.1"),)
+    assert un.upgrade_command(result.updates, ["pip", "install"]) == ["pip", "install", "discopop-library==1.0.1"]
+
+
+def test_a_package_without_a_final_release_gets_its_pre_releases_on_the_stable_channel() -> None:
+    # as pip does: no final release of discopop-library exists
+    result = un.check_for_updates(un.CHANNEL_AUTO, STABLE_USER, fetcher(RELEASES))
+    assert result.channel == un.CHANNEL_STABLE
+    assert result.updates == (AvailableUpdate("discopop-library", "0.0.1a11", "0.0.1a12"),)
 
 
 def test_pre_release_user_gets_every_package() -> None:
@@ -239,8 +260,10 @@ def test_explicit_channels_override_auto() -> None:
     assert un.check_for_updates(un.CHANNEL_PRE, STABLE_USER, fetcher(RELEASES)).updates[0] == AvailableUpdate(
         "discopop", "5.0.2", "5.0.3a3"
     )
-    # stable for an alpha user: 5.0.2 is older than the installed 5.0.3a2
-    assert un.check_for_updates(un.CHANNEL_STABLE, PRE_USER, fetcher(RELEASES)).updates == ()
+    # stable for an alpha user: 5.0.2 is older than the installed 5.0.3a2; discopop-library has no final release
+    assert un.check_for_updates(un.CHANNEL_STABLE, PRE_USER, fetcher(RELEASES)).updates == (
+        AvailableUpdate("discopop-library", "0.0.1a11", "0.0.1a12"),
+    )
 
 
 def test_without_meta_package_every_package_by_its_version() -> None:
