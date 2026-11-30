@@ -12,6 +12,8 @@
 
 #include "runtimeFunctionsGlobals.hpp"
 
+#include <pthread.h>
+
 #include <unordered_map>
 
 #include "Immortal.hpp"
@@ -52,6 +54,23 @@ ImmortalStorage<LoopManager> loop_manager;
 
 // one per thread: the stack frames of a thread are nested in each other only, see memory/StackFrames.hpp
 constinit thread_local StackFrames stack_frames;
+
+namespace {
+pthread_key_t stack_frames_key;
+pthread_once_t stack_frames_key_once = PTHREAD_ONCE_INIT;
+
+// Runs when a thread ends, after its thread_local destructors (and so after the last instrumented function a
+// destructor entered): the buffers of the thread would be lost with its TLS otherwise. Not run for the main thread
+// at exit(), whose frames the global destructors and __dp_finalize still use.
+void ReleaseStackFramesOfEndingThread(void* frames) { static_cast<StackFrames*>(frames)->Release(); }
+
+void CreateStackFramesKey() { pthread_key_create(&stack_frames_key, ReleaseStackFramesOfEndingThread); }
+}  // namespace
+
+void ReleaseStackFramesAtThreadExit(StackFrames* frames) noexcept {
+  pthread_once(&stack_frames_key_once, CreateStackFramesKey);
+  pthread_setspecific(stack_frames_key, frames);
+}
 
 // see runtimeFunctionsGlobals.hpp: set while the calling thread executes the runtime
 constinit thread_local bool inside_runtime = false;

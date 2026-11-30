@@ -24,6 +24,12 @@
 
 namespace dp {
 
+class StackFrames;
+
+// Makes the calling thread free the buffers of `frames` (its own stack_frames) when it ends, see
+// runtimeFunctionsGlobals.cpp. Called when a thread allocates its first buffer.
+void ReleaseStackFramesAtThreadExit(StackFrames* frames) noexcept;
+
 // The live stack frames of the instrumented functions of one thread, so that stack memory is analyzed per frame
 // instance instead of per address.
 //
@@ -273,6 +279,9 @@ class StackFrames {
     if (frames == nullptr) {
       throw std::bad_alloc();
     }
+    if (frames_ == nullptr) {
+      ReleaseStackFramesAtThreadExit(this);  // the first buffer of this thread (again, after a Release())
+    }
     frames_ = static_cast<Frame*>(frames);
     capacity_ = capacity;
   }
@@ -309,7 +318,8 @@ static_assert(std::is_trivially_destructible_v<StackFrames>,
               "stack_frames is used by the global destructors, after the thread_local objects were destroyed");
 
 // The frames of the calling thread (defined in runtimeFunctionsGlobals.cpp); constant initialized and never destroyed,
-// so the access needs no TLS wrapper. The buffer of a thread lives until the process ends.
+// so the access needs no TLS wrapper. The buffers of a thread are freed when the thread ends
+// (ReleaseStackFramesAtThreadExit); those of the main thread live until the process ends.
 extern constinit thread_local StackFrames stack_frames;
 
 }  // namespace dp
