@@ -615,6 +615,8 @@ def detail_text(
         for level in levels:
             outcome = str(level.get("state") or "")
             reason = str(level.get("reason") or "")
+            # a reason of several paragraphs stays indented under its mode
+            reason = "\n    ".join(line for line in reason.splitlines() if line.strip())
             lines.append("  " + str(level["mode"]) + ": " + outcome + (" - " + reason if reason else ""))
     lines.append("")
     review = record.get("review")

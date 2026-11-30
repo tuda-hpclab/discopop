@@ -463,6 +463,8 @@ def test_the_mode_and_the_modes_a_hot_loop_was_checked_in() -> None:
     text = view.detail_text("5", climbed, None, {})
     assert "Mode: rounding (identical results up to rounding)" in text
     assert "  accurate: rejected - the order of the sum changes" in text and "  rounding: approved" in text
+    levels[0]["reason"] = "first\n\nsecond"
+    assert "  accurate: rejected - first\n    second\n  rounding" in view.detail_text("5", climbed, None, {})
 
 
 def test_the_transcripts_of_each_mode_follow_each_other(tmp_path: Path) -> None:
