@@ -71,7 +71,11 @@ set(DiscoPoP_SOURCES ${DiscoPoP_SHARED_SOURCES} ${DiscoPoP_CALLBACK_SOURCES})
 # CMAKE_CXX_STANDARD, without the compiler's extensions.
 function(dp_configure_runtime_target target)
         target_link_libraries(${target} PUBLIC DiscoPoP_RT_Includes Threads::Threads PRIVATE DiscoPoP_Boost DiscoPoP_Warnings)
-        target_compile_options(${target} PRIVATE -fno-rtti)
+        # initial-exec: the runtime is linked into the program (or a library the program loads at startup), so its
+        # thread-locals (inside_runtime, stack_frames, ...) are reached by one load through the thread pointer. The
+        # default for -fPIC code, general-dynamic, calls __tls_get_addr; the linker relaxes that call in a program,
+        # but the stack frame set up around it stays in the fast path of every callback reading a thread-local.
+        target_compile_options(${target} PRIVATE -fno-rtti -ftls-model=initial-exec)
         set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_EXTENSIONS OFF)
         # the runtime is optimized in builds without optimization flags of their own, too
         if(NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
