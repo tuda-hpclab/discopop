@@ -118,6 +118,10 @@ class WithSidebar(Base):
         with open(file_path, "r", encoding="utf-8") as file:
             data = json.load(file)
 
+            if data.get("parse_type") == "graph":
+                if data.get("graph_type") == "task_graph":
+                    if data.get("full"):
+
             match FrameType(data["type"]):
                 case FrameType.CANVAS_VIEWER_WITH_TREES:
                     canvas_frame_with_trees = self.create_frame(data["frame_name"], CanvasViewerWithTrees)
@@ -206,6 +210,7 @@ class WithSidebar(Base):
         frame = self._frames[self._current_frame_id]
 
         return {
+            "parse_type": "frame",
             "frame_name": self._frame_names[self._current_frame_id],
             "type": FramesMap[frame.__class__.__name__].value,
             "data": frame.serialize(),

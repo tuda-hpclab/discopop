@@ -33,15 +33,20 @@ after __calculate_context_successions."""
 from __future__ import annotations
 
 import logging
+import json
 from typing import Any, List, Sequence, Tuple
 
+import jsonpickle
 import networkx as nx
+import pytest
 
 from discopop_explorer.aliases.NodeID import NodeID
+from discopop_explorer.classes.PEGraph.Dependency import Dependency
 from discopop_explorer.classes.PEGraph.PEGraphX import PEGraphX
 from discopop_explorer.classes.TaskGraph.Branching.TGEndBranchParentNode import TGEndBranchParentNode
 from discopop_explorer.classes.TaskGraph.Branching.TGStartBranchParentNode import TGStartBranchParentNode
 from discopop_explorer.classes.TaskGraph.Contexts.Context import Context
+from discopop_explorer.classes.TaskGraph.Contexts.WorkContext import WorkContext
 from discopop_explorer.classes.TaskGraph.Loops.TGEndLoopNode import TGEndLoopNode
 from discopop_explorer.classes.TaskGraph.Loops.TGEndtIterationNode import TGEndIterationNode
 from discopop_explorer.classes.TaskGraph.Loops.TGStartLoopNode import TGStartLoopNode
@@ -51,8 +56,93 @@ from discopop_explorer.classes.TaskGraph.TGFunctionNode import TGFunctionNode
 from discopop_explorer.classes.TaskGraph.TGNode import TGNode
 from discopop_explorer.classes.TaskGraph.Work.TGEndWorkNode import TGEndWorkNode
 from discopop_explorer.classes.TaskGraph.Work.TGStartWorkNode import TGStartWorkNode
+from discopop_explorer.enums.DepOrigin import DepOrigin
 from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.enums.NodeType import NodeType
+
+
+def test_dump_creates_numbered_task_graph_files(tmp_path: Any, build_task_graph: Any) -> None:
+    dot_discopop = tmp_path / ".discopop"
+    dot_discopop.mkdir()
+    task_graph = build_task_graph(None)
+    task_graph.dot_discopop_path = dot_discopop
+
+    first_dump = task_graph.dump(full=False)
+    second_dump = task_graph.dump(full=True)
+
+    assert first_dump == dot_discopop / "explorer" / "dumps" / "task_graph" / "a_0"
+    assert second_dump == dot_discopop / "explorer" / "dumps" / "task_graph" / "a_1"
+    partial_payload = json.loads(first_dump.read_text(encoding="utf-8"))
+    full_payload = json.loads(second_dump.read_text(encoding="utf-8"))
+    assert partial_payload["full"] is False
+    assert partial_payload["is_task_graph"] is False
+    assert partial_payload["content_encoding"] == "jsonpickle"
+    partial_content = jsonpickle.decode(partial_payload["content"], keys=True)
+    assert partial_content["graph"].number_of_nodes() == 0
+    assert full_payload["full"] is True
+    assert full_payload["is_task_graph"] is True
+    assert full_payload["content_encoding"] == "jsonpickle"
+    full_content = jsonpickle.decode(full_payload["content"], keys=True)
+    assert full_content.graph.number_of_nodes() == 0
+
+
+def test_dump_requires_dot_discopop_to_be_an_existing_directory(tmp_path: Any, build_task_graph: Any) -> None:
+    task_graph = build_task_graph(None)
+    with pytest.raises(RuntimeError, match=".discopop path was not provided"):
+        task_graph.dump(full=False)
+
+    missing_directory = tmp_path / ".discopop"
+    task_graph.dot_discopop_path = missing_directory
+    with pytest.raises(NotADirectoryError, match="existing directory"):
+        task_graph.dump(full=False)
+    assert not missing_directory.exists()
+
+
+def test_plot_serialization_contains_nodes_edges_and_context_relations(
+    make_node: Any, build_pet_graph: Any, build_task_graph: Any, make_tg_node: Any
+) -> None:
+    pet_nodes = [
+        make_node("1:1", NodeType.CU, name="work", start_line=2, end_line=3),
+        make_node("1:2", NodeType.CU, name="work2", start_line=4, end_line=5),
+    ]
+    pet = build_pet_graph(pet_nodes)
+    task_nodes = [
+        make_tg_node(pet_nodes[0].id, level=1, position=2),
+        make_tg_node(pet_nodes[1].id, level=2, position=3),
+    ]
+    task_nodes[0].creation_index = 1
+    task_nodes[1].creation_index = 2
+    task_graph = build_task_graph(pet, task_nodes)
+    task_graph.graph.add_edge(task_nodes[0], task_nodes[1])
+    context, child_context = WorkContext(), Context()
+    context.add_node(task_nodes[0])
+    context.add_contained_context(child_context)
+    context.register_successor_context(child_context)
+    dependency = Dependency(EdgeType.DATA)
+    dependency.origin = DepOrigin.STATIC_ANALYSIS
+    context.register_outgoing_dependency(child_context, dependency)
+    child_context.add_node(task_nodes[1])
+    task_graph.contexts.extend([context, child_context])
+
+    payload = task_graph.to_json(full=False)
+    assert payload["full"] is False
+    assert payload["is_task_graph"] is False
+    assert payload["content_encoding"] == "jsonpickle"
+    content = jsonpickle.decode(payload["content"], keys=True)
+    assert content["graph"].number_of_nodes() == 2
+    assert content["graph"].number_of_edges() == 1
+    assert set(content["positions"]) == set(content["graph"].nodes)
+    restored_context, restored_child_context = content["contexts"]
+    restored_context_node = restored_context.contained_nodes[0]
+    assert content["graph"].has_node(restored_context_node)
+    assert restored_context_node is next(iter(content["graph"].nodes))
+    assert restored_child_context in restored_context.contained_contexts
+    assert restored_context.successor is restored_child_context
+    assert next(iter(restored_context.outgoing_dependencies))[0] is restored_child_context
+    assert content["work_context_labels"] == [
+        {"creation_index": context.creation_index, "label": "Work\n 1:1\nstate_ids: []"}
+    ]
+    assert json.dumps(content["work_context_labels"])
 
 
 def _add_branching_nodes_for_function(tg: TaskGraph, function_node: TGNode) -> None:

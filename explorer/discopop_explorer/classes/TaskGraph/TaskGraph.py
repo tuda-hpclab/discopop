@@ -8,6 +8,7 @@
 
 import copy
 from collections import deque
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ import sys
 from typing import Any, Collection, Deque, Dict, FrozenSet, List, NamedTuple, Optional, Set, Tuple, Union, cast
 import warnings
 import networkx as nx  # type: ignore
+import jsonpickle  # type: ignore
 import matplotlib
 from matplotlib.axes import Axes
 from networkx import Graph
@@ -227,6 +229,7 @@ def _instruction_id(location: str) -> Optional[int]:
 class TaskGraph(Plottable, object):  # type: ignore[misc]
     pet: PEGraphX
     graph: nx.MultiDiGraph
+    dot_discopop_path: Optional[Path] = None
     # class-level default so instances created without __init__ (e.g. the test
     # fixtures, which bypass it) still read as "states are interpreted"
     ignore_dependency_states: bool = False
@@ -288,11 +291,13 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
         static_dependency_file: Optional[str] = None,
         visualizer: Visualizer | None = None,
         ignore_dependency_states: bool = False,
+        dot_discopop_path: Optional[str] = None,
     ) -> None:
         super().__init__(visualizer)
 
         self.pet = pet
         self.graph = nx.MultiDiGraph()
+        self.dot_discopop_path = Path(dot_discopop_path) if dot_discopop_path is not None else None
         self.ignore_dependency_states = ignore_dependency_states
         # kept for map_dynamic_dependency_records (side effect export)
         self.dynamic_dependency_file = dynamic_dependency_file
@@ -388,6 +393,68 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
         if self.graph.has_edge(source, target):
             return
         self.graph.add_edge(source, target)
+
+    def to_json(self, full: bool) -> Dict[str, Union[bool, str]]:
+        content: Union[TaskGraph, Dict[str, Any]]
+        if full:
+            content = self
+        else:
+            positions = self.quick_layout(self.graph)
+
+            work_context_labels = [
+                {"creation_index": context.creation_index, "label": context.get_label_with_defined_vars(self.pet)}
+                for context in self.contexts
+                if isinstance(context, WorkContext)
+            ]
+            content = {
+                "graph": self.graph,
+                "positions": positions,
+                "contexts": self.contexts,
+                "work_context_labels": work_context_labels
+            }
+
+        return {
+            "parse_type": "graph",
+            "full": full,
+            "type" : "task_graph", 
+            "content": cast(str, jsonpickle.encode(content, keys=True))
+        }
+
+    def dump(self, full: bool) -> Path:
+        if self.dot_discopop_path is None:
+            raise RuntimeError("Cannot dump TaskGraph: .discopop path was not provided.")
+
+        dot_discopop = self.dot_discopop_path
+
+        if not dot_discopop.is_dir():
+            raise NotADirectoryError(
+                f"Cannot dump TaskGraph: .discopop path is not an existing directory: {dot_discopop}"
+            )
+
+        dump_directory = dot_discopop
+
+        for directory_name in ("explorer", "dumps", "task_graph"):
+            dump_directory = dump_directory / directory_name
+            dump_directory.mkdir(exist_ok=True)
+
+            if not dump_directory.is_dir():
+                raise NotADirectoryError(f"Cannot create TaskGraph dump directory: {dump_directory}")
+
+        numbered_file_pattern = re.compile(r"a_(\d+)$")
+
+        existing_numbers = [
+            int(match.group(1))
+            for entry in dump_directory.iterdir()
+            if (match := numbered_file_pattern.fullmatch(entry.name)) is not None
+        ]
+
+        next_number = max(existing_numbers, default=-1) + 1
+        dump_file = dump_directory / f"a_{next_number}"
+
+        with dump_file.open("x", encoding="utf-8") as file:
+            json.dump(self.to_json(full), file, indent=2)
+
+        return dump_file
 
     def __get_next_level(self) -> LevelIndex:
         buffer = self.current_level

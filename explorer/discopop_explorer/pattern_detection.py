@@ -151,6 +151,7 @@ class PatternDetectorX(object):
                 static_deps_file,
                 visualizer,
                 ignore_dependency_states=ignore_dependency_states,
+                dot_discopop_path=project_path,
             )
         # The export reads the TaskGraph but does not modify it. A stale export of an earlier run
         # cannot survive: setup_explorer removes the whole explorer directory at the start, and
