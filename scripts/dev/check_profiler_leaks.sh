@@ -165,7 +165,7 @@ if ! $SKIP_BUILD; then
   fi
   # the runtime library for targets with their own threads; the LLVM pass and the scripts are the same
   configure "${REPO_ROOT}/profiler" "$CMAKE_BUILD_PTHREAD" "${BUILD_DIR}/configure_pthread.log" -DDP_PTHREAD_COMPATIBILITY_MODE=1
-  if ! cmake --build "$CMAKE_BUILD_PTHREAD" --target DiscoPoP_RT -j "$JOBS" > "${BUILD_DIR}/build_pthread.log" 2>&1; then
+  if ! cmake --build "$CMAKE_BUILD_PTHREAD" --target DiscoPoP_RT_Linked -j "$JOBS" > "${BUILD_DIR}/build_pthread.log" 2>&1; then
     grep -E "error|Error" "${BUILD_DIR}/build_pthread.log" | head -n 40; echo "ERROR: build failed (${BUILD_DIR}/build_pthread.log)" >&2; exit 1
   fi
   rm -rf "$(dirname "$LIBS_DIR_PTHREAD")"; mkdir -p "$(dirname "$LIBS_DIR_PTHREAD")"

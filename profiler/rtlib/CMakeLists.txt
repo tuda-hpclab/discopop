@@ -115,9 +115,9 @@ endif()
 #
 # Built here rather than next to the benchmarks that use them, because dp_configure_runtime_target() above
 # sets the flags of the runtime and libraries that are compared have to be compiled identically.
-# None of them is installed or linked by anything the profiler ships: they export the same symbols
+# None of them is installed or linked by anything the profiler ships: they export the same callbacks
 # as DiscoPoP_RT, so an instrumented program linked against one of them would profile partially or
-# not at all.
+# not at all. Instrumented programs link them as lib<variant>.a (dp_add_linked_archive below).
 if(DP_BUILD_UNITTESTS STREQUAL "1")
         # the half that does not depend on which callbacks are switched on, compiled once and
         # reused by every variant -- which is what keeps the extra runtime libraries cheap
@@ -189,6 +189,26 @@ if(NOT DP_STACK_FRAMES)
         message(STATUS "WARNING: DiscoPoP configuration: DP_STACK_FRAMES disabled. Stack memory is analyzed per address, library accesses are attributed approximately.")
 endif()
 
+# whether the archives linked into instrumented programs export the callbacks only (dp_add_linked_archive below). OFF
+# (default on macOS, whose linker has no ld -r / objcopy pair of this kind): the runtime shares inline functions and
+# template instantiations with the program, and every callback marks its thread as inside the runtime (inside_runtime in
+# runtimeFunctionsGlobals.hpp), which costs time in each of them
+if(APPLE)
+        set(DP_PRIVATE_RUNTIME_SYMBOLS_DEFAULT OFF)
+else()
+        set(DP_PRIVATE_RUNTIME_SYMBOLS_DEFAULT ON)
+endif()
+option(DP_PRIVATE_RUNTIME_SYMBOLS "Link the runtime library into programs with the callbacks as its only global symbols"
+        ${DP_PRIVATE_RUNTIME_SYMBOLS_DEFAULT})
+if(DP_PRIVATE_RUNTIME_SYMBOLS)
+        if(NOT CMAKE_LINKER OR NOT CMAKE_OBJCOPY)
+                message(FATAL_ERROR "DP_PRIVATE_RUNTIME_SYMBOLS needs a linker (ld -r) and objcopy, found: CMAKE_LINKER='${CMAKE_LINKER}', CMAKE_OBJCOPY='${CMAKE_OBJCOPY}'. Install binutils or configure with -DDP_PRIVATE_RUNTIME_SYMBOLS=OFF.")
+        endif()
+else()
+        target_compile_definitions(DiscoPoP_RT PUBLIC DP_PRIVATE_RUNTIME_SYMBOLS=0)
+        message(STATUS "WARNING: DiscoPoP configuration: DP_PRIVATE_RUNTIME_SYMBOLS disabled. Every callback marks its thread as inside the runtime. Reduces profiling speed.")
+endif()
+
 if(DEFINED DP_INTERNAL_TIMER)
         if(NOT ${DP_INTERNAL_TIMER} EQUAL 0)
                 target_compile_definitions(DiscoPoP_RT PUBLIC DP_INTERNAL_TIMER=${DP_INTERNAL_TIMER})
@@ -222,4 +242,51 @@ if(DiscoPoP_RT_BENCHMARK_TARGETS)
         endforeach()
 endif()
 
-install(TARGETS DiscoPoP_RT ARCHIVE DESTINATION discopop-profiler.libs)
+# The archives linked into instrumented programs: libDiscoPoP_RT.a, the one the profiler ships, and the benchmark
+# variants. With DP_PRIVATE_RUNTIME_SYMBOLS, each is one object file whose only global symbols are the callbacks
+# (__dp_*): every other symbol, in particular the runtime's copies of inline functions and template instantiations
+# (std::vector<unsigned>::_M_default_append, ...), is local. The linker can then no longer resolve the runtime's calls to
+# the program's instrumented copies of them, whose callbacks would reach the runtime from within itself, nor the
+# program's calls to the runtime's uninstrumented copies, whose accesses would be lost. The CMake targets (DiscoPoP_RT,
+# ...) stay plain archives (lib<target>_internal.a): the unit tests and the callback benchmark use the runtime's
+# internal symbols and are not instrumented.
+#   ld -r            merges the archive into one object; it keeps one copy of each COMDAT group (linkonce_odr)
+#   objcopy          makes all symbols but __dp_* local and dissolves the COMDAT groups, as the final link would
+#                    otherwise still drop the runtime's group in favor of the program's group of the same name
+function(dp_add_linked_archive target)
+        set_target_properties(${target} PROPERTIES OUTPUT_NAME ${target}_internal)
+        set(archive ${CMAKE_CURRENT_BINARY_DIR}/lib${target}.a)
+        if(DP_PRIVATE_RUNTIME_SYMBOLS)
+                set(object ${CMAKE_CURRENT_BINARY_DIR}/${target}_private.o)
+                add_custom_command(OUTPUT ${archive}
+                        COMMAND ${CMAKE_LINKER} -r --whole-archive $<TARGET_FILE:${target}> -o ${object}.merged
+                        COMMAND ${CMAKE_OBJCOPY} --wildcard --keep-global-symbol=__dp_* --remove-section=.group
+                                ${object}.merged ${object}
+                        COMMAND ${CMAKE_COMMAND} -E rm -f ${archive} ${object}.merged
+                        COMMAND ${CMAKE_AR} qc ${archive} ${object}
+                        COMMAND ${CMAKE_RANLIB} ${archive}
+                        DEPENDS ${target}
+                        COMMENT "Making the symbols of lib${target}.a private except the callbacks"
+                        VERBATIM)
+        else()
+                add_custom_command(OUTPUT ${archive}
+                        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${target}> ${archive}
+                        DEPENDS ${target}
+                        VERBATIM)
+        endif()
+        add_custom_target(${target}_Linked ${ARGN} DEPENDS ${archive})
+endfunction()
+
+dp_add_linked_archive(DiscoPoP_RT ALL)
+if(DiscoPoP_RT_BENCHMARK_TARGETS)
+        add_dependencies(DiscoPoP_RT_BenchmarkVariants DiscoPoP_RT_Linked)
+        foreach(dp_variant IN LISTS DiscoPoP_RT_BENCHMARK_TARGETS)
+                get_target_property(dp_variant_type ${dp_variant} TYPE)
+                if(dp_variant_type STREQUAL "STATIC_LIBRARY")
+                        dp_add_linked_archive(${dp_variant})
+                        add_dependencies(DiscoPoP_RT_BenchmarkVariants ${dp_variant}_Linked)
+                endif()
+        endforeach()
+endif()
+
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libDiscoPoP_RT.a DESTINATION discopop-profiler.libs)
