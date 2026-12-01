@@ -22,7 +22,92 @@
 
 #include "lid_constants.hpp"
 
+// Build option DP_STACK_FRAMES (profiler/rtlib/CMakeLists.txt, default on): 0 replaces the frame stack below by
+// FramelessStackFrames, i.e. stack memory is analyzed per address and library accesses are attributed without frames.
+#ifndef DP_STACK_FRAMES
+#define DP_STACK_FRAMES 1
+#endif
+
 namespace dp {
+
+// The interface of StackFrames without frames: what the runtime keeps when it is built with DP_STACK_FRAMES=0.
+// Always compiled, so that the unit tests of the default build cover it.
+//
+// Stack memory is analyzed by address (Key), as before the frames existed: a variable whose initialization the profiler
+// did not see may depend on a local of an earlier call at the same depth. The accesses of library code are attributed
+// to the last __dp_call of the thread, whichever project function made it, and those to the stack below the caller of
+// that call (its stack pointer at the call, the CFA of __dp_call) are dropped as the library's own locals. Exact as
+// long as library code does not call back into project code: after a callback (a lambda passed to std::for_each), the
+// remaining accesses of the library go to the last call of the callback, and the locals of the library frames above
+// that call are kept. Project variables accessed by library code keep the library's names (VariableAt knows none), so
+// the explorer does not recognize an iterator advanced by operator++ as a loop variable.
+class FramelessStackFrames {
+ public:
+  constexpr FramelessStackFrames() noexcept = default;
+  FramelessStackFrames(const FramelessStackFrames&) = delete;
+  FramelessStackFrames& operator=(const FramelessStackFrames&) = delete;
+
+  void Release() noexcept {}
+
+  // only the depth is kept: library code outside of all project functions (static initialization, global
+  // destructors) has no call to be attributed to
+  void Push() noexcept { ++depth_; }
+
+  void Pop() noexcept {
+    if (depth_ != 0 && --depth_ == 0) {
+      call_instruction_ = 0;
+    }
+  }
+
+  void Register(ADDR /*start*/, ADDR /*end*/, const char* /*name*/ = nullptr) noexcept {}
+
+  [[nodiscard]] ADDR Key(ADDR addr) const noexcept { return addr; }
+
+  [[nodiscard]] std::size_t Depth() const noexcept { return depth_; }
+
+  [[nodiscard]] const char* VariableAt(ADDR /*addr*/) const noexcept { return nullptr; }
+
+  // __dp_call: caller_stack is the stack pointer of the calling project function at the call (the CFA of __dp_call);
+  // the frames of the callee, library code included, lie below it
+  void SetCallInstruction(std::int64_t instruction_id, ADDR caller_stack = 0) noexcept {
+    if (depth_ != 0) {
+      call_instruction_ = instruction_id;
+      caller_stack_ = caller_stack;
+    }
+  }
+
+  // see StackFrames::LibraryAccessAttribution; probe is the frame of the callback, below every frame of the library
+  [[nodiscard]] std::int64_t LibraryAccessAttribution(ADDR addr, ADDR probe) const noexcept {
+    if (depth_ == 0) {
+      return 0;
+    }
+    if (addr >= probe && addr < caller_stack_ && caller_stack_ - probe <= kMaxLibraryStack) {
+      return 0;
+    }
+    return call_instruction_;
+  }
+
+  void LiveIds(std::vector<std::uint64_t>& ids) const noexcept { ids.clear(); }
+
+  [[nodiscard]] static bool IsStackKey(ADDR /*key*/) noexcept { return false; }
+
+  // no key belongs to a frame
+  template <typename Map>
+  static std::size_t EraseKeysOfEndedFrames(Map& /*map*/, const std::vector<std::uint64_t>& /*live_ids*/) noexcept {
+    return 0;
+  }
+
+ private:
+  static constexpr ADDR kMaxLibraryStack = ADDR{1} << 30;  // as in StackFrames
+
+  std::size_t depth_ = 0;
+  std::int64_t call_instruction_ = 0;
+  ADDR caller_stack_ = 0;
+};
+
+static_assert(std::is_trivially_destructible_v<FramelessStackFrames>);
+
+#if DP_STACK_FRAMES
 
 class StackFrames;
 
@@ -175,8 +260,9 @@ class StackFrames {
     return nullptr;
   }
 
-  // __dp_call: the instruction id of the call the innermost frame is about to make
-  void SetCallInstruction(std::int64_t instruction_id) noexcept {
+  // __dp_call: the instruction id of the call the innermost frame is about to make (caller_stack: see
+  // FramelessStackFrames, the frames know the memory of the caller themselves)
+  void SetCallInstruction(std::int64_t instruction_id, [[maybe_unused]] ADDR caller_stack = 0) noexcept {
     if (size_ != 0) {
       frames_[size_ - 1].call_instruction = instruction_id;
     }
@@ -316,6 +402,12 @@ class StackFrames {
 
 static_assert(std::is_trivially_destructible_v<StackFrames>,
               "stack_frames is used by the global destructors, after the thread_local objects were destroyed");
+
+#else
+
+using StackFrames = FramelessStackFrames;
+
+#endif  // DP_STACK_FRAMES
 
 // The frames of the calling thread (defined in runtimeFunctionsGlobals.cpp); constant initialized and never destroyed,
 // so the access needs no TLS wrapper. The buffers of a thread are freed when the thread ends

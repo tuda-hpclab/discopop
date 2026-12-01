@@ -55,6 +55,7 @@ ImmortalStorage<LoopManager> loop_manager;
 // one per thread: the stack frames of a thread are nested in each other only, see memory/StackFrames.hpp
 constinit thread_local StackFrames stack_frames;
 
+#if DP_STACK_FRAMES
 namespace {
 pthread_key_t stack_frames_key;
 pthread_once_t stack_frames_key_once = PTHREAD_ONCE_INIT;
@@ -71,6 +72,7 @@ void ReleaseStackFramesAtThreadExit(StackFrames* frames) noexcept {
   pthread_once(&stack_frames_key_once, CreateStackFramesKey);
   pthread_setspecific(stack_frames_key, frames);
 }
+#endif  // DP_STACK_FRAMES
 
 // see runtimeFunctionsGlobals.hpp: set while the calling thread executes the runtime
 constinit thread_local bool inside_runtime = false;

@@ -181,6 +181,14 @@ if(DEFINED DP_NUM_WORKERS)
         target_compile_definitions(DiscoPoP_RT PUBLIC DP_NUM_WORKERS=${DP_NUM_WORKERS})
 endif()
 
+# the frame stack of the runtime (memory/StackFrames.hpp): stack memory per frame instance and the attribution of library
+# accesses; OFF keeps only the last call per thread (FramelessStackFrames)
+option(DP_STACK_FRAMES "Track the stack frames of instrumented functions in the runtime library" ON)
+if(NOT DP_STACK_FRAMES)
+        target_compile_definitions(DiscoPoP_RT PUBLIC DP_STACK_FRAMES=0)
+        message(STATUS "WARNING: DiscoPoP configuration: DP_STACK_FRAMES disabled. Stack memory is analyzed per address, library accesses are attributed approximately.")
+endif()
+
 if(DEFINED DP_INTERNAL_TIMER)
         if(NOT ${DP_INTERNAL_TIMER} EQUAL 0)
                 target_compile_definitions(DiscoPoP_RT PUBLIC DP_INTERNAL_TIMER=${DP_INTERNAL_TIMER})
