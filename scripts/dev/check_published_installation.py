@@ -32,7 +32,9 @@ Checks, all of them are run and reported:
 Runs in a temporary directory outside the checkout, with a HOME of its own (the explorer of older releases checks
 GitHub for updates). Needs the system packages of the installation guide (LLVM, clang, cmake, boost), as the profiler
 is built from its source distribution. Usage: ``python3 scripts/dev/check_published_installation.py --channel
-pre-release [--work-dir DIR]``; exits with 1 if a check fails.
+pre-release [--work-dir DIR]``; exits with 1 if a check fails, unless the release is a known failure
+(``KNOWN_FAILURES``): its failures are reported as warnings. An entry ends by itself once a newer release of the channel
+is published.
 """
 
 import argparse
@@ -64,6 +66,12 @@ EXAMPLE_DIR = Path(__file__).resolve().parents[2] / "example"
 INSIDE_VENV_FLAG = "--inside-venv"
 COMMAND_TIMEOUT_S = 120
 LOG_TAIL_LINES = 60
+# (channel, version of discopop): why the newest release of the channel cannot pass
+KNOWN_FAILURES = {
+    ("stable", "5.0.2"): "discopop 5.0.2 predates the split into packages; its source distribution lacks "
+    "tools/submodules/update_notifications and does not build. Until a stable release of the split packages exists, "
+    "the installation guide points to the pre-release.",
+}
 
 
 def main() -> int:
@@ -131,6 +139,7 @@ class Check:
         self.home = work_dir / "home"
         self.failures: List[str] = []
         self.summary: List[str] = []
+        self.known_failure = ""
 
     # --- reporting ---
 
@@ -140,7 +149,8 @@ class Check:
         if log:
             print("\n".join(log.splitlines()[-LOG_TAIL_LINES:]), flush=True)
         if os.environ.get("GITHUB_ACTIONS"):
-            print(f"::error title={self.title}::{check}: {message}", flush=True)
+            level = "warning" if self.known_failure else "error"
+            print(f"::{level} title={self.title}::{check}: {message}", flush=True)
 
     def passed(self, check: str, message: str = "") -> None:
         print(f"ok      {check}{': ' + message if message else ''}", flush=True)
@@ -194,6 +204,9 @@ class Check:
             self.fail("release", f"no release of {META_PACKAGE} on PyPI")
             return self.finish()
         print(f"{self.title} of {META_PACKAGE}: {target}", flush=True)
+        self.known_failure = KNOWN_FAILURES.get((self.channel, target), "")
+        if self.known_failure:
+            print(f"Known failure, reported without failing: {self.known_failure}", flush=True)
         if self.install(target):
             self.check_requirements()
             self.check_versions()
@@ -301,17 +314,21 @@ class Check:
         if os.environ.get("GITHUB_ACTIONS"):
             print("::endgroup::", flush=True)
         verdict = "passed" if not self.failures else f"{len(self.failures)} failed check(s)"
+        if self.known_failure:
+            verdict += " (known failure)" if self.failures else " (listed as a known failure: remove the entry)"
         print(f"\n{self.title}: {verdict}", flush=True)
         for failure in self.failures:
             print(f"  - {failure}", flush=True)
         summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary_file:
             lines = [f"### {self.title}: {verdict}", ""]
+            if self.known_failure:
+                lines += [f"Known failure: {self.known_failure}", ""]
             lines += [f"- {failure}" for failure in self.failures]
             lines += [""] + self.summary
             with open(summary_file, "a") as f:
                 f.write("\n".join(lines) + "\n")
-        return 1 if self.failures else 0
+        return 1 if self.failures and not self.known_failure else 0
 
 
 if __name__ == "__main__":
