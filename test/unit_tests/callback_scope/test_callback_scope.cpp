@@ -37,7 +37,7 @@ void instrumented_callback_without_a_scope() {
 }
 
 // A callback that reaches instrumented code: the runtime calling the instrumented copy of a template instantiation
-// it shares with the program (see inside_runtime in runtimeFunctionsGlobals.hpp).
+// it shares with the program, without DP_PRIVATE_RUNTIME_SYMBOLS (see inside_runtime in runtimeFunctionsGlobals.hpp).
 void instrumented_callback_reaching_instrumented_code() {
   DP_CALLBACK_SCOPE(LOOP_INCR);
 
@@ -239,6 +239,18 @@ TEST_F(CallbackScopeTest, testATimedSectionDoesNotDependOnTheRuntimeState) {
   SUCCEED();
 }
 
+#if DP_PRIVATE_RUNTIME_SYMBOLS
+// The runtime's inline functions and template instantiations are private to it (DP_PRIVATE_RUNTIME_SYMBOLS), so a
+// callback reaches no instrumented code and does not pay for marking its thread.
+TEST_F(CallbackScopeTest, testACallbackDoesNotMarkItsThread) {
+  runtime_state = RuntimeState::kRunning;
+
+  instrumented_callback_recording_inside_runtime();
+
+  EXPECT_FALSE(inside_runtime_during_the_callback);
+  EXPECT_FALSE(inside_runtime);
+}
+#else
 // The runtime reaches instrumented code when the program and the runtime share an instrumented template
 // instantiation (e.g. std::vector<unsigned>::_M_default_append with libstdc++ as project code): callbacks entered
 // from within a callback must return without work, as the runtime's state is in the middle of a change.
@@ -258,6 +270,7 @@ TEST_F(CallbackScopeTest, testTheThreadIsInsideTheRuntimeOnlyWhileACallbackRuns)
   EXPECT_TRUE(inside_runtime_during_the_callback);
   EXPECT_FALSE(inside_runtime);
 }
+#endif
 
 // a stopped callback must not clear the mark of the callback (or runtime section) it was entered from
 TEST_F(CallbackScopeTest, testAStoppedCallbackKeepsTheThreadInsideTheRuntime) {

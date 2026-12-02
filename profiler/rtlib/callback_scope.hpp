@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <mutex>
 #include <optional>
+#include <type_traits>
 
 #include "debug_print.hpp"
 #include "runtimeFunctionsGlobals.hpp"
@@ -213,7 +214,8 @@ class CallbackScope {
   bool active_;
   // Marks the thread as inside the runtime (inside_runtime) from before the lock is taken until after it is released
   // and the timer and the trace are gone, as each of them may reach instrumented code. An active scope is never
-  // nested in another one, so the thread was outside the runtime before.
+  // nested in another one, so the thread was outside the runtime before. Not needed with DP_PRIVATE_RUNTIME_SYMBOLS:
+  // then a callback reaches no instrumented code (see inside_runtime).
   struct InsideRuntimeMark {
     explicit InsideRuntimeMark(bool active) noexcept : active(active) {
       if (active) {
@@ -228,7 +230,11 @@ class CallbackScope {
     InsideRuntimeMark(const InsideRuntimeMark&) = delete;
     InsideRuntimeMark& operator=(const InsideRuntimeMark&) = delete;
     bool active;
-  } mark_;
+  };
+  struct NoMark {
+    explicit NoMark(bool /*active*/) noexcept {}
+  };
+  [[no_unique_address]] std::conditional_t<DP_PRIVATE_RUNTIME_SYMBOLS, NoMark, InsideRuntimeMark> mark_;
 #ifdef DP_PTHREAD_COMPATIBILITY_MODE
   std::unique_lock<std::mutex> lock;
 #endif

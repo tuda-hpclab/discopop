@@ -6,6 +6,11 @@
 
 #include "memory/StackFrames.hpp"
 
+using dp::FramelessStackFrames;
+
+// the frame stack exists in the default build only (DP_STACK_FRAMES, see memory/StackFrames.hpp)
+#if DP_STACK_FRAMES
+
 using dp::StackFrames;
 
 namespace {
@@ -286,4 +291,55 @@ TEST(StackFramesTest, AVariableRegisteredAgainReplacesItsEntry) {
   }
   EXPECT_STREQ(frames.VariableAt(0x7f00), "odd");
   EXPECT_STREQ(frames.VariableAt(0x7ff8), "static");
+}
+
+#endif // DP_STACK_FRAMES
+
+// The runtime without frames (DP_STACK_FRAMES=0) keeps the last call of the thread and the caller's stack pointer at it.
+TEST(FramelessStackFramesTest, StackMemoryIsAnalyzedByAddress) {
+  FramelessStackFrames frames;
+  frames.Push();
+  frames.Register(0x7f00, 0x8000, "x");
+  EXPECT_EQ(frames.Key(0x7f80), 0x7f80);
+  EXPECT_EQ(frames.VariableAt(0x7f80), nullptr);
+  std::vector<std::uint64_t> ids = {1, 2};
+  frames.LiveIds(ids);
+  EXPECT_TRUE(ids.empty());
+  std::unordered_map<ADDR, int> shadow = {{0x7f80, 1}};
+  EXPECT_EQ(FramelessStackFrames::EraseKeysOfEndedFrames(shadow, ids), 0U);
+  EXPECT_EQ(shadow.size(), 1U);
+}
+
+TEST(FramelessStackFramesTest, LibraryAccessesAreAttributedToTheLastCall) {
+  FramelessStackFrames frames;
+  constexpr ADDR kProbe = 0x7000;
+  frames.Push();
+  frames.SetCallInstruction(17, 0x7f00); // the caller's stack pointer at the call
+
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x200, kProbe), 17);  // heap below the stack
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x7f00, kProbe), 17); // the caller's own variables
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x7000, kProbe), 0);  // the library's stack
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x7eff, kProbe), 0);
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x6fff, kProbe), 17); // below the callback: not on this stack
+
+  frames.Push(); // a project callee makes a call of its own
+  frames.SetCallInstruction(23, 0x7e00);
+  frames.Pop();
+  // without frames, the caller's call is not restored: its next call replaces it
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x200, kProbe), 23);
+}
+
+TEST(FramelessStackFramesTest, LibraryAccessesOutsideOfProjectFunctionsAreDropped) {
+  FramelessStackFrames frames;
+  frames.SetCallInstruction(17, 0x7f00); // no function entered: ignored
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x200, 0x1000), 0);
+
+  frames.Push();
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x200, 0x1000), 0); // no call yet
+  frames.SetCallInstruction(17, 0x7f00);
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x200, 0x1000), 17);
+  frames.Pop(); // e.g. main returned: the global destructors follow
+  EXPECT_EQ(frames.LibraryAccessAttribution(0x200, 0x1000), 0);
+  frames.Pop(); // more exits than entries are ignored
+  EXPECT_EQ(frames.Depth(), 0U);
 }

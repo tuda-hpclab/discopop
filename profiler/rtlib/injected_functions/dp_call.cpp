@@ -41,8 +41,9 @@ void __dp_call(LID lid, std::int32_t instruction_id) {
   // enter_function_for_callstate. A callee without instrumentation does not change the state.
   RegisterCallForCallstate(instruction_id);
 
-  // the call library accesses made during it are attributed to (see StackFrames::LibraryAccessAttribution)
-  stack_frames.SetCallInstruction(instruction_id);
+  // the call library accesses made during it are attributed to (see StackFrames::LibraryAccessAttribution); the CFA
+  // of this callback is the caller's stack pointer at the call, the callee's frames lie below it
+  stack_frames.SetCallInstruction(instruction_id, reinterpret_cast<ADDR>(__builtin_dwarf_cfa()));
 }
 }
 
