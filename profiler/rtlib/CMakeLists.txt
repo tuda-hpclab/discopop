@@ -256,15 +256,24 @@ endif()
 # internal symbols and are not instrumented.
 #   ld -r            merges the archive into one object; it keeps one copy of each COMDAT group (linkonce_odr)
 #   objcopy          makes all symbols but __dp_* local and dissolves the COMDAT groups, as the final link would
-#                    otherwise still drop the runtime's group in favor of the program's group of the same name
+#                    otherwise still drop the runtime's group in favor of the program's group of the same name;
+#                    ___asan_globals_registered stays global (DP_SANITIZERS=address): the flag of the program and the
+#                    runtime must be one, as every module constructor registers the globals of the whole binary
+#                    unless it is set, a second flag registers each global twice (ASan reports an odr-violation)
+# DP_RUNTIME_MERGE_LINK_OPTIONS: further options of the ld -r step, e.g. --wrap=__dp_finalize for the leak check
+# (scripts/dev/check_profiler_leaks.sh): the final link only wraps undefined references, and the runtime's own
+# call of __dp_finalize at exit is resolved within the merged object
+set(DP_RUNTIME_MERGE_LINK_OPTIONS "" CACHE STRING "Further options of the ld -r step that merges the runtime library (;-separated)")
+mark_as_advanced(DP_RUNTIME_MERGE_LINK_OPTIONS)
 function(dp_add_linked_archive target)
         set_target_properties(${target} PROPERTIES OUTPUT_NAME ${target}_internal)
         set(archive ${CMAKE_CURRENT_BINARY_DIR}/lib${target}.a)
         if(DP_PRIVATE_RUNTIME_SYMBOLS)
                 set(object ${CMAKE_CURRENT_BINARY_DIR}/${target}_private.o)
                 add_custom_command(OUTPUT ${archive}
-                        COMMAND ${CMAKE_LINKER} -r --whole-archive $<TARGET_FILE:${target}> -o ${object}.merged
-                        COMMAND ${CMAKE_OBJCOPY} --wildcard --keep-global-symbol=__dp_* --remove-section=.group
+                        COMMAND ${CMAKE_LINKER} -r --whole-archive ${DP_RUNTIME_MERGE_LINK_OPTIONS} $<TARGET_FILE:${target}> -o ${object}.merged
+                        COMMAND ${CMAKE_OBJCOPY} --wildcard --keep-global-symbol=__dp_*
+                                --keep-global-symbol=___asan_globals_registered --remove-section=.group
                                 ${object}.merged ${object}
                         COMMAND ${CMAKE_COMMAND} -E rm -f ${archive} ${object}.merged
                         COMMAND ${CMAKE_AR} qc ${archive} ${object}

@@ -141,7 +141,8 @@ LIBS_DIR_PTHREAD="${BUILD_DIR}/install_pthread/discopop-profiler.libs"
 configure() { # <source dir> <build dir> <log> [cmake args...]
   local source="$1" build="$2" log="$3"; shift 3
   if ! cmake -S "$source" -B "$build" -DCMAKE_BUILD_TYPE=Release -DDP_SANITIZERS=address \
-      -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" "${CMAKE_LLVM_ARGS[@]}" "$@" > "$log" 2>&1; then
+      -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX" "${CMAKE_LLVM_ARGS[@]}" \
+      -DDP_RUNTIME_MERGE_LINK_OPTIONS=--wrap=__dp_finalize "$@" > "$log" 2>&1; then
     tail -n 40 "$log"; echo "ERROR: configuring failed (${log})" >&2; exit 1
   fi
   local found
@@ -202,6 +203,8 @@ fi
 # ---------------------------------------------------------------------------------------------------------
 # 2. instrumented programs
 # ---------------------------------------------------------------------------------------------------------
+# (the runtime calls __dp_finalize at exit itself; DP_RUNTIME_MERGE_LINK_OPTIONS wraps that call already when
+# the runtime is merged into one object, see profiler/rtlib/CMakeLists.txt)
 # compile with the profiler's wrapper (the target code itself without sanitizer instrumentation), link the
 # sanitized runtime library, the sanitizer runtime and the leak check hook
 build_program() { # <name> <source file> <libs dir>
