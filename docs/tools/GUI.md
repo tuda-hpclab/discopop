@@ -161,7 +161,7 @@ Further actions are buttons in the settings column:
 Results are stored in `.discopop/hotspot_detection/` (`Hotspots.json` and the run log `measurement_runs.json`).
 
 ## Build
-The *Build* stage compiles the selected configuration into a kept build per mode without running it (see [Builds](Project_manager.md#builds)). Its collapsed *Advanced* section holds project settings that are saved at once: *Call path pruning*, *Thread count in builds* and the paths ignored in build fingerprints. The check box *Pass the thread count to compile scripts (OMP_NUM_THREADS)* of the latter is off by default, so that `nproc` in a compile script returns the number of CPUs; when on, it returns the thread count of the run (see [Thread count in builds](Project_manager.md#thread-count-in-builds)).
+The *Build* stage compiles the selected configuration into a kept build per mode without running it (see [Builds](Project_manager.md#builds)). Its collapsed *Advanced* section holds project settings that are saved at once: *Call path pruning*, *Thread count in builds* and the paths ignored in build fingerprints; its summary names the settings that are not at their defaults (e.g. "call path pruning on, 2 ignored paths"), and the section opens while one of them shows a notice. The check box *Pass the thread count to compile scripts (OMP_NUM_THREADS)* of the latter is off by default, so that `nproc` in a compile script returns the number of CPUs; when on, it returns the thread count of the run (see [Thread count in builds](Project_manager.md#thread-count-in-builds)).
 
 ## Profiling
 ![Profiling stage with the time of the last profiling run and the timeouts](../assets/screenshots/gui_profiling.svg)
@@ -178,6 +178,8 @@ Without `compile.sh`, `execute.sh` or `dp_settings.json`, the stage says what is
 ![Pattern Detection stage after a detection run, with the table of suggestions and the details and patch of the selected suggestion](../assets/screenshots/gui_pattern_detection.svg)
 
 The stage runs `discopop_explorer` in the `.discopop` directory. It needs the profiling data of a `dp` run (run the *Profiling* stage first). Without profiling data, the stage says what is missing and offers **Go to Profiling**.
+
+**Help** in the header explains the stage; the summary of the collapsed *Advanced* card names the settings that are not at their defaults.
 
 The settings are cards:
 
@@ -203,6 +205,8 @@ Results are the files described in [Explorer](Explorer.md): `explorer/patterns.j
 ![Blocker Resolution on relearn: the mode check boxes (optimistic off, with its hint), and the results with the Mode column; the two hot Barnes-Hut loops were checked in accurate, rounding and relaxed](../assets/screenshots/gui_blocker_resolution.svg)
 
 The stage runs the [blocker resolution](Blocker_resolution.md) (`discopop_blocker_resolution`): an LLM agent resolves the blockers of the *unsure suggestions*, loops DiscoPoP did not suggest because of a few dependencies between their iterations. It is locked until `explorer/unsure_suggestions.json` exists, i.e. until the pattern detection ran with unsure suggestions (`discopop_explorer --unsure-suggestions`; the *Pattern Detection* tab does this with "Also record unsure suggestions", on by default). The sidebar marks it stale when the pattern detection ran again after the check: the ids may then name other loops, and the approvals cannot be used before the check is run again. The results table lists every unsure suggestion as soon as it exists, with its location and the number of blockers: *Not checked* before a run, *Skipped (cold)* if the hotspot filter skipped it, else the result; *Details* of an unchecked row shows its loop, directive and blockers. The *Hotspot* column is the class (YES, MAYBE, NO) of the hotspot loop that starts in the loop, as the hotspot filter uses it; empty without hotspot results.
+
+The long explanations (what an approval is, the modes) are behind the **Help** button of the header and in tooltips; the collapsed *More options* and *Advanced* sections summarize the settings that are not at their defaults.
 
 **An approval is the agent's judgement, not DiscoPoP's analysis.** It rests on an assumption the agent states, which the stage shows next to every approval and before it is used. Nothing the check approves is used by the other stages until you ask for it.
 

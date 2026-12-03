@@ -37,6 +37,7 @@ from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManag
 from discopop_library.ProjectManager.plots import hotspot_data
 
 from discopop_library.ProjectManager.qt_gui import dialogs, suggestion_browser, widgets
+from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.widgets import CodeView
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
 from discopop_library.ProjectManager.qt_gui.suggestion_table import NO_SUGGESTIONS_TEXT, SuggestionTable
@@ -103,6 +104,15 @@ NO_STATES_TOOLTIP = (
     "dependencies from dynamic to static. Re-running detection in either mode replaces the existing "
     "suggestions."
 )
+PATTERN_DETECTION_HELP = (
+    "Finds parallelization suggestions in the profiling data. Measuring hotspots first restricts the analysis to the "
+    "hot parts of the program and speeds it up significantly.\n\n"
+    "Unsure suggestions: loops that only a dependency between iterations keeps from being suggested are written to "
+    "explorer/unsure_suggestions.json; the Blocker Resolution stage hands them to an LLM agent.\n\n"
+    + NO_STATES_TOOLTIP
+    + "\n\n"
+    + AGENT_APPROVED_TOOLTIP
+)
 AGENT_APPROVED_DETAIL = (
     "Suggestions marked agent-approved were added by the Blocker Resolution: an LLM agent resolved the blockers that "
     "kept DiscoPoP from suggesting the loop. They rest on the agent's assumption (see the details of each) and are "
@@ -154,7 +164,7 @@ class PatternDetectionPanel(Panel):
         self.header = widgets.PanelHeader(
             "Pattern Detection",
             "Finds parallelization suggestions in the profiling data.",
-            [self.run_button],
+            [text_help_button(self, "Pattern Detection", PATTERN_DETECTION_HELP), self.run_button],
         )
 
         self.console = self.make_console()
@@ -268,13 +278,19 @@ class PatternDetectionPanel(Panel):
             self.unsure_check,
             "Needed by the Blocker Resolution tab.",
         )
-        mode_hint = advanced.add_row("Dependency data:", mode_column, "no_states ignores the callpath state markers.")
-        if mode_hint is not None:
-            mode_hint.setToolTip(NO_STATES_TOOLTIP)
+        advanced.add_row("Dependency data:", mode_column, "no_states ignores the callpath state markers.")
+        for button in self.mode_buttons.values():
+            button.setToolTip(NO_STATES_TOOLTIP)
         advanced.add_widget(self.visualize_check)
         self.advanced = widgets.CollapsibleSection(
             "Advanced", advanced, summary="threads, unsure suggestions, dependency data"
         )
+        self.advanced.set_summary_provider(self._advanced_summary)
+        self.jobs_selector.editTextChanged.connect(lambda _text: self.advanced.refresh_summary())
+        self.unsure_check.toggled.connect(lambda _checked: self.advanced.refresh_summary())
+        self.visualize_check.toggled.connect(lambda _checked: self.advanced.refresh_summary())
+        for button in self.mode_buttons.values():
+            button.toggled.connect(lambda _checked: self.advanced.refresh_summary())
 
         column = QWidget()
         column_layout = QVBoxLayout(column)
@@ -284,6 +300,19 @@ class PatternDetectionPanel(Panel):
         column_layout.addWidget(self.hotspot_hint)
         column_layout.addWidget(self.advanced)
         return column
+
+    def _advanced_summary(self) -> str:
+        """The settings inside the collapsed section that differ from their defaults."""
+        parts = []
+        if self.jobs_selector.value() != widgets.THREAD_AUTO:
+            parts.append(f"{self.jobs_selector.value()} threads")
+        if not self.unsure_check.isChecked():
+            parts.append("unsure suggestions off")
+        if self.mode_buttons[NO_STATES_DETECTION_MODE].isChecked():
+            parts.append("no_states")
+        if self.visualize_check.isChecked():
+            parts.append("graph visualization")
+        return ", ".join(parts) if parts else "threads, unsure suggestions, dependency data (defaults)"
 
     def _build_results(self) -> QWidget:
         self.detail_title = widgets.heading_label("")

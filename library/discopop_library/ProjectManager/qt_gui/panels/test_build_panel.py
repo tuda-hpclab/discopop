@@ -186,7 +186,6 @@ def test_the_rare_settings_are_in_the_collapsed_advanced_section(panel: BuildPan
     assert layout is not None
     indices = [layout.indexOf(section) for section in sections]
     assert indices == sorted(indices) and -1 not in indices
-    assert not panel.advanced.is_expanded()
     for section in (panel.callpath_pruning, panel.thread_count, panel.fingerprint_ignore):
         assert panel.advanced.content.isAncestorOf(section)
 
@@ -203,6 +202,18 @@ def test_the_explanation_is_behind_a_help_button_not_on_the_page(panel: BuildPan
     dialogs = [child for child in panel.children() if isinstance(child, HelpDialog)]
     assert len(dialogs) == 1 and "Nothing is run" in dialogs[0].text.toPlainText()
     qtbot.addWidget(dialogs[0])
+
+
+def test_the_advanced_summary_shows_non_default_settings_and_notices(panel: BuildPanel) -> None:
+    panel.advanced.set_expanded(False)
+    callpath_pruning.save_callpath_pruning(panel.arguments.project_dir, callpath_pruning.CallpathPruning(enabled=True))
+    panel.thread_count.notice.setVisible(False)
+    panel.callpath_pruning.notice.setVisible(False)
+    panel.advanced.refresh_summary()
+    assert "call path pruning on" in panel.advanced._summary
+    assert not panel.advanced.is_expanded()
+    panel.thread_count.notice.setVisible(True)
+    assert panel.advanced.is_expanded() and panel.advanced._summary.startswith("!")
 
 
 def sections_of(panel: BuildPanel) -> List[widgets.FormSection]:

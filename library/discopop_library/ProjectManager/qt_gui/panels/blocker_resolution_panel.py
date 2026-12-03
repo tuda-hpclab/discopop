@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.ProjectManager.plots.data import split_progress_events
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
+from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
 from discopop_library.ProjectManager.qt_gui.llm_agent_panel import LlmAgentPanel
@@ -189,8 +190,14 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self.console = self.make_console()
         self.run_button = widgets.RunStopButton(RUN_TEXT, self._run, self._stop)
         self.run_button.setEnabled(False)
-        self.header = widgets.PanelHeader("Blocker Resolution", DESCRIPTION, [self.run_button])
-        self.header.description_label.setToolTip(DESCRIPTION_TOOLTIP)
+        self.header = widgets.PanelHeader(
+            "Blocker Resolution",
+            DESCRIPTION,
+            [
+                text_help_button(self, "Blocker Resolution", DESCRIPTION_TOOLTIP + "\n\nModes\n" + MODES_HELP),
+                self.run_button,
+            ],
+        )
         self.header.chip.set_status(widgets.CHIP_IDLE, NOT_RUN_TEXT)
         self._build_agent_settings()
         self._build_check_settings()
@@ -241,7 +248,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
         default_modes = mode_settings.default_modes(self.arguments.dot_dp)
         for mode in MODES:
             check = QCheckBox(mode)
-            check.setToolTip(MODE_DESCRIPTIONS[mode])
+            check.setToolTip(MODE_DESCRIPTIONS[mode] + "\n\n" + MODES_HELP)
             check.setChecked(mode in default_modes)
             check.toggled.connect(lambda _checked: self._update_mode_hint())
             self.mode_checks[mode] = check
@@ -262,7 +269,6 @@ class BlockerResolutionPanel(LlmAgentPanel):
             MODES_HINT,
         )
         assert mode_hint is not None
-        mode_hint.setToolTip(MODES_HELP)
         self.mode_caption = mode_hint
         self._update_mode_hint()
         # what the standard path rarely changes: behind a toggle with a summary
@@ -278,6 +284,9 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self.check_options = widgets.CollapsibleSection(
             "More options", options, summary="review, hot loops, DiscoPoP's data, use right away"
         )
+        self.check_options.set_summary_provider(self._check_options_summary)
+        for check in (self.review_check, self.escalate_check, self.tools_check, self.use_check):
+            check.toggled.connect(lambda _checked: self.check_options.refresh_summary())
         section.add_widget(self.check_options)
         self._check_box = section
 
@@ -342,11 +351,17 @@ class BlockerResolutionPanel(LlmAgentPanel):
         )
         assert budget_hint is not None
         self.budget_label = budget_hint
+        for spin in (self.prompts_spin, self.retries_spin):
+            spin.setToolTip(BUDGET_TOOLTIP)
         budget_hint.setToolTip(BUDGET_TOOLTIP)
         section.add_row("Log level:", self.log_level_combo)
         self._advanced = widgets.CollapsibleSection(
             "Advanced", section, summary="agent timeout, prompts, retries, log level"
         )
+        self._advanced.set_summary_provider(self._advanced_summary)
+        for spin in (self.timeout_spin, self.prompts_spin, self.retries_spin):
+            spin.valueChanged.connect(lambda _value: self._advanced.refresh_summary())
+        self.log_level_combo.currentTextChanged.connect(lambda _text: self._advanced.refresh_summary())
 
     def _build_results(self) -> QTabWidget:
         notebook = QTabWidget()
@@ -598,6 +613,32 @@ class BlockerResolutionPanel(LlmAgentPanel):
 
     def selected_modes(self) -> Tuple[str, ...]:
         return tuple(mode for mode, check in self.mode_checks.items() if check.isChecked())
+
+    def _check_options_summary(self) -> str:
+        """The options that are switched off (all are on by default)."""
+        off = [
+            text
+            for check, text in (
+                (self.review_check, "review off"),
+                (self.escalate_check, "hot loops not escalated"),
+                (self.tools_check, "no DiscoPoP data"),
+                (self.use_check, "approvals not used right away"),
+            )
+            if not check.isChecked()
+        ]
+        return ", ".join(off) if off else "review, hot loops, DiscoPoP's data, use right away (defaults)"
+
+    def _advanced_summary(self) -> str:
+        parts = []
+        if self.timeout_spin.value() != 600:
+            parts.append(f"timeout {self.timeout_spin.value()} s")
+        if self.prompts_spin.value() != 2:
+            parts.append(f"{self.prompts_spin.value()} prompts")
+        if self.retries_spin.value() != 2:
+            parts.append(f"{self.retries_spin.value()} retries")
+        if self.log_level_combo.currentText() != "WARNING":
+            parts.append("log level " + self.log_level_combo.currentText())
+        return ", ".join(parts) if parts else "agent timeout, prompts, retries, log level (defaults)"
 
     def _update_mode_hint(self) -> None:
         """the run button needs a mode; the caption says which one every loop is checked in"""

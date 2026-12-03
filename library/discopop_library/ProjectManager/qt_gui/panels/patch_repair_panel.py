@@ -165,14 +165,18 @@ class PatchRepairPanel(LlmAgentPanel):
         section.add_row(
             "Hotspot types:",
             widgets.hbox(*self.hotspot_checks.values(), None, spacing=20),
-            "NO suggestions are skipped by default to save time and agent cost. "
-            "Without hotspot results every suggestion counts as YES.",
+            "NO is skipped by default to save agent cost; without hotspot results all count as YES.",
         )
-        section.add_widget(
-            self.dry_run_check,
+        for check in self.hotspot_checks.values():
+            check.setToolTip(
+                "NO suggestions are skipped by default to save time and agent cost. "
+                "Without hotspot results every suggestion counts as YES."
+            )
+        self.dry_run_check.setToolTip(
             "A repair is still built to check it, so a patch file is written and put back; "
-            "it ends the run exactly as it started.",
+            "it ends the run exactly as it started."
         )
+        section.add_widget(self.dry_run_check, "A repair is still built, but no patch is kept.")
         self._settings_box = section
 
     def _build_agent_settings(self) -> None:
@@ -213,16 +217,31 @@ class PatchRepairPanel(LlmAgentPanel):
         )
         assert budget_hint is not None
         self.budget_label = budget_hint
-        section.add_widget(
-            widgets.caption_label(
+        for spin in (self.prompts_spin, self.retries_spin):
+            spin.setToolTip(
                 "A prompt is an independent attempt with a fresh context; a retry is a "
                 "follow-up turn in the same conversation, told what was wrong."
             )
-        )
         section.add_row("Log level:", self.log_level_combo)
         self._advanced = widgets.CollapsibleSection(
             "Advanced", section, summary="agent timeout, prompts, retries, log level"
         )
+        self._advanced.set_summary_provider(self._advanced_summary)
+        for spin in (self.timeout_spin, self.prompts_spin, self.retries_spin):
+            spin.valueChanged.connect(lambda _value: self._advanced.refresh_summary())
+        self.log_level_combo.currentTextChanged.connect(lambda _text: self._advanced.refresh_summary())
+
+    def _advanced_summary(self) -> str:
+        parts = []
+        if self.timeout_spin.value() != 300:
+            parts.append(f"timeout {self.timeout_spin.value()} s")
+        if self.prompts_spin.value() != 2:
+            parts.append(f"{self.prompts_spin.value()} prompts")
+        if self.retries_spin.value() != 2:
+            parts.append(f"{self.retries_spin.value()} retries")
+        if self.log_level_combo.currentText() != "INFO":
+            parts.append("log level " + self.log_level_combo.currentText())
+        return ", ".join(parts) if parts else "agent timeout, prompts, retries, log level (defaults)"
 
     def _build_results(self) -> QTabWidget:
         notebook = QTabWidget()

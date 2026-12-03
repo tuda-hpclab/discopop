@@ -34,7 +34,12 @@ from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.shared_build import SharedBuildSection
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_SETUP
-from discopop_library.ProjectManager.services import build_overview, callpath_pruning
+from discopop_library.ProjectManager.services import (
+    build_overview,
+    build_thread_count,
+    callpath_pruning,
+    fingerprint_ignore,
+)
 from discopop_library.ProjectManager.services.execution_run import PreparationRequest, run_preparation
 from discopop_library.ProjectManager.services.jobs import (
     StatusKind,
@@ -165,6 +170,9 @@ class BuildPanel(Panel):
         self.advanced = widgets.CollapsibleSection(
             "Advanced", advanced, summary="call path pruning, thread count, ignored paths"
         )
+        self.advanced.set_summary_provider(self._advanced_summary)
+        self.advanced.watch_notices(self.callpath_pruning.notice, self.thread_count.notice)
+        self.thread_count.checkbox.toggled.connect(lambda _checked: self.advanced.refresh_summary())
         for card in (target, self.shared_build, self.builds, self.advanced):
             column_layout.addWidget(card)
         column_layout.addStretch(1)
@@ -228,7 +236,21 @@ class BuildPanel(Panel):
             )
         return ""
 
+    def _advanced_summary(self) -> str:
+        """The non-default settings inside the collapsed section (nothing: all at their defaults)."""
+        project_dir = self.arguments.project_dir
+        parts = []
+        if callpath_pruning.load_callpath_pruning(project_dir).enabled:
+            parts.append("call path pruning on")
+        if build_thread_count.load_build_thread_count(project_dir).pass_to_builds:
+            parts.append("thread count passed")
+        ignored = len(fingerprint_ignore.load_fingerprint_ignore(project_dir))
+        if ignored:
+            parts.append(f"{ignored} ignored path" + ("s" if ignored != 1 else ""))
+        return ", ".join(parts) if parts else "call path pruning, thread count, ignored paths (defaults)"
+
     def refresh(self) -> None:
+        self.advanced.refresh_summary()
         config = self.project_state.current_config
         text = "—"
         if config:

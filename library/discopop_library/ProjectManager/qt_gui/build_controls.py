@@ -155,10 +155,12 @@ class BuildsAndRuns(widgets.FormSection):
             tooltip="Adds up the files of every build and run, which takes a while for large ones.",
         )
         kept_label = QLabel("Builds and runs are kept until you delete them.")
-        kept_label.setToolTip(
+        kept_tooltip = (
             "A build is a copy of the project that was compiled; runs are the profiling runs that ran in a build, "
             "each with its own results."
         )
+        self.build_table.setToolTip(kept_tooltip)
+        self.run_table.setToolTip(kept_tooltip)
         self.add_widget(kept_label)
         if show_builds:
             self.add_widget(widgets.resizable(self.build_table, 110, minimum=60))

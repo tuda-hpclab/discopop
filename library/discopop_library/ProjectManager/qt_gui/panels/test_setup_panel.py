@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List
 from unittest import mock
 
 import pytest
+from PySide6.QtGui import QShowEvent
 from pytestqt.qtbot import QtBot
 
 from discopop_library.ProjectManager.qt_gui import widgets
@@ -150,6 +151,42 @@ def test_the_directories_and_the_openmp_flags_are_collapsed_with_a_summary(edito
     assert "removed" in editor.openmp_section.toggle.text()
 
 
+def test_more_files_stays_open_while_a_hidden_file_has_unsaved_changes(editor: SetupPanel) -> None:
+    write_files(editor)
+    editor.show()
+    editor.more_files.set_expanded(True)
+    type_into(editor, "seq_settings.json", '{"CC": "clang"}')
+    assert "unsaved: seq_settings.json" in editor.more_files._summary
+    assert editor.header.chip.text() == "Unsaved changes: seq_settings.json"
+    editor.more_files.set_expanded(False)
+    assert editor.more_files.is_expanded() and editor.notebook.tabBar().isVisible()
+    editor.save()
+    editor.more_files.set_expanded(False)
+    assert not editor.more_files.is_expanded()
+
+
+def test_project_code_opens_while_the_instrumented_data_is_stale(editor: SetupPanel) -> None:
+    with mock.patch.object(setup_panel, "stale_directories_message", return_value="stale"):
+        editor.showEvent(QShowEvent())
+        assert editor.project_code.is_expanded()
+        assert "instrumented data is stale" in editor.project_code._summary
+
+
+def test_an_openmp_override_notice_opens_its_section(editor: SetupPanel) -> None:
+    assert not editor.openmp_section.is_expanded()
+    editor.arguments.strip_openmp = True
+    editor.openmp.reload()
+    assert editor.openmp_section.is_expanded() and editor.openmp_section._summary.startswith("!")
+
+
+def test_the_lower_area_grows_when_a_section_opens(editor: SetupPanel) -> None:
+    editor.resize(1200, 900)
+    editor.show()
+    before = editor.splitter.sizes()[1]
+    editor.project_code.set_expanded(True)
+    assert editor.splitter.sizes()[1] > before
+
+
 def test_the_buttons_follow_the_tab_in_front(editor: SetupPanel) -> None:
     editor.show()
     assert editor.test_compilation_button.isVisible() and not editor.derive_button.isVisible()
@@ -169,7 +206,7 @@ def test_unsaved_changes_mark_the_tab_and_block_deriving(editor: SetupPanel) -> 
     type_into(editor, "compile.sh", "$CC x.c")
     assert tab_titles(editor)[0] == "compile.sh *" and editor.has_unsaved_changes()
     assert isinstance(editor.tabs, FakeTabs) and editor.tabs.titles["Setup"] == "Setup *"
-    assert editor.header.chip.text() == "Unsaved changes"
+    assert editor.header.chip.text() == "Unsaved changes: compile.sh"
     assert not editor.derive_button.isEnabled()
     assert editor.derive_button.toolTip() == "Save all changes before deriving settings"
 

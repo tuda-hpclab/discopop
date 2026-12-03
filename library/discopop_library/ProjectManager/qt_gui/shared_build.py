@@ -58,7 +58,7 @@ class SharedBuildSection(widgets.FormSection):
         self.add_widget(hint)
         self.owner_combo = QComboBox()
         self.owner_combo.activated.connect(self._owner_chosen)
-        self.owner_combo.setToolTip("The configuration whose build is used")
+        self.owner_combo.setToolTip("The configuration whose build is used.\n\n" + TOOLTIP)
         self.add_row("Build from:", self.owner_combo, stretch_field=True)
         self.members_label = QLabel("Also used by:")
         self.members_list = QListWidget()
