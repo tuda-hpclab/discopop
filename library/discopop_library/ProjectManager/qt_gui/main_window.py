@@ -432,6 +432,15 @@ class MainWindow(QMainWindow):
         """The Apply Suggestions stage writes the sources: the stages that build or run them wait."""
         self.build_panel.set_blocked(running)
         self._build_state_changed(running)
+        # the others read, copy or regenerate the sources and the patches: the whole page waits
+        for panel in (
+            self.hotspot_panel,
+            self.pattern_detection_panel,
+            self.blocker_resolution_panel,
+            self.patch_repair_panel,
+            self.autotuning_panel,
+        ):
+            panel.setEnabled(not running)
 
     def _update_apply_blocked(self) -> None:
         """The sources must not change while a job of another stage runs."""

@@ -11,13 +11,15 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import pytest
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services import apply_suggestions as service
+from discopop_library.ProjectManager.services.patches import applied_suggestions
+from discopop_library.ProjectManager.services.apply_transaction import interrupted_operation, recover_interrupted
 from discopop_library.ProjectManager.services.patches import applied_state
 from discopop_library.ProjectManager.services.source_changes import (
     changed_after,
@@ -74,7 +76,7 @@ def source_of(arguments: ProjectManagerArguments) -> str:
 
 def test_the_suggestions_with_a_patch_are_applicable(project: ProjectManagerArguments) -> None:
     assert service.applicable_ids(project.dot_dp) == ["1", "2"]
-    assert service.applied_suggestions(project.dot_dp) == []
+    assert applied_suggestions(project.dot_dp) == []
 
 
 def test_the_preview_is_the_combined_diff_and_writes_nothing(project: ProjectManagerArguments) -> None:
@@ -86,7 +88,7 @@ def test_the_preview_is_the_combined_diff_and_writes_nothing(project: ProjectMan
     assert result.diff.startswith("--- a/main.c\n+++ b/main.c\n")
     assert not result.failed and not result.outside and not result.problems()
     assert source_of(project) == before
-    assert service.applied_suggestions(project.dot_dp) == []
+    assert applied_suggestions(project.dot_dp) == []
     assert not os.path.exists(os.path.join(project.dot_dp, "project", "source_changes.json"))
 
 
@@ -102,14 +104,14 @@ def test_apply_writes_the_sources_and_undo_restores_them(project: ProjectManager
     outcome = service.apply_selection(project, ["2", "1"])
     assert outcome.ok and outcome.applied == ["1", "2"]
     assert "int x = 1;" in source_of(project) and "int y = 2;" in source_of(project)
-    assert service.applied_suggestions(project.dot_dp) == ["1", "2"]
+    assert applied_suggestions(project.dot_dp) == ["1", "2"]
     assert service.applicable_ids(project.dot_dp) == []
     assert last_source_change(project.dot_dp) is not None
 
     undone = service.undo_applied(project)
     assert undone.ok and set(undone.undone) == {"1", "2"}
     assert source_of(project) == original
-    assert service.applied_suggestions(project.dot_dp) == []
+    assert applied_suggestions(project.dot_dp) == []
 
 
 def test_applying_an_applied_suggestion_again_does_nothing(project: ProjectManagerArguments) -> None:
@@ -144,7 +146,7 @@ def test_undo_reports_what_cannot_be_reverted(project: ProjectManagerArguments) 
     outcome = service.undo_applied(project)
     assert not outcome.ok and outcome.remaining == ("1",) and outcome.failed == ("1",)
     assert "Nothing was changed" in outcome.message() and "1" in outcome.message()
-    assert service.applied_suggestions(project.dot_dp) == ["1"]
+    assert applied_suggestions(project.dot_dp) == ["1"]
 
 
 def test_patches_outside_the_project_need_a_confirmation(tmp_path: Path) -> None:
@@ -255,7 +257,7 @@ def test_a_patch_with_a_rejected_hunk_leaves_the_file_as_it_was(tmp_path: Path) 
     assert not outcome.ok and not outcome.committed and outcome.applied == []
     assert source.read_text() == before and source.stat().st_mtime_ns == mtime
     assert files_of(source.parent) == ["main.c"]  # no .rej, no .orig
-    assert service.applied_suggestions(arguments.dot_dp) == []
+    assert applied_suggestions(arguments.dot_dp) == []
     assert last_source_change(arguments.dot_dp) is None
     assert outcome.message().startswith("Nothing was changed.") and "UNMODIFIED" not in outcome.message()
     # the preview says so before anything is written
@@ -276,10 +278,10 @@ def test_a_failing_second_file_puts_the_first_one_back(project: ProjectManagerAr
     outcome = service.apply_selection(project, ["4"])
     assert not outcome.ok and (source_of(project), other.read_text()) == before
     assert files_of(root) == ["main.c", "other.c"]
-    assert service.applied_suggestions(project.dot_dp) == []
+    assert applied_suggestions(project.dot_dp) == []
     # one failing suggestion of two: none is applied
     both = service.apply_selection(project, ["1", "4"])
-    assert not both.ok and source_of(project) == before[0] and service.applied_suggestions(project.dot_dp) == []
+    assert not both.ok and source_of(project) == before[0] and applied_suggestions(project.dot_dp) == []
 
 
 def test_backup_files_the_user_had_are_kept_and_new_ones_removed(project: ProjectManagerArguments) -> None:
@@ -321,7 +323,7 @@ def test_a_failed_undo_changes_nothing_and_leaves_no_rejects(project: ProjectMan
     outcome = service.undo_applied(project)
     assert not outcome.ok and outcome.failed == ("2",)
     assert source.read_text() == before and files_of(source.parent) == ["main.c"]
-    assert service.applied_suggestions(project.dot_dp) == ["1", "2"]
+    assert applied_suggestions(project.dot_dp) == ["1", "2"]
 
 
 def test_the_working_directory_is_not_changed(project: ProjectManagerArguments, tmp_path: Path) -> None:
@@ -384,3 +386,177 @@ def test_the_journal_keeps_the_state_before_the_first_change(project: ProjectMan
     _set_applied(dot_dp, [])
     record_source_change(dot_dp, "undo", ["2"], applied_state(dot_dp), when=400.0)
     assert not changed_after(dot_dp, 100.0) and changed_after(dot_dp, 300.0)
+
+
+# ---- changes the stage did not make ----
+
+
+def _cli(arguments: ProjectManagerArguments, **kwargs: object) -> None:
+    from discopop_library.PatchApplicator.PatchApplicatorArguments import PatchApplicatorArguments
+    from discopop_library.PatchApplicator.patch_applicator import run_with_result
+
+    values: Dict[str, Any] = dict(apply=[], rollback=[], clear=False, load=False, list=False)
+    values.update(kwargs)
+    run_with_result(
+        PatchApplicatorArguments(verbose=False, log_level="WARNING", write_log=False, **values), arguments.dot_dp
+    )
+
+
+def test_a_change_of_the_command_line_between_two_of_the_stage_is_journaled(project: ProjectManagerArguments) -> None:
+    import time
+
+    dot_dp = project.dot_dp
+    service.apply_selection(project, ["1"])
+    time.sleep(0.05)
+    _cli(project, apply=["2"])
+    time.sleep(0.05)
+    made_with_both = time.time()
+    time.sleep(0.05)
+    assert service.undo_applied(project, ["2"]).ok
+    assert applied_suggestions(dot_dp) == ["1"]
+    # something made while 1 and 2 were applied is stale now
+    assert changed_after(dot_dp, made_with_both)
+
+
+def test_an_exception_of_the_applicator_leaves_nothing_behind(
+    project: ProjectManagerArguments, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import discopop_library.PatchApplicator.apply as applicator_apply
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(applicator_apply, "apply_line_mapping_modifications_from_files", boom)
+    outcome = service.apply_selection(project, ["1"])
+    assert not outcome.ok and "boom" in outcome.message()
+    root = Path(project.project_root)
+    assert files_of(root) == ["main.c"] and source_of(project) == SOURCE
+    assert applied_suggestions(project.dot_dp) == []
+    assert interrupted_operation(project.dot_dp) is None
+
+
+def test_the_journal_failing_is_a_warning_not_a_failure(
+    project: ProjectManagerArguments, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(service, "record_source_change", broken)
+    outcome = service.apply_selection(project, ["1"])
+    assert outcome.ok and "could not be recorded" in outcome.message() and "No space left" in outcome.warning
+    assert "int x = 1;" in source_of(project)
+
+
+def test_a_symlinked_source_says_why_the_patch_failed(project: ProjectManagerArguments) -> None:
+    source = Path(project.project_root) / "main.c"
+    real = source.parent / "real.c"
+    source.rename(real)
+    source.symlink_to(real)
+    outcome = service.apply_selection(project, ["1", "2"])
+    assert not outcome.ok and "not a regular file" in outcome.message()
+    assert real.read_text() == SOURCE and source.is_symlink() and files_of(source.parent) == ["main.c", "real.c"]
+    assert "symbolic link" in service.preview(project, ["1"]).problems()
+
+
+def test_the_whole_apply_holds_the_write_lock(project: ProjectManagerArguments) -> None:
+    import threading
+
+    outcomes: List[object] = []
+    with service._WRITE_LOCK:
+        thread = threading.Thread(target=lambda: outcomes.append(service.apply_selection(project, ["1"])))
+        thread.start()
+        thread.join(0.3)
+        assert thread.is_alive() and source_of(project) == SOURCE
+    thread.join(10)
+    assert len(outcomes) == 1 and "int x = 1;" in source_of(project)
+
+
+# ---- an apply that was killed ----
+
+
+def test_a_killed_apply_leaves_a_marker_and_a_restorable_backup(project: ProjectManagerArguments) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import Transaction
+
+    dot_dp = project.dot_dp
+    source = Path(project.project_root) / "main.c"
+    transaction = Transaction(dot_dp, "apply", ["1"], [str(source)])
+    # the work of the killed process: a half-patched file and a leftover next to it
+    source.write_text("HALF PATCHED\n")
+    (source.parent / "main.c.rej").write_text("rejects\n")
+    interrupted = interrupted_operation(dot_dp)
+    assert interrupted is not None and interrupted.action == "apply" and interrupted.suggestions == ["1"]
+    assert transaction is not None
+    # nothing else is applied or undone before the user decides
+    assert "interrupted" in service.apply_selection(project, ["2"]).message()
+    assert "interrupted" in service.undo_applied(project).message()
+    assert recover_interrupted(dot_dp, True) == []
+    assert source.read_text() == SOURCE and files_of(source.parent) == ["main.c"]
+    assert interrupted_operation(dot_dp) is None
+    assert not os.path.exists(os.path.join(dot_dp, "project", "apply_backup"))
+    assert service.apply_selection(project, ["2"]).ok
+
+
+def test_a_killed_apply_can_be_discarded(project: ProjectManagerArguments) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import Transaction
+
+    source = Path(project.project_root) / "main.c"
+    Transaction(project.dot_dp, "undo", ["1"], [str(source)])
+    source.write_text("KEPT\n")
+    assert recover_interrupted(project.dot_dp, False) == []
+    assert source.read_text() == "KEPT\n" and interrupted_operation(project.dot_dp) is None
+
+
+def test_a_finished_apply_leaves_no_marker_and_no_backup(project: ProjectManagerArguments) -> None:
+    assert service.apply_selection(project, ["1"]).ok
+    assert interrupted_operation(project.dot_dp) is None
+    assert not os.path.exists(os.path.join(project.dot_dp, "project", "apply_backup"))
+    failing = service.apply_selection(project, ["99"])
+    assert not failing.ok and interrupted_operation(project.dot_dp) is None
+
+
+# ---- patches that were regenerated ----
+
+
+def _regenerate(project: ProjectManagerArguments, suggestion: str, before: str, after: str) -> None:
+    shutil.rmtree(Path(project.dot_dp) / "patch_generator" / suggestion)
+    _write_patch(Path(project.dot_dp), suggestion, 1, Path(project.project_root) / "main.c", before, after)
+
+
+def test_an_applied_suggestion_whose_patch_was_removed_cannot_be_undone_but_forgotten(
+    project: ProjectManagerArguments,
+) -> None:
+    service.apply_selection(project, ["1"])
+    shutil.rmtree(Path(project.dot_dp) / "patch_generator" / "1")
+    assert list(service.changed_applied_patches(project.dot_dp)) == ["1"]
+    outcome = service.undo_applied(project)
+    assert not outcome.ok and outcome.lost and "no longer exists" in outcome.message()
+    assert applied_suggestions(project.dot_dp) == ["1"] and "int x = 1;" in source_of(project)
+    message = service.forget_applied(project, ["1"])
+    assert "Forgot suggestion(s) 1" in message
+    assert applied_suggestions(project.dot_dp) == [] and "int x = 1;" in source_of(project)
+    assert service.changed_applied_patches(project.dot_dp) == {}
+
+
+def test_a_reused_id_is_not_taken_for_the_applied_suggestion(project: ProjectManagerArguments) -> None:
+    service.apply_selection(project, ["1"])
+    # the detection ran again: id 1 is another suggestion (it changes y now)
+    _regenerate(project, "1", "  int y = 0;", "  int y = 5;")
+    assert service.changed_applied_patches(project.dot_dp) == {"1": "its patch changed"}
+    shown = service.preview(project, ["1"])
+    assert shown.already_applied == () and shown.changed == {"1": "its patch changed"} and shown.blocking
+    assert "changed" in shown.problems()
+    applied_text = source_of(project)
+    outcome = service.apply_selection(project, ["1"])
+    assert not outcome.ok and "changed" in outcome.message() and source_of(project) == applied_text
+    assert not service.undo_applied(project).ok and source_of(project) == applied_text
+
+
+def test_suggestions_applied_by_the_command_line_are_checked_for_their_patch_only(
+    project: ProjectManagerArguments,
+) -> None:
+    _cli(project, apply=["1"])
+    assert service.changed_applied_patches(project.dot_dp) == {}
+    _regenerate(project, "1", "  int y = 0;", "  int y = 5;")
+    assert service.changed_applied_patches(project.dot_dp) == {}  # no hash: nothing to compare with
+    shutil.rmtree(Path(project.dot_dp) / "patch_generator" / "1")
+    assert list(service.changed_applied_patches(project.dot_dp)) == ["1"]

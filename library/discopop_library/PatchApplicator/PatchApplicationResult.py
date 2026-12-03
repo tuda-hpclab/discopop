@@ -51,6 +51,8 @@ class PatchApplicationResult:
     refused: List[str] = field(default_factory=list)
     # requested and already present in applied_suggestions.json
     already_applied: List[str] = field(default_factory=list)
+    # what ``patch`` said about each failed suggestion (not persisted): the reason a patch was rejected
+    details: Dict[str, str] = field(default_factory=dict)
 
     @property
     def unapplied(self) -> List[str]:

@@ -18,12 +18,14 @@ from pytestqt.qtbot import QtBot
 
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.main_window import MainWindow
+from discopop_library.ProjectManager.qt_gui import dialogs
 from discopop_library.ProjectManager.qt_gui.panels import apply_panel
 from discopop_library.ProjectManager.qt_gui.panels.apply_panel import ApplyPanel
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_APPLY, TAB_BUILD, TAB_PATTERN_DETECTION, TAB_PROFILING
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
-from discopop_library.ProjectManager.services.apply_suggestions import applied_suggestions
+from discopop_library.ProjectManager.services import apply_suggestions as service
+from discopop_library.ProjectManager.services.patches import applied_suggestions
 from discopop_library.ProjectManager.services.project_state import ProjectState, SourcesChanged
 from discopop_library.ProjectManager.services.test_apply_suggestions import (
     SECOND,
@@ -336,3 +338,152 @@ def test_the_stage_is_in_the_results_group(qtbot: QtBot, tmp_path: Path) -> None
     window = MainWindow(make_arguments(tmp_path))
     qtbot.addWidget(window)
     assert window.tab(TAB_APPLY) is window.apply_panel
+
+
+# ---- the window between the git check and the apply ----
+
+
+def test_a_job_that_starts_while_git_is_asked_stops_the_apply(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    panel.selector.set_selected_ids(["1"])
+    idle(qtbot, panel)
+
+    def slow_git(_root: str, _files: object = ()) -> None:
+        panel._blocked = True  # another stage starts a job meanwhile
+        return None
+
+    monkeypatch.setattr(service, "uncommitted_changes_warning", slow_git)
+    panel.apply_button.click()
+    idle(qtbot, panel)
+    assert source_of(panel) == SOURCE and applied_suggestions(panel.arguments.dot_dp) == []
+    assert panel.test_status.text() == apply_panel.NO_LONGER_VALID  # type: ignore[attr-defined]
+
+
+def test_a_changed_selection_while_git_is_asked_stops_the_apply(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    panel.selector.set_selected_ids(["1"])
+    idle(qtbot, panel)
+
+    def slow_git(_root: str, _files: object = ()) -> None:
+        panel.selector.table.set_checked_ids({"1", "2"})
+        return None
+
+    monkeypatch.setattr(service, "uncommitted_changes_warning", slow_git)
+    panel.apply_button.click()
+    idle(qtbot, panel)
+    assert source_of(panel) == SOURCE and panel.test_status.text() == apply_panel.NO_LONGER_VALID  # type: ignore[attr-defined]
+
+
+def test_a_job_that_starts_during_the_apply_anyway_question_stops_the_apply(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    panel.selector.set_selected_ids(["1"])
+    idle(qtbot, panel)
+    monkeypatch.setattr(service, "uncommitted_changes_warning", lambda *_a, **_k: "uncommitted")
+
+    def question(_parent: object, _title: str, _message: str) -> bool:
+        panel._blocked = True
+        return True
+
+    monkeypatch.setattr(dialogs, "ask_yes_no", question)
+    panel.apply_button.click()
+    idle(qtbot, panel)
+    assert source_of(panel) == SOURCE and applied_suggestions(panel.arguments.dot_dp) == []
+
+
+def test_every_stage_that_reads_the_sources_waits_while_they_are_written(qtbot: QtBot, tmp_path: Path) -> None:
+    window = MainWindow(make_patch_project(tmp_path))
+    qtbot.addWidget(window)
+    others = (
+        window.hotspot_panel,
+        window.pattern_detection_panel,
+        window.blocker_resolution_panel,
+        window.patch_repair_panel,
+        window.autotuning_panel,
+    )
+    assert all(panel.isEnabled() for panel in others)
+    window.apply_panel.set_busy(True)
+    assert not any(panel.isEnabled() for panel in others)
+    assert window.build_panel._blocked and window.profiling_panel._blocked and window.execute_panel._blocked
+    window.apply_panel.set_busy(False)
+    assert all(panel.isEnabled() for panel in others)
+
+
+# ---- an interrupted apply, changed patches, the journal ----
+
+
+def test_an_interrupted_apply_is_offered_for_restore(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import Transaction
+
+    panel = make_panel(qtbot, tmp_path)
+    source = Path(panel.arguments.project_root) / "main.c"
+    Transaction(panel.arguments.dot_dp, "apply", ["1"], [str(source)])
+    source.write_text("HALF PATCHED\n")
+    panel.show()
+    panel.refresh()
+    assert panel.interrupted_banner.isVisible() and "apply" in panel.interrupted_banner.text()
+    panel.selector.set_selected_ids(["2"])
+    assert not panel.apply_button.isEnabled() and not panel.undo_action.isEnabled()
+    dialog_answers.answer("ask_yes_no", True)
+    panel.restore_button.click()
+    idle(qtbot, panel)
+    assert source.read_text() == SOURCE and not panel.interrupted_banner.isVisible()
+    assert panel.apply_button.isEnabled()
+
+
+def test_an_interrupted_apply_can_be_discarded(qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import Transaction
+
+    panel = make_panel(qtbot, tmp_path)
+    source = Path(panel.arguments.project_root) / "main.c"
+    Transaction(panel.arguments.dot_dp, "undo", ["1"], [str(source)])
+    source.write_text("KEPT\n")
+    panel.refresh()
+    dialog_answers.answer("ask_yes_no", True)
+    panel.discard_button.click()
+    idle(qtbot, panel)
+    assert source.read_text() == "KEPT\n" and not panel.interrupted_banner.isVisible()
+
+
+def test_suggestions_whose_patch_changed_are_reported_and_can_be_forgotten(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    panel.selector.set_selected_ids(["1"])
+    panel.apply_button.click()
+    idle(qtbot, panel)
+    shutil.rmtree(Path(panel.arguments.dot_dp) / "patch_generator" / "1")
+    panel.show()
+    panel.refresh()
+    assert panel.patches_banner.isVisible() and "no longer exists" in panel.patches_banner.text()
+    assert panel.forget_action.isEnabled()
+    dialog_answers.answer("ask_yes_no", True)
+    panel.undo_action.trigger()  # cannot be undone: offers to forget
+    idle(qtbot, panel)
+    assert dialog_answers.titles("ask_yes_no") == ["Forget applied suggestions"]
+    assert applied_suggestions(panel.arguments.dot_dp) == [] and "int x = 1;" in source_of(panel)
+    assert not panel.patches_banner.isVisible()
+
+
+def test_a_failing_journal_still_refreshes_the_stages(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    events = events_of(panel)
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(service, "record_source_change", broken)
+    panel.selector.set_selected_ids(["1"])
+    panel.apply_button.click()
+    idle(qtbot, panel)
+    assert len(events) == 1 and "could not be recorded" in panel.test_status.text()  # type: ignore[attr-defined]
+    assert applied_suggestions(panel.arguments.dot_dp) == ["1"]

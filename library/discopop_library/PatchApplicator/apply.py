@@ -69,7 +69,10 @@ def apply_patches(
                     continue
             if arguments.verbose:
                 print("Applying suggestion ", suggestion_id)
-            successful = __apply_file_patches(file_mapping, suggestion_id, patch_generator_dir, arguments, working_dir)
+            patch_output: List[str] = []
+            successful = __apply_file_patches(
+                file_mapping, suggestion_id, patch_generator_dir, arguments, working_dir, patch_output
+            )
             if successful:
                 applied_suggestions["applied"].append(suggestion_id)
                 # write updated applied suggestions to file
@@ -79,6 +82,7 @@ def apply_patches(
             else:
                 print("Applying suggestion", suggestion_id, "not successful.")
                 result.failed.append(suggestion_id)
+                result.details[suggestion_id] = "\n".join(patch_output).strip()
         else:
             # requested, but the patch generator produced nothing for this id. This
             # used to be reported as success, which silently measured unmodified code.
@@ -93,6 +97,7 @@ def __apply_file_patches(
     patch_generator_dir: str,
     arguments: PatchApplicatorArguments,
     working_dir: str,
+    output: Optional[List[str]] = None,
 ) -> bool:
     # get a list of patches for the given suggestion
     # only the patches: a suggestion directory may hold other files, e.g. the marker of an agent-approved suggestion
@@ -142,6 +147,8 @@ def __apply_file_patches(
                 print(result.stderr)
             print("STDOUT: ")
             print(result.stdout)
+            if output is not None:
+                output.append(result.stdout + result.stderr)
             encountered_error = True
             # delete temporary file
             os.remove(patch_target.as_posix() + ".line_mapping_tmp")

@@ -15,7 +15,7 @@ runs (:meth:`set_blocked`) and the others while this one writes the sources. Aft
 publishes ``SourcesChanged``: Build, Profiling and Pattern Detection then show up as stale.
 """
 
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QShowEvent
@@ -29,12 +29,18 @@ from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_PATTERN_DETECTION
 from discopop_library.ProjectManager.services import apply_suggestions as service
+from discopop_library.ProjectManager.services.applied_patches import problem_text
+from discopop_library.ProjectManager.services.apply_transaction import (
+    Interrupted,
+    interrupted_operation,
+    recover_interrupted,
+)
+from discopop_library.ProjectManager.services.jobs import WorkEvent, WorkFinished, WorkRunner
 from discopop_library.ProjectManager.services.outside_patches import (
     CONFIRMATION_TITLE,
     apply_confirmation_text,
     outside_project_suggestions,
 )
-from discopop_library.ProjectManager.services.jobs import WorkEvent, WorkFinished, WorkRunner
 from discopop_library.ProjectManager.services.patches import applied_suggestions, has_patches
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
@@ -59,6 +65,10 @@ NO_SUGGESTIONS_TITLE = "No suggestions"
 NO_SUGGESTIONS_TEXT = "Run the Pattern Detection first."
 NO_BEST_TOOLTIP = "The autotuner has no result for this configuration."
 UNDO_TITLE = "Undo applied suggestions"
+FORGET_TEXT = "Forget suggestions whose patch changed\u2026"
+FORGET_TITLE = "Forget applied suggestions"
+INTERRUPTED_TITLE = "Interrupted"
+NO_LONGER_VALID = "The situation changed while checking git; nothing was applied. Apply again."
 GIT_TITLE = "Uncommitted changes"
 PREVIEW_DELAY_MS = 150
 
@@ -89,6 +99,8 @@ class ApplyPanel(Panel):
         self._preview: Optional[service.Preview] = None
         self._preview_dirty = False
         self._git_generation = 0
+        self._interrupted: Optional[Interrupted] = None
+        self._changed_patches: Dict[str, str] = {}
 
         self.apply_button = widgets.primary_button(
             APPLY_TEXT, self.apply, tooltip="Write the selected suggestions into the source files"
@@ -100,7 +112,10 @@ class ApplyPanel(Panel):
         self.more_button.setToolTip("More")
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.more_button)
+        self.forget_action = QAction(FORGET_TEXT, self)
+        self.forget_action.triggered.connect(lambda _checked=False: self.forget())
         self.menu.addAction(self.undo_action)
+        self.menu.addAction(self.forget_action)
         self.more_button.setMenu(self.menu)
         self.header = widgets.PanelHeader("Apply Suggestions", DESCRIPTION, [self.more_button, self.apply_button])
 
@@ -111,6 +126,15 @@ class ApplyPanel(Panel):
         )
         self.git_banner = widgets.WarningBanner()
         self.git_banner.hide()
+        self.interrupted_banner = widgets.WarningBanner()
+        self.interrupted_banner.hide()
+        self.restore_button = widgets.primary_button("Restore", lambda: self.recover(True))
+        self.discard_button = widgets.create_button("Discard", lambda: self.recover(False))
+        self.interrupted_banner.add_action(self.restore_button)
+        self.interrupted_banner.add_action(self.discard_button)
+        self.patches_banner = widgets.WarningBanner()
+        self.patches_banner.hide()
+        self.patches_banner.add_action(widgets.create_button(FORGET_TEXT, lambda: self.forget()))
 
         self.selector = SuggestionSelector(arguments.dot_dp, STORAGE_KEY, self._on_selection_changed, list_height=140)
         self.best_button = widgets.create_button(BEST_TEXT, self.use_best_combination)
@@ -142,6 +166,8 @@ class ApplyPanel(Panel):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.header)
         layout.addWidget(self.no_suggestions_banner)
+        layout.addWidget(self.interrupted_banner)
+        layout.addWidget(self.patches_banner)
         layout.addWidget(self.git_banner)
         layout.addWidget(self.splitter, 1)
 
@@ -167,6 +193,19 @@ class ApplyPanel(Panel):
         self.selector.refresh()
         self._applied = applied_suggestions(dot_dp)
         self._offered = has_patches(dot_dp)
+        if not self._work_running:  # while one runs, its marker is its own
+            self._interrupted = interrupted_operation(dot_dp)
+        self._changed_patches = service.changed_applied_patches(dot_dp)
+        self.interrupted_banner.setVisible(self._interrupted is not None)
+        if self._interrupted is not None:
+            self.interrupted_banner.set_message(
+                INTERRUPTED_TITLE,
+                f"The {self._interrupted.action} of suggestion(s) {', '.join(self._interrupted.suggestions)} did not "
+                "finish. Restore puts the files back as they were before it; Discard keeps what is there.",
+            )
+        self.patches_banner.setVisible(bool(self._changed_patches))
+        if self._changed_patches:
+            self.patches_banner.set_message("Patches changed", problem_text(self._changed_patches) + ".")
         self.no_suggestions_banner.setVisible(not self._offered and not self._applied)
         best = service.autotuner_best(dot_dp, self.project_state.current_config)
         self.best_button.setEnabled(bool(best))
@@ -193,17 +232,28 @@ class ApplyPanel(Panel):
 
     def _update_buttons(self) -> None:
         reason = ""
-        if self._blocked:
+        if self._interrupted is not None:
+            reason = "Restore or discard the interrupted operation first."
+        elif self._blocked:
             reason = self._block_reason
         elif self._work_running:
             reason = "Working..."
-        elif self._preview is not None and self._preview.failed:
-            reason = "Cannot be applied to the current sources: " + ", ".join(self._preview.failed)
+        elif self._preview is not None and self._preview.blocking:
+            reason = self._preview.problems()
         self.apply_button.setEnabled(self._offered and not reason)
         self.apply_button.setToolTip(reason or "Write the selected suggestions into the source files")
-        undo_reason = self._block_reason if self._blocked else ("Working..." if self._work_running else "")
+        undo_reason = ""
+        if self._interrupted is not None:
+            undo_reason = "Restore or discard the interrupted operation first."
+        elif self._blocked:
+            undo_reason = self._block_reason
+        elif self._work_running:
+            undo_reason = "Working..."
         self.undo_action.setEnabled(bool(self._applied) and not undo_reason)
         self.undo_action.setToolTip(undo_reason)
+        self.forget_action.setEnabled(bool(self._changed_patches) and not undo_reason)
+        for button in (self.restore_button, self.discard_button):
+            button.setEnabled(not self._blocked and not self._work_running)
 
     def selected_ids(self) -> List[str]:
         """The selected suggestions that can still be applied."""
@@ -325,10 +375,26 @@ class ApplyPanel(Panel):
             lambda warning: self._after_git_check(ids, bool(outside), warning),
         )
 
+    def _may_continue(self, ids: List[str]) -> bool:
+        """Whether the selection is still the one asked for and no other stage started a job meanwhile (the git check
+        and its question take time)."""
+        if self._blocked or self._work_running or self._interrupted is not None:
+            self.status.set(NO_LONGER_VALID, widgets.STATUS_FAIL, reset_ms=8000)
+            return False
+        if self.selected_ids() != ids:
+            self.status.set(NO_LONGER_VALID, widgets.STATUS_FAIL, reset_ms=8000)
+            return False
+        return True
+
     def _after_git_check(self, ids: List[str], allow_outside: bool, warning: Optional[str]) -> None:
         self._show_git_warning(warning)
-        if warning is not None and not dialogs.ask_yes_no(self, GIT_TITLE, warning + "\n\nApply anyway?"):
+        if not self._may_continue(ids):
             return
+        if warning is not None:
+            if not dialogs.ask_yes_no(self, GIT_TITLE, warning + "\n\nApply anyway?"):
+                return
+            if not self._may_continue(ids):  # the question is modal, but the events go on
+                return
         self._submit(
             lambda: service.apply_selection(self.arguments, ids, allow_outside_project=allow_outside),
             lambda outcome: self._after_change(outcome.message(), outcome.ok, outcome.log, outcome.committed),
@@ -340,6 +406,9 @@ class ApplyPanel(Panel):
             return
         applied = applied_suggestions(self.arguments.dot_dp)
         if not applied:
+            return
+        if self._changed_patches:
+            self.forget()  # these cannot be undone: offer to forget them first
             return
         question = (
             f"This takes {len(applied)} suggestion(s) out of the project sources: {', '.join(applied)}.\n\n"
@@ -361,3 +430,46 @@ class ApplyPanel(Panel):
             self.project_state.publish(SourcesChanged())
         else:
             self.refresh()
+
+    def forget(self) -> None:
+        """Drop the suggestions whose patch changed or no longer exists from the record (after a confirmation)."""
+        if self._blocked or self._work_running:
+            return
+        problems = service.changed_applied_patches(self.arguments.dot_dp)
+        if not problems:
+            return
+        question = (
+            problem_text(problems)
+            + ", so they cannot be undone.\n\nForget them? The sources keep their changes, and you have to revert "
+            "them yourself (for example with git)."
+        )
+        if not dialogs.ask_yes_no(self, FORGET_TITLE, question):
+            return
+        ids = list(problems)
+        self._submit(
+            lambda: service.forget_applied(self.arguments, ids),
+            lambda message: self._after_change(message, True, "", True),
+            writes=True,
+        )
+
+    def recover(self, restore_files: bool) -> None:
+        """Deal with an interrupted apply / undo: restore the files from its backup, or discard the backup."""
+        if self._blocked or self._work_running or self._interrupted is None:
+            return
+        verb = "Restore the files of" if restore_files else "Discard the backup of"
+        interrupted = self._interrupted
+        if not dialogs.ask_yes_no(
+            self,
+            INTERRUPTED_TITLE,
+            f"{verb} the interrupted {interrupted.action} of suggestion(s) {', '.join(interrupted.suggestions)}?",
+        ):
+            return
+
+        def done(problems: List[str]) -> None:
+            if problems:
+                self._after_change("Could not restore: " + ", ".join(problems), False, "", True)
+            else:
+                self._interrupted = None
+                self._after_change("Restored the files." if restore_files else "Discarded the backup.", True, "", True)
+
+        self._submit(lambda: recover_interrupted(self.arguments.dot_dp, restore_files), done, writes=True)
