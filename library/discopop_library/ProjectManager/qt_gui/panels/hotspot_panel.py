@@ -265,8 +265,7 @@ class HotspotPanel(Panel):
         configs = widgets.FormSection("Execution configurations")
         configs.add_widget(
             self.config_list,
-            "Run Measurements measures the checked configurations one after another and analyzes all runs at the "
-            "end. Configurations with different inputs make the hotness meaningful.",
+            "Measured one after another; different inputs make the hotness meaningful.",
         )
         configs.add_widget(widgets.hbox(self.select_all_button, self.select_none_button, None, margins=0))
 
@@ -277,8 +276,7 @@ class HotspotPanel(Panel):
         section.add_row(
             "Repetitions:",
             self.repetitions,
-            "Runs per configuration. Hotness weighs the average runtime and how much it varies between runs; "
-            "repeating one configuration only reduces noise. Timeouts come from the Execute stage.",
+            "Runs per configuration; timeouts come from the Execute stage.",
         )
         section.add_widget(widgets.hbox(self.reinstrument_button, None, margins=0))
         self.facts_label = widgets.caption_label("")

@@ -37,7 +37,8 @@ POLICY_TEXTS = (
     (BuildPolicy.REBUILD, "Always compile"),
     (BuildPolicy.REUSE, "Never compile (use the existing build)"),
 )
-POLICY_HINT = (
+POLICY_HINT = "A kept build serves runs while the project is unchanged."
+POLICY_TOOLTIP = (
     "A build is kept after it was compiled and serves further runs as long as the project files, the compile "
     'script, the settings and the project directories are unchanged. "Show changes" in the Build stage tells '
     "what changed."
@@ -56,6 +57,7 @@ class BuildOptions(widgets.FormSection):
             self.policy_combo.addItem(text, policy.value)
         self.build_only_check = QCheckBox("Only compile, do not run")
         self.in_place_check = QCheckBox("Compile and run in the project directory (no build is kept or reused)")
+        self.policy_combo.setToolTip(POLICY_TOOLTIP)
         self.add_row("Build:", self.policy_combo, POLICY_HINT)
         if offer_build_only:
             self.add_widget(self.build_only_check)
@@ -152,12 +154,12 @@ class BuildsAndRuns(widgets.FormSection):
             lambda: self.refresh(with_sizes=True),
             tooltip="Adds up the files of every build and run, which takes a while for large ones.",
         )
-        self.add_widget(
-            QLabel(
-                "Builds and runs are kept until you delete them. A build is a copy of the project that was compiled; "
-                "runs are the profiling runs that ran in a build, each with its own results."
-            ),
+        kept_label = QLabel("Builds and runs are kept until you delete them.")
+        kept_label.setToolTip(
+            "A build is a copy of the project that was compiled; runs are the profiling runs that ran in a build, "
+            "each with its own results."
         )
+        self.add_widget(kept_label)
         if show_builds:
             self.add_widget(widgets.resizable(self.build_table, 110, minimum=60))
             self.add_widget(

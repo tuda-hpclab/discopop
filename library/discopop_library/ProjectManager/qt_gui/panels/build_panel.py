@@ -125,7 +125,7 @@ class BuildPanel(Panel):
         self.timeout_spin.setValue(3600)
         target = widgets.FormSection("Build")
         target.add_row("Configuration:", self.configuration_label, stretch_field=True)
-        target.add_row("Mode:", self.mode_combo, "the settings file of the mode decides the compiler and its flags")
+        target.add_row("Mode:", self.mode_combo, "The settings file of the mode decides the compiler and its flags.")
         target.add_row("Latest build:", self.build_label, stretch_field=True)
         target.add_row("Compilation timeout (s):", self.timeout_spin, "0 = disabled")
         target.add_widget(widgets.hbox(self.goto_setup_button, None, margins=0))
@@ -155,15 +155,18 @@ class BuildPanel(Panel):
         column_layout = QVBoxLayout(column)
         column_layout.setContentsMargins(0, 0, 0, 0)
         column_layout.setSpacing(widgets.CARD_SPACING)
-        for section in (
-            target,
-            self.shared_build,
-            self.callpath_pruning,
-            self.thread_count,
-            self.builds,
-            self.fingerprint_ignore,
-        ):
-            column_layout.addWidget(section)
+        # what the standard path leaves alone: behind a toggle with a summary
+        advanced = QWidget()
+        advanced_layout = QVBoxLayout(advanced)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_layout.setSpacing(widgets.CARD_SPACING)
+        for section in (self.callpath_pruning, self.thread_count, self.fingerprint_ignore):
+            advanced_layout.addWidget(section)
+        self.advanced = widgets.CollapsibleSection(
+            "Advanced", advanced, summary="call path pruning, thread count, ignored paths"
+        )
+        for card in (target, self.shared_build, self.builds, self.advanced):
+            column_layout.addWidget(card)
         column_layout.addStretch(1)
         options = QWidget()
         options_layout = QHBoxLayout(options)

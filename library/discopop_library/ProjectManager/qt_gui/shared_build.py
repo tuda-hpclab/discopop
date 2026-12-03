@@ -33,7 +33,8 @@ from discopop_library.ProjectManager.services.hotspot_session import forget_buil
 from discopop_library.ProjectManager.services.project_state import ConfigurationsChanged, ProjectState
 
 ITSELF_TEXT = "itself (own build)"
-HINT = (
+HINT = "Configurations that differ only in what execute.sh does can share one build."
+TOOLTIP = (
     "Configurations that differ only in what execute.sh does (input, arguments, threads) can share one build: it is "
     "compiled once, with the compile script and the settings of the configuration that owns it."
 )
@@ -53,6 +54,7 @@ class SharedBuildSection(widgets.FormSection):
 
         hint = QLabel(HINT)
         hint.setWordWrap(True)
+        hint.setToolTip(TOOLTIP)
         self.add_widget(hint)
         self.owner_combo = QComboBox()
         self.owner_combo.activated.connect(self._owner_chosen)
