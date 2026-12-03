@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from discopop_library.LineMapping.diff_modifications import apply_line_mapping_modifications_from_files
+from discopop_library.PatchApplicator.PatchApplicationResult import PATCH_TIMEOUT_SECONDS
 from discopop_library.PatchApplicator.PatchApplicatorArguments import PatchApplicatorArguments
 
 
@@ -130,6 +131,7 @@ def __rollback_file_patches(
             stdin=subprocess.DEVNULL,
             universal_newlines=True,
             cwd=working_dir,
+            timeout=PATCH_TIMEOUT_SECONDS,
         )
         if result.returncode != 0:
             if arguments.verbose:
@@ -175,6 +177,7 @@ def __rollback_file_patches(
                 stdin=subprocess.DEVNULL,
                 universal_newlines=True,
                 cwd=working_dir,
+                timeout=PATCH_TIMEOUT_SECONDS,
             )
             if result.returncode != 0:
                 if arguments.verbose:

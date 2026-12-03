@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
-from discopop_library.ProjectManager.qt_gui import llm_dialogs, llm_logic, theme, widgets
+from discopop_library.ProjectManager.qt_gui import dialogs, llm_dialogs, llm_logic, theme, widgets
 from discopop_library.ProjectManager.qt_gui.output_pane import OutputPane
 from discopop_library.ProjectManager.qt_gui.panel import Panel
 from discopop_library.ProjectManager.qt_gui.mode_settings_dialog import ModeSettingsDialog
@@ -720,6 +720,14 @@ class MainWindow(QMainWindow):
             if not dialog.close():
                 event.ignore()
                 return
+        if self.apply_panel.is_writing() and dialogs.ask_yes_no(
+            self,
+            "Apply Suggestions",
+            "The sources are being changed. Closing now may leave them half-changed (restorable at the next start). "
+            "Wait for it to finish?",
+        ):
+            event.ignore()
+            return
         self._closing = True
         self._status_timer.stop()
         self.cancel_running_jobs()

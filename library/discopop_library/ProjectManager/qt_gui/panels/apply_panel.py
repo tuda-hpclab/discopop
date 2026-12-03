@@ -31,7 +31,9 @@ from discopop_library.ProjectManager.qt_gui.tabs import TAB_PATTERN_DETECTION
 from discopop_library.ProjectManager.services import apply_suggestions as service
 from discopop_library.ProjectManager.services.applied_patches import problem_text
 from discopop_library.ProjectManager.services.apply_transaction import (
+    PRE_RESTORE_DIRECTORY,
     Interrupted,
+    changed_since_backup,
     interrupted_operation,
     recover_interrupted,
 )
@@ -100,6 +102,7 @@ class ApplyPanel(Panel):
         self._preview_dirty = False
         self._git_generation = 0
         self._interrupted: Optional[Interrupted] = None
+        self._writing = False
         self._changed_patches: Dict[str, str] = {}
 
         self.apply_button = widgets.primary_button(
@@ -201,7 +204,8 @@ class ApplyPanel(Panel):
             self.interrupted_banner.set_message(
                 INTERRUPTED_TITLE,
                 f"The {self._interrupted.action} of suggestion(s) {', '.join(self._interrupted.suggestions)} did not "
-                "finish. Restore puts the files back as they were before it; Discard keeps what is there.",
+                "finish. Restore puts the files back as they were before it; Discard keeps what is there, and "
+                "the files may stay half-applied.",
             )
         self.patches_banner.setVisible(bool(self._changed_patches))
         if self._changed_patches:
@@ -226,6 +230,10 @@ class ApplyPanel(Panel):
         self._blocked = blocked
         self._block_reason = reason or "A job is running."
         self._update_buttons()
+
+    def is_writing(self) -> bool:
+        """The sources are being written (apply, undo, restore, forget) right now."""
+        return self._writing
 
     def is_blocked(self) -> bool:
         return self._blocked
@@ -275,6 +283,7 @@ class ApplyPanel(Panel):
         """Run ``work`` on a worker thread and ``done(result)`` on the main thread; one at a time. ``writes``: it
         changes the sources, so the sidebar shows the stage as busy and the stages that run the program wait."""
         self._work_running = True
+        self._writing = writes
         if writes:
             self.set_busy(True)
         self._update_buttons()
@@ -283,10 +292,12 @@ class ApplyPanel(Panel):
             if not isinstance(event, WorkFinished):
                 return
             self._work_running = False
+            self._writing = False
             if writes:
                 self.set_busy(False)
             if event.error is not None:
                 dialogs.show_error(self, "Apply Suggestions", event.error)
+                self.refresh()  # a marker the failed work left shows its banner at once
             else:
                 done(event.result)
             self._update_buttons()
@@ -456,13 +467,26 @@ class ApplyPanel(Panel):
         """Deal with an interrupted apply / undo: restore the files from its backup, or discard the backup."""
         if self._blocked or self._work_running or self._interrupted is None:
             return
-        verb = "Restore the files of" if restore_files else "Discard the backup of"
         interrupted = self._interrupted
-        if not dialogs.ask_yes_no(
-            self,
-            INTERRUPTED_TITLE,
-            f"{verb} the interrupted {interrupted.action} of suggestion(s) {', '.join(interrupted.suggestions)}?",
-        ):
+        what = (
+            f"the interrupted {interrupted.action} of suggestion(s) {', '.join(interrupted.suggestions)}"
+            if not interrupted.unknown
+            else "the interrupted operation"
+        )
+        if restore_files:
+            question = f"Restore the files of {what}?"
+            edited = changed_since_backup(self.arguments.dot_dp)
+            if edited:
+                question += (
+                    " Differing from the backup (patched, or edited since the interruption): "
+                    + ", ".join(edited)
+                    + ". Their current content is saved to .discopop/"
+                    + PRE_RESTORE_DIRECTORY
+                    + "."
+                )
+        else:
+            question = f"Discard the backup of {what}? The files may stay half-applied."
+        if not dialogs.ask_yes_no(self, INTERRUPTED_TITLE, question):
             return
 
         def done(problems: List[str]) -> None:

@@ -36,6 +36,10 @@ RETVAL_NOTHING_APPLIED = 1  # nothing requested could be applied
 RETVAL_PARTIALLY_APPLIED = 2  # some requested suggestions applied, others failed
 
 
+# seconds a single call of ``patch`` may take before the application fails
+PATCH_TIMEOUT_SECONDS = 300
+
+
 @dataclass
 class PatchApplicationResult:
     """Which of the requested suggestions ended up in the code, and which did not."""

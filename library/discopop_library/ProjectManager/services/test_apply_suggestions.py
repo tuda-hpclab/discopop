@@ -19,7 +19,11 @@ from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManag
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services import apply_suggestions as service
 from discopop_library.ProjectManager.services.patches import applied_suggestions
-from discopop_library.ProjectManager.services.apply_transaction import interrupted_operation, recover_interrupted
+from discopop_library.ProjectManager.services.apply_transaction import (
+    interrupted_operation,
+    recover_interrupted,
+    running_operation,
+)
 from discopop_library.ProjectManager.services.patches import applied_state
 from discopop_library.ProjectManager.services.source_changes import (
     changed_after,
@@ -221,6 +225,28 @@ def test_agent_approved_suggestions_are_recognised() -> None:
 
 
 BIG = "".join(f"line{i}\n" for i in range(1, 61))
+
+
+def killed_transaction(dot_dp: str, action: str, ids: List[str], targets: List[str]) -> object:
+    """Start a transaction and make its marker the one of a process that is gone (what a kill leaves behind)."""
+    from discopop_library.ProjectManager.services.apply_transaction import Transaction
+
+    transaction = Transaction(dot_dp, action, ids, targets)
+    make_marker_dead(dot_dp)
+    return transaction
+
+
+def make_marker_dead(dot_dp: str) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import MARKER_FILE
+
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    path = os.path.join(dot_dp, MARKER_FILE)
+    with open(path) as f:
+        marker = json.load(f)
+    marker["pid"] = gone.pid
+    with open(path, "w") as f:
+        json.dump(marker, f)
 
 
 def files_of(directory: Path) -> List[str]:
@@ -475,11 +501,9 @@ def test_the_whole_apply_holds_the_write_lock(project: ProjectManagerArguments) 
 
 
 def test_a_killed_apply_leaves_a_marker_and_a_restorable_backup(project: ProjectManagerArguments) -> None:
-    from discopop_library.ProjectManager.services.apply_transaction import Transaction
-
     dot_dp = project.dot_dp
     source = Path(project.project_root) / "main.c"
-    transaction = Transaction(dot_dp, "apply", ["1"], [str(source)])
+    transaction = killed_transaction(dot_dp, "apply", ["1"], [str(source)])
     # the work of the killed process: a half-patched file and a leftover next to it
     source.write_text("HALF PATCHED\n")
     (source.parent / "main.c.rej").write_text("rejects\n")
@@ -497,10 +521,8 @@ def test_a_killed_apply_leaves_a_marker_and_a_restorable_backup(project: Project
 
 
 def test_a_killed_apply_can_be_discarded(project: ProjectManagerArguments) -> None:
-    from discopop_library.ProjectManager.services.apply_transaction import Transaction
-
     source = Path(project.project_root) / "main.c"
-    Transaction(project.dot_dp, "undo", ["1"], [str(source)])
+    killed_transaction(project.dot_dp, "undo", ["1"], [str(source)])
     source.write_text("KEPT\n")
     assert recover_interrupted(project.dot_dp, False) == []
     assert source.read_text() == "KEPT\n" and interrupted_operation(project.dot_dp) is None
@@ -560,3 +582,131 @@ def test_suggestions_applied_by_the_command_line_are_checked_for_their_patch_onl
     assert service.changed_applied_patches(project.dot_dp) == {}  # no hash: nothing to compare with
     shutil.rmtree(Path(project.dot_dp) / "patch_generator" / "1")
     assert list(service.changed_applied_patches(project.dot_dp)) == ["1"]
+
+
+# ---- recovery that does not lose edits, ownership of the marker, timeouts ----
+
+
+def test_a_restore_saves_the_files_edited_since_the_crash(project: ProjectManagerArguments) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import PRE_RESTORE_DIRECTORY, changed_since_backup
+
+    dot_dp = project.dot_dp
+    source = Path(project.project_root) / "main.c"
+    killed_transaction(dot_dp, "apply", ["1"], [str(source)])
+    source.write_text("EDITED BY THE USER\n")
+    assert changed_since_backup(dot_dp) == [str(source)]
+    assert recover_interrupted(dot_dp, True) == []
+    assert source.read_text() == SOURCE
+    saved = os.path.join(dot_dp, PRE_RESTORE_DIRECTORY)
+    contents = [Path(saved, name).read_text() for name in os.listdir(saved) if name != "index.json"]
+    assert contents == ["EDITED BY THE USER\n"]
+
+
+def test_a_restore_of_unchanged_files_saves_nothing(project: ProjectManagerArguments) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import PRE_RESTORE_DIRECTORY, changed_since_backup
+
+    source = Path(project.project_root) / "main.c"
+    killed_transaction(project.dot_dp, "apply", ["1"], [str(source)])
+    assert changed_since_backup(project.dot_dp) == []
+    assert recover_interrupted(project.dot_dp, True) == []
+    assert not os.path.exists(os.path.join(project.dot_dp, PRE_RESTORE_DIRECTORY))
+
+
+def test_a_failing_journal_keeps_the_marker(project: ProjectManagerArguments, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(service, "record_source_change", broken)
+    outcome = service.apply_selection(project, ["1"])
+    assert outcome.committed and "could not be recorded" in outcome.warning
+    monkeypatch.undo()
+    assert running_operation(project.dot_dp) is not None  # this process: still open
+    make_marker_dead(project.dot_dp)
+    assert interrupted_operation(project.dot_dp) is not None
+    # the user can put the files back from the marker's backup
+    assert recover_interrupted(project.dot_dp, True) == []
+    assert source_of_project(project) == SOURCE and applied_suggestions(project.dot_dp) == []
+
+
+def source_of_project(project: ProjectManagerArguments) -> str:
+    return (Path(project.project_root) / "main.c").read_text()
+
+
+def test_the_marker_of_a_live_process_is_not_an_interruption(project: ProjectManagerArguments) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import Transaction
+
+    source = Path(project.project_root) / "main.c"
+    transaction = Transaction(project.dot_dp, "apply", ["1"], [str(source)])  # this process is alive
+    assert interrupted_operation(project.dot_dp) is None and running_operation(project.dot_dp) is not None
+    assert service.apply_selection(project, ["2"]).error == service.ELSEWHERE
+    assert service.undo_applied(project).error == service.ELSEWHERE
+    assert recover_interrupted(project.dot_dp, True) != []
+    assert (Path(project.dot_dp) / "project" / "apply_backup").is_dir()
+    transaction.close()
+
+
+def test_nothing_is_forgotten_while_an_operation_is_open(project: ProjectManagerArguments) -> None:
+    assert service.apply_selection(project, ["1"]).ok
+    source = Path(project.project_root) / "main.c"
+    killed_transaction(project.dot_dp, "undo", ["1"], [str(source)])
+    assert service.forget_applied(project, ["1"]) == service.FORGET_REFUSED
+    assert applied_suggestions(project.dot_dp) == ["1"]
+
+
+def test_an_unreadable_marker_with_a_backup_counts_as_interrupted(project: ProjectManagerArguments) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import BACKUP_DIRECTORY, MARKER_FILE
+
+    source = Path(project.project_root) / "main.c"
+    killed_transaction(project.dot_dp, "apply", ["1"], [str(source)])
+    Path(project.dot_dp, MARKER_FILE).write_text("{not json")
+    interrupted = interrupted_operation(project.dot_dp)
+    assert interrupted is not None and interrupted.unknown
+    assert service.apply_selection(project, ["2"]).error == service.INTERRUPTED
+    assert os.path.isdir(os.path.join(project.dot_dp, BACKUP_DIRECTORY))
+    assert recover_interrupted(project.dot_dp, True) == []
+    assert source_of_project(project) == SOURCE
+
+
+def test_a_hanging_patch_fails_the_transaction_and_restores(
+    project: ProjectManagerArguments, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = subprocess.run
+
+    def hanging(command: List[str], *args: Any, **kwargs: Any) -> Any:
+        if command[0] == "patch":
+            assert kwargs.get("timeout")  # the call is bounded
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", hanging)
+    outcome = service.apply_selection(project, ["1"])
+    assert not outcome.committed and "timed out" in outcome.message()
+    assert source_of_project(project) == SOURCE and interrupted_operation(project.dot_dp) is None
+    assert not service._WRITE_LOCK.locked()
+
+
+class _Kill(BaseException):
+    """What a kill of the process looks like to the code running in it: nothing after it runs."""
+
+
+def test_a_kill_between_two_patches_is_recoverable(
+    project: ProjectManagerArguments, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = subprocess.run
+    patches = {"n": 0}
+
+    def run(command: List[str], *args: Any, **kwargs: Any) -> Any:
+        if command[0] == "patch":
+            patches["n"] += 1
+            if patches["n"] == 2:
+                raise _Kill()
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(_Kill):
+        service.apply_selection(project, ["1", "2"])
+    monkeypatch.undo()
+    make_marker_dead(project.dot_dp)
+    assert interrupted_operation(project.dot_dp) is not None and source_of_project(project) != SOURCE
+    assert recover_interrupted(project.dot_dp, True) == []
+    assert source_of_project(project) == SOURCE and applied_suggestions(project.dot_dp) == []

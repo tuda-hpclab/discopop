@@ -27,7 +27,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import threading
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -48,8 +47,10 @@ from discopop_library.ProjectManager.services.applied_patches import (
     remember_patches,
 )
 from discopop_library.ProjectManager.services.apply_transaction import (
+    WRITE_LOCK,
     Transaction,
     interrupted_operation,
+    running_operation,
     write_json_atomically,
 )
 from discopop_library.ProjectManager.services.autotuner_results import read_autotuner_applied_suggestions
@@ -69,8 +70,9 @@ NOTHING_TO_APPLY = "Nothing selected that can still be applied."
 NOTHING_TO_SHOW = "No changes to show."
 INTERRUPTED = "An earlier apply or undo was interrupted: restore the files or discard its backup first."
 
-# one change of the sources at a time in this process (the GUI never starts two, but nothing else guarantees it)
-_WRITE_LOCK = threading.Lock()
+_WRITE_LOCK = WRITE_LOCK
+ELSEWHERE = "An apply or undo is running in another window or process: wait for it."
+FORGET_REFUSED = "An apply or undo did not finish: restore the files or discard its backup first."
 
 
 def applicable_ids(dot_dp: str) -> List[str]:
@@ -289,9 +291,16 @@ def _journal(
     except OSError as error:
         return (
             "The change was made, but could not be recorded (" + (error.strerror or str(error)) + "): the stages "
-            "built from the old sources may not show as stale."
+            "built from the old sources may not show as stale. The operation stays open: restore or discard it."
         )
     return ""
+
+
+def _close(transaction: Transaction, unrestored: Sequence[str], warning: str) -> None:
+    """End the transaction (marker and backup removed) unless files could not be restored or the result could not be
+    recorded: the next start then offers to restore."""
+    if not unrestored and not warning:
+        transaction.close()
 
 
 def _restore_note(problems: Sequence[str]) -> str:
@@ -358,6 +367,8 @@ def apply_selection(
     success is journaled for the stale marks of the stages."""
     dot_dp = arguments.dot_dp
     with _WRITE_LOCK:
+        if running_operation(dot_dp) is not None:
+            return ApplyOutcome(None, error=ELSEWHERE)
         if interrupted_operation(dot_dp) is not None:
             return ApplyOutcome(None, error=INTERRUPTED)
         applied = applied_suggestions(dot_dp)
@@ -380,6 +391,7 @@ def apply_selection(
         warning = ""
         if committed and result is not None:
             warning = _journal(dot_dp, "apply", result.applied, state_before, changed_before, remember=result.applied)
+        _close(transaction, unrestored, warning)
         return ApplyOutcome(result, run_error, committed, tuple(unrestored), warning)
 
 
@@ -432,6 +444,8 @@ def undo_applied(arguments: ProjectManagerArguments, suggestion_ids: Optional[Se
     whose patch changed or no longer exists (:func:`forget_applied` drops them from the record)."""
     dot_dp = arguments.dot_dp
     with _WRITE_LOCK:
+        if running_operation(dot_dp) is not None:
+            return UndoOutcome(error=ELSEWHERE)
         if interrupted_operation(dot_dp) is not None:
             return UndoOutcome(error=INTERRUPTED)
         before = applied_suggestions(dot_dp)
@@ -456,8 +470,10 @@ def undo_applied(arguments: ProjectManagerArguments, suggestion_ids: Optional[Se
         committed = not run_error and not failed
         unrestored = transaction.finish(committed)
         if not committed:
+            _close(transaction, unrestored, "")
             return UndoOutcome((), tuple(applied_suggestions(dot_dp)), failed, {}, run_error, tuple(unrestored))
         warning = _journal(dot_dp, "undo", chosen, state_before, changed_before, forget=chosen)
+        _close(transaction, unrestored, warning)
         return UndoOutcome(tuple(chosen), tuple(after), (), {}, "", tuple(unrestored), warning)
 
 
@@ -466,6 +482,10 @@ def forget_applied(arguments: ProjectManagerArguments, suggestion_ids: Sequence[
     gone, so they cannot be undone); the message to show."""
     dot_dp = arguments.dot_dp
     with _WRITE_LOCK:
+        if running_operation(dot_dp) is not None:
+            return ELSEWHERE
+        if interrupted_operation(dot_dp) is not None:
+            return FORGET_REFUSED
         path = os.path.join(dot_dp, APPLIED_FILE)
         ids = [sid for sid in suggestion_ids if sid in set(applied_suggestions(dot_dp))]
         if not ids:

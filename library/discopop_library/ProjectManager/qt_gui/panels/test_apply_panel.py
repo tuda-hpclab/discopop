@@ -28,6 +28,7 @@ from discopop_library.ProjectManager.services import apply_suggestions as servic
 from discopop_library.ProjectManager.services.patches import applied_suggestions
 from discopop_library.ProjectManager.services.project_state import ProjectState, SourcesChanged
 from discopop_library.ProjectManager.services.test_apply_suggestions import (
+    killed_transaction,
     SECOND,
     SOURCE,
     make_patch_project,
@@ -420,11 +421,9 @@ def test_every_stage_that_reads_the_sources_waits_while_they_are_written(qtbot: 
 def test_an_interrupted_apply_is_offered_for_restore(
     qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
 ) -> None:
-    from discopop_library.ProjectManager.services.apply_transaction import Transaction
-
     panel = make_panel(qtbot, tmp_path)
     source = Path(panel.arguments.project_root) / "main.c"
-    Transaction(panel.arguments.dot_dp, "apply", ["1"], [str(source)])
+    killed_transaction(panel.arguments.dot_dp, "apply", ["1"], [str(source)])
     source.write_text("HALF PATCHED\n")
     panel.show()
     panel.refresh()
@@ -439,11 +438,9 @@ def test_an_interrupted_apply_is_offered_for_restore(
 
 
 def test_an_interrupted_apply_can_be_discarded(qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder) -> None:
-    from discopop_library.ProjectManager.services.apply_transaction import Transaction
-
     panel = make_panel(qtbot, tmp_path)
     source = Path(panel.arguments.project_root) / "main.c"
-    Transaction(panel.arguments.dot_dp, "undo", ["1"], [str(source)])
+    killed_transaction(panel.arguments.dot_dp, "undo", ["1"], [str(source)])
     source.write_text("KEPT\n")
     panel.refresh()
     dialog_answers.answer("ask_yes_no", True)
@@ -487,3 +484,74 @@ def test_a_failing_journal_still_refreshes_the_stages(
     idle(qtbot, panel)
     assert len(events) == 1 and "could not be recorded" in panel.test_status.text()  # type: ignore[attr-defined]
     assert applied_suggestions(panel.arguments.dot_dp) == ["1"]
+
+
+# ---- recovery without losing edits, closing, errors ----
+
+
+def test_the_restore_question_names_files_edited_since_the_crash(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    source = Path(panel.arguments.project_root) / "main.c"
+    killed_transaction(panel.arguments.dot_dp, "apply", ["1"], [str(source)])
+    source.write_text("EDITED\n")
+    panel.show()
+    panel.refresh()
+    assert "half-applied" in panel.interrupted_banner.text()
+    dialog_answers.answer("ask_yes_no", True)
+    panel.restore_button.click()
+    idle(qtbot, panel)
+    message = dialog_answers.calls[-1][2]
+    assert str(source) in message and "apply_backup.pre_restore" in message
+    assert source.read_text() == SOURCE
+
+
+def test_discard_says_that_the_files_may_stay_half_applied(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    source = Path(panel.arguments.project_root) / "main.c"
+    killed_transaction(panel.arguments.dot_dp, "apply", ["1"], [str(source)])
+    panel.refresh()
+    dialog_answers.answer("ask_yes_no", False)
+    panel.discard_button.click()
+    assert "half-applied" in dialog_answers.calls[-1][2]
+
+
+def test_closing_while_the_sources_are_written_asks_to_wait(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
+    window = MainWindow(make_patch_project(tmp_path))
+    qtbot.addWidget(window)
+    window.apply_panel._writing = True
+    dialog_answers.answer("ask_yes_no", True)  # wait
+    window.show()
+    assert not window.close()
+    assert window.isVisible() and dialog_answers.titles("ask_yes_no") == ["Apply Suggestions"]
+    dialog_answers.answer("ask_yes_no", False)  # close anyway
+    window.apply_panel._writing = False
+    assert window.close()
+
+
+def test_a_worker_error_shows_the_marker_and_frees_the_panels(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dialog_answers: DialogRecorder
+) -> None:
+    window = MainWindow(make_patch_project(tmp_path))
+    qtbot.addWidget(window)
+    panel = window.apply_panel
+    panel.selector.set_selected_ids(["1"])
+    source = Path(panel.arguments.project_root) / "main.c"
+
+    def crashing(arguments: object, ids: object, **_kwargs: object) -> None:
+        killed_transaction(panel.arguments.dot_dp, "apply", ["1"], [str(source)])
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(service, "apply_selection", crashing)
+    monkeypatch.setattr(service, "uncommitted_changes_warning", lambda *_a, **_k: None)
+    panel.show()
+    panel.apply_button.click()
+    idle(qtbot, panel)
+    assert not panel.interrupted_banner.isHidden()
+    assert not panel.is_writing() and window.pattern_detection_panel.isEnabled()
+    assert window.hotspot_panel.isEnabled() and not window.build_panel._blocked

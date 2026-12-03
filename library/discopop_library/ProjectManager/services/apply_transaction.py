@@ -19,6 +19,8 @@ backup). No GUI toolkit is imported.
 import json
 import os
 import shutil
+import socket
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence
@@ -28,6 +30,11 @@ BACKUP_DIRECTORY = os.path.join("project", "apply_backup")
 _INDEX = "index.json"
 # files written next to a patched file by ``patch`` and the applicator
 SIDE_SUFFIXES = (".orig", ".rej", ".line_mapping_tmp")
+# files that differ from the backup when a restore starts are saved here first
+PRE_RESTORE_DIRECTORY = os.path.join("project", "apply_backup.pre_restore")
+
+# one change of the sources at a time in this process (the GUI never starts two, but nothing else guarantees it)
+WRITE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -138,20 +145,22 @@ class Transaction:
                 "suggestions": list(suggestion_ids),
                 "targets": list(targets),
                 "started_at": time.time(),
+                "pid": os.getpid(),
+                "host": socket.gethostname(),
             },
         )
 
     def finish(self, keep: bool) -> List[str]:
-        """End the transaction: ``keep`` the changes (only the backup files of ``patch`` are removed, or put back if
-        they were there before), else restore everything. The paths that could not be restored; their backup and
-        the marker stay then, for :func:`recover_interrupted`."""
+        """Settle the files: ``keep`` the changes (only the backup files of ``patch`` are removed, or put back if
+        they were there before), else restore everything; the paths that could not be restored. Marker and backup
+        stay until :meth:`close`, so a failure while the result is recorded can still be recovered."""
         if keep:
-            problems = restore(self._side)
-        else:
-            problems = restore({**self._sources, **self._side, **self._records})
-        if not problems:
-            clear_marker(self._dot_dp)
-        return problems
+            return restore(self._side)
+        return restore({**self._sources, **self._side, **self._records})
+
+    def close(self) -> None:
+        """End the transaction: remove marker and backup."""
+        clear_marker(self._dot_dp)
 
 
 def clear_marker(dot_dp: str) -> None:
@@ -165,49 +174,147 @@ def clear_marker(dot_dp: str) -> None:
 
 @dataclass(frozen=True)
 class Interrupted:
-    """An apply / undo that did not finish (the process ended meanwhile)."""
+    """An apply / undo that did not finish (the process ended meanwhile), or one that runs in another process."""
 
     action: str
     suggestions: List[str]
     targets: List[str]
     started_at: float
+    # a process that is alive wrote the marker
+    live: bool = False
+    # the marker could not be read, only its backup is known
+    unknown: bool = False
 
 
-def interrupted_operation(dot_dp: str) -> Optional[Interrupted]:
-    """The operation that was interrupted, None if there is none. While an operation runs it is its own marker: ask
-    only when none runs."""
+def _alive(pid: int, host: str) -> bool:
+    if host != socket.gethostname() or pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
     try:
-        with open(_marker_path(dot_dp), "r") as f:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # PermissionError: it exists
+        return True
+    return True
+
+
+def _read_marker(dot_dp: str) -> Optional[Interrupted]:
+    path = _marker_path(dot_dp)
+    if not os.path.lexists(path):
+        return None
+    try:
+        with open(path, "r") as f:
             data = json.load(f)
+        pid = int(data.get("pid", 0))
+        host = str(data.get("host", ""))
         return Interrupted(
             str(data.get("action", "")),
             [str(s) for s in data.get("suggestions", [])],
             [str(t) for t in data.get("targets", [])],
             float(data.get("started_at", 0.0)),
+            live=_alive(pid, host),
         )
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
+        # a marker that cannot be read, next to a backup: what it announced is unknown, the backup is kept
+        if os.path.isdir(_backup_path(dot_dp)):
+            return Interrupted("", [], [], 0.0, unknown=True)
         return None
+
+
+def interrupted_operation(dot_dp: str) -> Optional[Interrupted]:
+    """The operation that was interrupted, None if there is none (or one runs in a live process, see
+    :func:`running_operation`)."""
+    marker = _read_marker(dot_dp)
+    return None if marker is None or marker.live else marker
+
+
+def running_operation(dot_dp: str) -> Optional[Interrupted]:
+    """The operation a live process (another window) runs right now, None if there is none."""
+    marker = _read_marker(dot_dp)
+    return marker if marker is not None and marker.live else None
+
+
+def _load_backup(dot_dp: str) -> Dict[str, FileState]:
+    backup = _backup_path(dot_dp)
+    with open(os.path.join(backup, _INDEX), "r") as f:
+        index = json.load(f)
+    states: Dict[str, FileState] = {}
+    for entry in index:
+        content: Optional[bytes] = None
+        if entry["blob"] is not None:
+            with open(os.path.join(backup, entry["blob"]), "rb") as g:
+                content = g.read()
+        states[entry["path"]] = FileState(content, int(entry["mode"]), int(entry["mtime_ns"]))
+    return states
+
+
+def changed_since_backup(dot_dp: str) -> List[str]:
+    """The sources whose content differs from the backup: patched by the interrupted operation, or edited since (the
+    two cannot be told apart). Empty if the backup cannot be read."""
+    marker = _read_marker(dot_dp)
+    try:
+        states = _load_backup(dot_dp)
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    sources = marker.targets if marker is not None and marker.targets else list(states)
+    changed = []
+    for path in sources:
+        state = states.get(path)
+        if state is None or state.content is None:
+            continue
+        try:
+            with open(path, "rb") as f:
+                if f.read() != state.content:
+                    changed.append(path)
+        except OSError:
+            changed.append(path)
+    return changed
+
+
+def _save_before_restore(dot_dp: str, paths: Sequence[str]) -> None:
+    """Copy the current content of ``paths`` to ``apply_backup.pre_restore/``, with an index of their origin."""
+    if not paths:
+        return
+    directory = os.path.join(dot_dp, PRE_RESTORE_DIRECTORY)
+    os.makedirs(directory, exist_ok=True)
+    index_path = os.path.join(directory, _INDEX)
+    try:
+        with open(index_path, "r") as f:
+            index = json.load(f)
+    except (OSError, ValueError):
+        index = []
+    stamp = str(int(time.time()))
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        name = f"{stamp}_{len(index)}_{os.path.basename(path)}"
+        shutil.copy2(path, os.path.join(directory, name))
+        index.append({"path": path, "saved_as": name})
+    write_json_atomically(index_path, index)
 
 
 def recover_interrupted(dot_dp: str, restore_files: bool) -> List[str]:
     """Deal with an interrupted operation: put the files back from its backup (``restore_files``) or keep what is
-    there, and remove marker and backup. The paths that could not be restored (marker and backup stay then)."""
-    problems: List[str] = []
-    if restore_files:
-        backup = _backup_path(dot_dp)
-        try:
-            with open(os.path.join(backup, _INDEX), "r") as f:
-                index = json.load(f)
-            states: Dict[str, FileState] = {}
-            for entry in index:
-                content: Optional[bytes] = None
-                if entry["blob"] is not None:
-                    with open(os.path.join(backup, entry["blob"]), "rb") as g:
-                        content = g.read()
-                states[entry["path"]] = FileState(content, int(entry["mode"]), int(entry["mtime_ns"]))
-        except (OSError, ValueError, KeyError, TypeError):
-            return ["the backup in " + backup]
-        problems = restore(states)
-    if not problems:
-        clear_marker(dot_dp)
-    return problems
+    there, and remove marker and backup. Sources that differ from the backup are copied to
+    ``apply_backup.pre_restore/`` before they are overwritten. The paths that could not be restored (marker and
+    backup stay then)."""
+    with WRITE_LOCK:
+        if running_operation(dot_dp) is not None:
+            return ["an operation of another process that is still running"]
+        problems: List[str] = []
+        if restore_files:
+            backup = _backup_path(dot_dp)
+            try:
+                states = _load_backup(dot_dp)
+            except (OSError, ValueError, KeyError, TypeError):
+                return ["the backup in " + backup]
+            try:
+                _save_before_restore(dot_dp, changed_since_backup(dot_dp))
+            except OSError as error:
+                return ["the copy of the edited files (" + (error.strerror or str(error)) + ")"]
+            problems = restore(states)
+        if not problems:
+            clear_marker(dot_dp)
+        return problems
