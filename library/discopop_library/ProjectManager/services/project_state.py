@@ -58,6 +58,12 @@ class CallpathPruningChanged:
 
 
 @dataclass(frozen=True)
+class SourcesChanged:
+    """The project's source files were changed by the GUI (suggestions applied or undone): builds, profiling data and
+    detection results were made from other sources."""
+
+
+@dataclass(frozen=True)
 class AutotuningChanged:
     """The autotuner's suggestions, or what it can work on, changed."""
 

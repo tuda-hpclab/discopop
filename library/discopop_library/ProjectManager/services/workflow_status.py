@@ -25,6 +25,8 @@ from discopop_library.ProjectManager.configurations.builds import ROLE_VALIDATE,
 from discopop_library.ProjectManager.configurations.project_environment import stale_directories_message
 from discopop_library.ProjectManager.plots import hotspot_data
 from discopop_library.ProjectManager.services import callpath_pruning, openmp_handling
+from discopop_library.ProjectManager.services.apply_suggestions import applied_suggestions
+from discopop_library.ProjectManager.services.source_changes import changed_after
 from discopop_library.ProjectManager.services.autotuner_results import autotuner_results_exist
 from discopop_library.ProjectManager.services.explorer_state import (
     explorer_prerequisites_met,
@@ -50,6 +52,7 @@ STAGE_PATTERN_DETECTION = "Pattern Detection"
 STAGE_BLOCKER_RESOLUTION = "Blocker Resolution"
 STAGE_PATCH_REPAIR = "Patch Repair"
 STAGE_AUTOTUNING = "Autotuning"
+STAGE_APPLY = "Apply Suggestions"
 
 
 class StageState(Enum):
@@ -63,6 +66,10 @@ class StageState(Enum):
 class StageStatus:
     state: StageState
     detail: str  # one short line, e.g. "2 suggestions", "sources changed", "needs profiling data"
+
+
+# the detail of a stage whose results were made from the sources before suggestions were applied or undone
+SOURCES_CHANGED = "sources changed"
 
 
 # what the autotuner is missing (autotuning_missing)
@@ -185,6 +192,15 @@ def _build_status(arguments: ProjectManagerArguments, config: Optional[str]) -> 
     )
     if not modes:
         return StageStatus(StageState.NOT_RUN, "no build")
+    # the Build stage compares the sources with the fingerprint of each build itself (it reads the whole project); the
+    # sidebar only knows that suggestions were applied or undone after the last compilation
+    builds = [
+        build.built_at
+        for build in list_builds(arguments.project_dir)
+        if build.configuration == owner and build.role != ROLE_VALIDATE
+    ]
+    if changed_after(arguments.dot_dp, max(builds, default=None)):
+        return StageStatus(StageState.STALE, SOURCES_CHANGED)
     return StageStatus(StageState.DONE, "built: " + ", ".join(modes))
 
 
@@ -197,6 +213,9 @@ def _profiling_status(arguments: ProjectManagerArguments, config: Optional[str])
         return StageStatus(StageState.STALE, "call path pruning changed")
     if openmp_handling.stale_message(arguments) is not None:
         return StageStatus(StageState.STALE, "OpenMP flag handling changed")
+    profiled = [mtime for mtime in map(_mtime, required_explorer_files(arguments.dot_dp)) if mtime is not None]
+    if changed_after(arguments.dot_dp, max(profiled, default=None)):
+        return StageStatus(StageState.STALE, SOURCES_CHANGED)
     return StageStatus(StageState.DONE, "profiled")
 
 
@@ -251,6 +270,8 @@ def _pattern_detection_status(arguments: ProjectManagerArguments) -> StageStatus
     suggestions = _plural(count_patches(dot_dp), "suggestion")
     if detection_is_stale(dot_dp):
         return StageStatus(StageState.STALE, "profiling data newer than the results")
+    if changed_after(dot_dp, _mtime(os.path.join(dot_dp, "explorer", "patterns.json"))):
+        return StageStatus(StageState.STALE, SOURCES_CHANGED)
     return StageStatus(StageState.DONE, suggestions)
 
 
@@ -294,6 +315,16 @@ def _autotuning_status(arguments: ProjectManagerArguments) -> StageStatus:
     return StageStatus(StageState.NOT_RUN, "")
 
 
+def _apply_status(arguments: ProjectManagerArguments) -> StageStatus:
+    dot_dp = arguments.dot_dp
+    applied = applied_suggestions(dot_dp)
+    if applied:
+        return StageStatus(StageState.DONE, _plural(len(applied), "suggestion") + " applied")
+    if not has_patches(dot_dp):
+        return StageStatus(StageState.LOCKED, "needs suggestions")
+    return StageStatus(StageState.NOT_RUN, "")
+
+
 def stage_statuses(arguments: ProjectManagerArguments, config: Optional[str]) -> Dict[str, StageStatus]:
     """The status of every stage of the workflow, by stage key; cheap enough to call after every project event."""
     runs = count_execution_results(arguments.project_dir)
@@ -308,5 +339,6 @@ def stage_statuses(arguments: ProjectManagerArguments, config: Optional[str]) ->
         STAGE_BLOCKER_RESOLUTION: _blocker_resolution_status(arguments),
         STAGE_PATCH_REPAIR: _patch_repair_status(arguments),
         STAGE_AUTOTUNING: _autotuning_status(arguments),
+        STAGE_APPLY: _apply_status(arguments),
         STAGE_REPORT: StageStatus(StageState.DONE if runs else StageState.NOT_RUN, _plural(runs, "execution result")),
     }
