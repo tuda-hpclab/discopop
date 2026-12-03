@@ -419,3 +419,19 @@ def test_blocked_loops_show_the_blocker_resolution() -> None:
 def test_expert_stages_with_results_are_not_hidden() -> None:
     results = _states(Blocker_Resolution=StageState.STALE, Patch_Repair=StageState.DONE)
     assert workflow_status.expert_stages_to_show(results, False) == set(workflow_status.EXPERT_STAGES)
+
+
+def test_a_leftover_unsure_file_counts_no_blocked_loops(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    dot_dp = arguments.dot_dp
+    unsure = os.path.join(dot_dp, "explorer", "unsure_suggestions.json")
+    touch(unsure, json.dumps({"suggestions": [{"pattern_id": 1}]}), mtime=1000.0)
+    # no patterns.json: nothing to compare with
+    assert workflow_status.count_blocked_loops(dot_dp) == 1
+    # a later detection (without --unsure-suggestions) left the file behind
+    touch(os.path.join(dot_dp, "explorer", "patterns.json"), "[]", mtime=2000.0)
+    assert workflow_status.count_blocked_loops(dot_dp) == 0
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.LOCKED, "no blocked loops")
+    # the detection that wrote it is the last one
+    os.utime(unsure, (2000.0, 2000.0))
+    assert workflow_status.count_blocked_loops(dot_dp) == 1

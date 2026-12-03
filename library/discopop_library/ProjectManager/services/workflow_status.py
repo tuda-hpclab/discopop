@@ -262,9 +262,21 @@ NO_BLOCKED_LOOPS = "no blocked loops"
 _blocked_loop_counts: Dict[Tuple[str, int, int], int] = {}
 
 
+def unsure_suggestions_are_current(dot_dp: str) -> bool:
+    """Whether ``explorer/unsure_suggestions.json`` belongs to the last detection: it is not older than
+    ``explorer/patterns.json``. The explorer never deletes the file, so a run without ``--unsure-suggestions`` leaves
+    the one of an earlier run behind, which must not count. (The same rule as the blocker resolution branch.)"""
+    unsure = _mtime(blocker_resolution_view.unsure_path(dot_dp))
+    detected = _mtime(os.path.join(dot_dp, "explorer", "patterns.json"))
+    return unsure is not None and (detected is None or unsure >= detected)
+
+
 def count_blocked_loops(dot_dp: str) -> int:
     """The number of loops in ``explorer/unsure_suggestions.json`` (rejected only for a few dependencies between
-    iterations; the input of the blocker resolution); 0 without a readable file."""
+    iterations; the input of the blocker resolution); 0 without a readable file or with a leftover of an earlier run
+    (``unsure_suggestions_are_current``)."""
+    if not unsure_suggestions_are_current(dot_dp):
+        return 0
     path = blocker_resolution_view.unsure_path(dot_dp)
     try:
         stat = os.stat(path)
