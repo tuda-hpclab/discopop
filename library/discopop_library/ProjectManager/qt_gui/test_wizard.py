@@ -296,7 +296,7 @@ def test_the_project_directories_save_at_once(
     assert load_included_directories(wizard.arguments.project_dir) == [str(shared)]
 
 
-def test_the_done_page_switches_the_update_check(wizard: ConfigurationWizard) -> None:
+def test_the_build_page_switches_the_update_check(wizard: ConfigurationWizard) -> None:
     from discopop_library.tools.update_notifications import update_notifier
 
     # on by default; a setting of the user, saved at once (the conftest keeps it in a temporary file)
@@ -400,6 +400,89 @@ def test_unchecking_an_existing_incremental_script_asks_before_removing_it(
     created.next()
     assert created.currentPage() is created.test_page and shared_incremental(created).exists()
     created.back()
+    created.incremental_check.setChecked(True)
+    created.incremental_check.setChecked(False)  # a new decision: asked again
     created.next()
     assert created.currentPage() is created.test_page and not shared_incremental(created).exists()
     assert dialog_answers.titles("ask_yes_no") == ["Remove compile_incremental.sh"] * 2
+
+
+def test_going_back_and_changing_a_compiler_updates_the_derived_settings_and_seq_settings(
+    wizard: ConfigurationWizard,
+) -> None:
+    to_test_page(wizard)
+    assert json.loads(wizard.par_settings_text.text())["CC"] == "clang"
+    wizard.back()
+    wizard.cc_entry.setText("gcc")
+    wizard.next()
+    assert json.loads(wizard.par_settings_text.text())["CC"] == "gcc"
+    seq = json.loads(Path(wizard.arguments.project_config_dir, "seq_settings.json").read_text())
+    assert seq["CC"] == "gcc"
+
+
+def test_manual_edits_of_the_derived_settings_survive_back_and_next_without_new_input(
+    wizard: ConfigurationWizard,
+) -> None:
+    to_test_page(wizard)
+    wizard.hd_settings_text.setPlainText('{"mine": "1"}')
+    wizard.back()
+    wizard.next()
+    assert wizard.currentPage() is wizard.test_page
+    assert wizard.hd_settings_text.text() == '{"mine": "1"}'
+    wizard.back()
+    wizard.cxxflags_entry.setText("-O3")
+    wizard.next()
+    assert wizard.hd_settings_text.text() != '{"mine": "1"}'
+
+
+def test_a_test_result_is_cleared_when_the_input_changed(qtbot: QtBot, wizard: ConfigurationWizard) -> None:
+    to_test_page(wizard, "#!/bin/bash\necho compiling $CXX\n")
+    wizard.run_test_button.click()
+    qtbot.waitUntil(lambda: wizard.test_status_label.text() == "✓ Success", timeout=20000)
+    wizard.back()
+    wizard.next()
+    assert wizard.test_status_label.text() == "✓ Success" and wizard.test_output.text()
+    wizard.back()
+    wizard.cflags_entry.setText("-O2")
+    wizard.next()
+    assert wizard.test_status_label.text() == "" and not wizard.test_output.text().strip()
+    wizard.back()
+
+
+def test_a_no_to_removing_the_incremental_script_is_asked_once(
+    make_wizard: Callable[[ProjectManagerArguments], ConfigurationWizard],
+    tmp_path: Path,
+    dialog_answers: DialogRecorder,
+) -> None:
+    created = make_existing(make_wizard, tmp_path)
+    enter_compile_sh(created, CMAKE_COMPILE)
+    created.incremental_check.setChecked(False)
+    dialog_answers.answer("ask_yes_no", False)
+    created.next()
+    created.back()
+    created.next()
+    assert shared_incremental(created).exists()
+    assert dialog_answers.titles("ask_yes_no") == ["Remove compile_incremental.sh"]
+
+
+def test_an_edited_incremental_script_survives_going_back_to_build(wizard: ConfigurationWizard) -> None:
+    enter_compile_sh(wizard, CMAKE_COMPILE)
+    wizard.incremental_check.setChecked(True)
+    wizard.incremental_sh_text.setPlainText("#!/bin/bash\nmake -C mine\n")
+    wizard.next()
+    wizard.back()
+    assert wizard.incremental_sh_text.text() == "#!/bin/bash\nmake -C mine\n"
+    wizard.next()
+    assert "make -C mine" in shared_incremental(wizard).read_text()
+
+
+def test_validate_sh_of_the_collapsed_section_is_written(qtbot: QtBot, wizard: ConfigurationWizard) -> None:
+    go_to(wizard, wizard.run_page)
+    wizard.validate_sh_text.setPlainText("#!/bin/bash\ndiff x y\n")
+    wizard.validate_compile_sh_text.setPlainText("#!/bin/bash\nmake validate\n")
+    wizard.next()
+    with qtbot.waitSignal(wizard.finished):
+        wizard.accept()
+    config = Path(wizard.arguments.project_config_dir, "default")
+    assert (config / "validate.sh").read_text() == "#!/bin/bash\ndiff x y\n"
+    assert "make validate" in (config / "compile_validate.sh").read_text()

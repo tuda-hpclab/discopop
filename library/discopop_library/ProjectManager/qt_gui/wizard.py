@@ -15,7 +15,7 @@ Ported from ``gui/ConfigurationWizard.py`` and ``gui/wizard_steps.py``; what the
 
 import json
 import os
-from typing import Callable, Optional, Sequence
+from typing import Callable, Optional, Sequence, Tuple
 
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
@@ -67,24 +67,21 @@ TITLE_TEST = "Test Compilation"
 TITLE_RUN = "Run"
 TITLE_DONE = "Done"
 
-INTRO_TEXT = "Describe how to build your program. This takes four short steps."
-
 NO_WRITE_ACCESS_TEXT = (
     "⚠ No write access to the parent folder: runs are limited to in-place mode, as no temporary project copies "
     "can be created."
 )
 
 DIRECTORIES_TEXT = (
-    "Everything in the project directory is instrumented. Check directories that are not project code (e.g. "
-    "third-party code), and add directories outside the project that are. Changes are saved at once; "
-    "also available in Project Setup."
+    "Check directories that are not project code (e.g. third-party code) and add outside ones that are; saved at once."
 )
 
-COMPILE_HINT = "Compile script (compile.sh), run from the project root. Use $CC / $CXX and $CFLAGS / $CXXFLAGS."
+COMPILE_HINT = (
+    "Compile script (compile.sh), run from the project root; use $CC / $CXX and $CFLAGS / $CXXFLAGS (must exit 0)."
+)
 
 INCREMENTAL_TEXT = (
-    "compile_incremental.sh only rebuilds what changed, instead of running compile.sh in full. Worthwhile if the "
-    "build takes long. It must not clean or configure. Can be added later in Project Setup."
+    "compile_incremental.sh only rebuilds what changed (no clean, no configure); worthwhile for long builds."
 )
 INCREMENTAL_CHECKBOX = "Use an incremental build script"
 INCREMENTAL_PROPOSED = "Proposed from compile.sh — check it"
@@ -96,12 +93,11 @@ DERIVED_HINT = "The settings for profiling (dp), hotspot detection (hd) and para
 
 EXECUTE_HINT = "Execute script (execute.sh): a minimal run of the program built by compile.sh; it must exit with 0."
 
-VALIDATE_HINT = (
-    "validate.sh re-runs the program and checks its output (e.g. a diff against a reference); a run is correct only "
-    "if execute.sh and validate.sh exit 0. Leave empty to skip; can be added later in Configuration Setup."
-)
+VALIDATE_HINT = "validate.sh checks the output of a run (e.g. a diff against a reference); leave empty to skip."
 
-VALIDATE_COMPILE_HINT = "compile_validate.sh: only if validation needs a different build than compile.sh."
+VALIDATE_COMPILE_HINT = (
+    "Compile script (compile.sh), run from the project root; use $CC / $CXX and $CFLAGS / $CXXFLAGS (must exit 0)."
+)
 
 DONE_POINTER = (
     "Further configurations, project directories and the other scripts are edited in Project Setup and "
@@ -289,17 +285,20 @@ class ConfigurationWizard(QWizard):
         form_layout.addRow("C flags (CFLAGS):", self.cflags_entry)
         form_layout.addRow("C++ flags (CXXFLAGS):", self.cxxflags_entry)
 
+        # a setting of the user, not of the project: saved at once, like in Settings -> Updates; shown here because
+        # the check runs once the wizard is closed, also when it is cancelled
+        self.check_updates_checkbox = updates.check_at_start_checkbox()
         self.incremental_section = self._incremental_section()
         self.directories_section = self._directories_section()
         return self._step(
             TITLE_BUILD,
-            _label(INTRO_TEXT),
             self.write_access_label,
             _label(COMPILE_HINT),
             self.compile_sh_text,
             form,
             self.incremental_section,
             self.directories_section,
+            self.check_updates_checkbox,
             grow=[self.compile_sh_text],
             on_next=self._leave_build,
         )
@@ -309,6 +308,8 @@ class ConfigurationWizard(QWizard):
         # the text last proposed from compile.sh; None while the editor holds something else (the file of a
         # earlier run)
         self._incremental_proposal: Optional[str] = None
+        # a "No" to removing an existing shared script holds for the rest of the wizard
+        self._keep_incremental = False
         self.incremental_check = QCheckBox(INCREMENTAL_CHECKBOX)
         self.incremental_status = QLabel("")
         self.incremental_sh_text = widgets.ScriptEditor()
@@ -338,6 +339,7 @@ class ConfigurationWizard(QWizard):
         )
 
     def _incremental_toggled(self, checked: bool) -> None:
+        self._keep_incremental = False
         self.incremental_sh_text.setEnabled(checked)
         if checked:
             current = self.incremental_sh_text.text()
@@ -376,7 +378,7 @@ class ConfigurationWizard(QWizard):
                 self.incremental_section.set_expanded(True)
                 dialogs.show_error(self, e.title, e.message)
                 return False
-        elif existing_shared_incremental_script(config_dir) is not None:
+        elif existing_shared_incremental_script(config_dir) is not None and not self._keep_incremental:
             if dialogs.ask_yes_no(
                 self,
                 "Remove compile_incremental.sh",
@@ -384,6 +386,8 @@ class ConfigurationWizard(QWizard):
                 "Remove it? Every build then runs compile.sh in full.",
             ):
                 remove_shared_incremental_script(config_dir)
+            else:
+                self._keep_incremental = True
         self.step_data.compile_sh = content
         self.step_data.cc = self.cc_entry.text()
         self.step_data.cxx = self.cxx_entry.text()
@@ -396,6 +400,9 @@ class ConfigurationWizard(QWizard):
     # --- the test compilation page ---
 
     def _test_compilation_page(self) -> _Step:
+        # what the last test compilation / derivation was based on (compile.sh and the four settings)
+        self._tested_fingerprint: Optional[Tuple[str, str, str, str, str]] = None
+        self._derived_fingerprint: Optional[Tuple[str, str, str, str, str]] = None
         self.run_test_button = widgets.primary_button("Run Test Compilation", self.run_test_compilation)
         self.test_status_label = QLabel("")
         self.test_output = widgets.OutputConsole()
@@ -422,8 +429,24 @@ class ConfigurationWizard(QWizard):
             self.derived_section,
             grow=[self.test_output],
             on_next=self._leave_test_compilation,
-            on_enter=self._show_derived_settings,
+            on_enter=self._enter_test_page,
         )
+
+    def _build_fingerprint(self) -> Tuple[str, str, str, str, str]:
+        data = self.step_data
+        return (data.compile_sh, data.cc, data.cxx, data.cflags, data.cxxflags)
+
+    def _enter_test_page(self) -> None:
+        """A result of an earlier test belongs to other input: clear it; derive the settings only for new input, so
+        edits in the advanced editors survive going back and forth."""
+        fingerprint = self._build_fingerprint()
+        if self._tested_fingerprint is not None and self._tested_fingerprint != fingerprint:
+            self.test_status_label.setText("")
+            self.test_output.clear()
+            self._tested_fingerprint = None
+        if self._derived_fingerprint != fingerprint:
+            self._derived_fingerprint = fingerprint
+            self._show_derived_settings()
 
     def _show_derived_settings(self) -> None:
         derived = compute_derived_settings(self.step_data)
@@ -436,6 +459,7 @@ class ConfigurationWizard(QWizard):
 
     def run_test_compilation(self) -> None:
         self.test_output.clear()
+        self._tested_fingerprint = self._build_fingerprint()
         self.test_status_label.setText("Running...")
         widgets.set_label_color(self.test_status_label, widgets.STATUS_BUSY)
         self.run_test_button.setEnabled(False)
@@ -516,13 +540,10 @@ class ConfigurationWizard(QWizard):
 
     def _done_page(self) -> _Step:
         self.summary_label = _label("")
-        # a setting of the user, not of the project: saved at once, like in Settings -> Updates
-        self.check_updates_checkbox = updates.check_at_start_checkbox()
         return self._step(
             TITLE_DONE,
             self.summary_label,
             _label(DONE_POINTER),
-            self.check_updates_checkbox,
             on_enter=self._show_summary,
         )
 
