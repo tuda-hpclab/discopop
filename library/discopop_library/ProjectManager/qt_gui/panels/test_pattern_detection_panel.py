@@ -7,6 +7,7 @@
 # directory for details.
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -643,3 +644,53 @@ def test_only_blocked_loops_say_where_to_find_them(panel: PatternDetectionPanel)
     assert panel.table.stack.currentWidget() is panel.table.empty_label
     # nothing for the buttons that act on suggestions
     assert not panel.browse_button.isEnabled() and not panel.vscode_button.isEnabled()
+
+
+def test_a_run_without_unsure_suggestions_removes_a_leftover_file(qtbot: QtBot, panel: PatternDetectionPanel) -> None:
+    profile(panel)
+    dot_dp = write_blocked(panel, ["20"])
+    leftover = dot_dp / "explorer" / "unsure_suggestions.json"
+    panel.unsure_check.setChecked(True)
+    run_with(panel, qtbot, "print('x')")
+    assert leftover.exists()
+    panel.unsure_check.setChecked(False)
+    run_with(panel, qtbot, "print('x')")
+    assert not leftover.exists() and panel.table.blocked() == []
+
+
+def test_a_leftover_older_than_the_patterns_shows_nothing(panel: PatternDetectionPanel) -> None:
+    profile(panel)
+    dot_dp = write_blocked(panel, ["20"])
+    write_suggestions(panel, ["2"])
+    patterns = dot_dp / "explorer" / "patterns.json"
+    os.utime(patterns, ns=(0, (dot_dp / "explorer" / "unsure_suggestions.json").stat().st_mtime_ns + 10**9))
+    panel.refresh()
+    assert panel.table.blocked() == [] and panel.header.chip.text() == "1 suggestion"
+
+
+def test_the_hint_below_the_table_shows_the_blocked_loops(panel: PatternDetectionPanel) -> None:
+    profile(panel)
+    assert not panel.show_blocked_button.isVisibleTo(panel)
+    write_suggestions(panel, ["2"])
+    write_blocked(panel, ["20", "21"])
+    panel.refresh()
+    assert panel.show_blocked_button.isVisibleTo(panel) and "2 blocked loops" in panel.show_blocked_button.text()
+    assert panel.table.visible_ids() == ["2"]
+    panel.show_blocked_button.click()
+    assert panel.table.origin_combo.currentText() == ORIGIN_BLOCKED and panel.table.proxy.rowCount() == 2
+    assert not panel.show_blocked_button.isVisibleTo(panel)
+    assert panel.resolve_button.text() == "Open Blocker Resolution"
+
+
+def test_the_details_are_built_once_per_row_and_survive_a_filter_edit(panel: PatternDetectionPanel) -> None:
+    profile(panel)
+    write_blocked(panel, ["20", "21"])
+    panel.refresh()
+    panel.table.origin_combo.setCurrentText(ORIGIN_BLOCKED)
+    with mock.patch.object(panel, "_show_blocked", wraps=panel._show_blocked) as shown:
+        assert panel.table.select_blocked_id("21")
+        assert shown.call_count == 1
+        panel.table.filter_edit.setText("21")  # the row stays visible
+        assert shown.call_count == 1 and panel.detail_title.text() == "Blocked loop 21"
+        panel.table.filter_edit.setText("nothing")  # now it is gone
+    assert panel.detail_stack.currentWidget() is panel.detail_placeholder

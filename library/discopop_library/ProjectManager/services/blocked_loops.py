@@ -87,11 +87,12 @@ def _rows(entry: Dict[str, Any], file_mapping: Dict[int, str]) -> Tuple[BlockerR
     for blocker in entry.get("blockers") or []:
         if not isinstance(blocker, dict):
             continue
+        # the name of the variable, the memory region of an access that has none
         variables = sorted(
             {
-                str(a.get("variable"))
+                str(a.get("variable") or a.get("memory_region"))
                 for a in (blocker.get("accesses") or [])
-                if isinstance(a, dict) and a.get("variable")
+                if isinstance(a, dict) and (a.get("variable") or a.get("memory_region"))
             }
         )
         rows.append(
@@ -132,8 +133,21 @@ def load_blocked_loops(dot_dp: str) -> List[BlockedLoop]:
     return loops
 
 
+def _is_stale(dot_dp: str, path: str) -> bool:
+    """The explorer writes the file only on request and never removes it, and writes it after ``patterns.json``: a
+    file older than that belongs to an earlier run, its ids may name other loops now."""
+    try:
+        patterns = os.stat(os.path.join(dot_dp, "explorer", "patterns.json")).st_mtime_ns
+        return os.stat(path).st_mtime_ns < patterns
+    except OSError:
+        return False
+
+
 def _load(dot_dp: str) -> List[BlockedLoop]:
-    data = suggestions._read_json(os.path.join(dot_dp, *UNSURE_FILE))
+    path = os.path.join(dot_dp, *UNSURE_FILE)
+    if _is_stale(dot_dp, path):
+        return []
+    data = suggestions._read_json(path)
     if not isinstance(data, dict) or not isinstance(data.get("suggestions"), list):
         return []
     # published approvals are suggestions with a patch: the table shows them as such
@@ -141,7 +155,7 @@ def _load(dot_dp: str) -> List[BlockedLoop]:
     entries = {
         str(e["pattern_id"]): e
         for e in data["suggestions"]
-        if isinstance(e, dict) and "pattern_id" in e and str(e["pattern_id"]) not in published
+        if isinstance(e, dict) and e.get("pattern_id") is not None and str(e["pattern_id"]) not in published
     }
     if not entries:
         return []

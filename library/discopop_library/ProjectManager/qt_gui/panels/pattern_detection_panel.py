@@ -79,6 +79,7 @@ from discopop_library.ProjectManager.services.project_state import (
 from discopop_library.ProjectManager.services.requests import ExplorerRequest
 from discopop_library.ProjectManager.services.patches import discover_patches
 from discopop_library.ProjectManager.services.blocked_loops import (
+    UNSURE_FILE,
     BlockedLoop,
     blocked_detail_fields,
     load_blocked_loops,
@@ -180,8 +181,8 @@ class PatternDetectionPanel(Panel):
             button.setObjectName(widgets.COMPACT_NAME)
             button.setEnabled(False)
             self.table.footer_layout.addWidget(button)
+        # fires once per change of the row, after blocked_changed: the table's state is up to date
         self.table.current_changed.connect(lambda _info: self._on_row_selected())
-        self.table.blocked_changed.connect(lambda _loop: self._on_row_selected())
         self.table.filters_changed.connect(self._update_blocked_hint)
         self.results_stack = QStackedWidget()
         self.results_stack.addWidget(self._build_results())
@@ -309,7 +310,7 @@ class PatternDetectionPanel(Panel):
         )
         self.open_vscode_button.setEnabled(False)
         self.resolve_button = widgets.create_button(
-            "Resolve in Blocker Resolution",
+            "Open Blocker Resolution",
             lambda: self.tabs.show_tab(TAB_BLOCKER_RESOLUTION),
             tooltip="Let an LLM agent check whether the blockers of this loop can be resolved",
         )
@@ -368,6 +369,14 @@ class PatternDetectionPanel(Panel):
         self.blocked_hint = widgets.caption_label("")
         self.blocked_hint.setVisible(False)
         listing_layout.addWidget(self.blocked_hint)
+        # blocked loops are not in "All origins": a link to the choice that shows them
+        self.show_blocked_button = widgets.create_button(
+            "", lambda: self.table.origin_combo.setCurrentText(ORIGIN_BLOCKED), tooltip="Show the blocked loops"
+        )
+        self.show_blocked_button.setObjectName(widgets.COMPACT_NAME)
+        self.show_blocked_button.setFlat(True)
+        self.show_blocked_button.hide()
+        listing_layout.addLayout(widgets.hbox(self.show_blocked_button, None, margins=0))
 
         results = QSplitter(Qt.Orientation.Vertical)
         results.addWidget(listing)
@@ -436,6 +445,11 @@ class PatternDetectionPanel(Panel):
         blocked = self.table.blocked()
         shown = bool(blocked) and self.table.origin_combo.currentText() == ORIGIN_BLOCKED
         self.blocked_hint.setVisible(shown)
+        link = bool(blocked) and not shown
+        self.show_blocked_button.setVisible(link)
+        if link:
+            count = len(blocked)
+            self.show_blocked_button.setText(f"{count} blocked loop{'' if count == 1 else 's'} \u2013 show")
         # one line below the table at a time: the one about the rows that are shown
         approved = any(info.agent_approved for info in self.table.suggestions())
         self.agent_approved_hint.setVisible(approved and not shown)
@@ -503,6 +517,13 @@ class PatternDetectionPanel(Panel):
             dialogs.show_warning(self, "Graph Visualization Not Available", _VISUALIZER_MISSING)
             return
 
+        if not request.unsure_suggestions:
+            # the explorer writes the file only on request and never removes it: a leftover would be taken for the
+            # result of this run (the Blocker Resolution stage then sees its results as stale, as after any new run)
+            try:
+                os.remove(os.path.join(self.arguments.dot_dp, *UNSURE_FILE))
+            except OSError:
+                pass
         self.explorer_running = True
         self._explorer_stopped = False
         self.run_button.set_running(True)

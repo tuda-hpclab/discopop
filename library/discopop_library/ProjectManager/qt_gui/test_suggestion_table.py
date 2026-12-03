@@ -308,3 +308,18 @@ def test_the_selectors_offer_only_suggestions_with_patches(qtbot: QtBot, tmp_pat
     browser = suggestion_browser.SuggestionBrowserDialog(None, str(tmp_path))
     qtbot.addWidget(browser)
     assert browser.suggestion_ids() == ["1"] and list(browser.patches) == ["1"]
+
+
+def test_every_column_sorts_while_the_blocked_loops_are_shown(qtbot: QtBot) -> None:
+    table = SuggestionTable()
+    qtbot.addWidget(table)
+    table.set_suggestions(INFOS, blocked=BLOCKED)
+    table.origin_combo.setCurrentText(ORIGIN_BLOCKED)
+    for name in range(table.model.columnCount()):
+        for order in (Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder):
+            table.view.sortByColumn(name, order)
+            assert sorted(column(table, 0)) == ["30", "31"]
+    table.view.sortByColumn(2, Qt.SortOrder.AscendingOrder)
+    assert column(table, 0) == ["30", "31"]  # a.c before b.c
+    table.view.sortByColumn(4, Qt.SortOrder.AscendingOrder)
+    assert column(table, 0) == ["30", "31"]  # YES before no hotness

@@ -345,7 +345,8 @@ class SuggestionTable(QWidget):
     """
 
     current_changed = Signal(object)
-    # the current row is a blocked loop (a BlockedLoop) or none is (None); only fires together with current_changed
+    # the current row is a blocked loop (a BlockedLoop) or none is (None); fires just before current_changed, so a
+    # listener of current_changed finds both current_suggestion() and current_blocked() up to date
     blocked_changed = Signal(object)
     checks_changed = Signal()
     # the filters changed what is shown
@@ -478,8 +479,8 @@ class SuggestionTable(QWidget):
             return
         if previous_blocked is not None and self.select_blocked_id(previous_blocked.id):
             return
-        self.current_changed.emit(None)
         self.blocked_changed.emit(None)
+        self.current_changed.emit(None)
 
     def suggestions(self) -> List[SuggestionInfo]:
         """All suggestions of the table, shown or not, in the order they were set."""
@@ -563,13 +564,13 @@ class SuggestionTable(QWidget):
         self.proxy.set_filters(self.filter_edit.text(), self._type_filter(), self.origin_combo.currentText())
         self._update_state()
         self.filters_changed.emit()
-        if self.current_suggestion() is None:
+        if self.current_suggestion() is None and self.current_blocked() is None:
+            self.blocked_changed.emit(None)
             self.current_changed.emit(None)
-            self.blocked_changed.emit(self.current_blocked())
 
     def _on_current_row_changed(self, current: _Index, _previous: _Index) -> None:
-        self.current_changed.emit(self.current_suggestion() if current.isValid() else None)
         self.blocked_changed.emit(self.current_blocked() if current.isValid() else None)
+        self.current_changed.emit(self.current_suggestion() if current.isValid() else None)
 
     def _update_state(self) -> None:
         if self.model.rowCount() == 0:

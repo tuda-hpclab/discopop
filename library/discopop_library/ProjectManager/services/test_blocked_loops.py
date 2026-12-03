@@ -8,6 +8,7 @@
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -193,3 +194,41 @@ def test_the_autotuner_adds_no_blocked_loop(project: str) -> None:
     added = add_published_approvals(Result(), project, logging.getLogger("test"))
     assert added == [7]  # only the published approval, which has a patch
     assert not {5, 6} & set(added)
+
+
+# ── stale files, odd entries, the cache ──────────────────────────────────────
+
+
+def _age(path: Path, seconds: int) -> None:
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + seconds * 1_000_000_000))
+
+
+def test_a_file_older_than_the_patterns_is_a_leftover_of_an_earlier_run(project: str) -> None:
+    assert [loop.id for loop in load_blocked_loops(project)] == ["5", "6"]
+    _age(Path(project) / "explorer" / "patterns.json", 5)  # a later run without --unsure-suggestions
+    assert load_blocked_loops(project) == []
+    _age(Path(project) / "explorer" / "unsure_suggestions.json", 10)  # a run that wrote both
+    assert [loop.id for loop in load_blocked_loops(project)] == ["5", "6"]
+
+
+def test_entries_without_an_id_are_skipped_and_a_region_names_a_blocker_without_variable(tmp_path: Path) -> None:
+    nameless = {"type": "RAW", "source_line": "2:3", "sink_line": "2:3", "accesses": [{"memory_region": "S7"}]}
+    write(
+        tmp_path / "explorer" / "unsure_suggestions.json",
+        json.dumps({"suggestions": [unsure_entry(0, 5, []) | {"pattern_id": None}, unsure_entry(4, 9, [nameless])]}),
+    )
+    loops = load_blocked_loops(str(tmp_path))
+    assert [loop.id for loop in loops] == ["4"] and loops[0].blockers[0].variables == ("S7",)
+
+
+def test_the_cache_follows_the_unsure_file_and_the_published_approvals(project: str) -> None:
+    assert [loop.id for loop in load_blocked_loops(project)] == ["5", "6"]
+    path = Path(project) / "explorer" / "unsure_suggestions.json"
+    data = json.loads(path.read_text())
+    data["suggestions"] = [e for e in data["suggestions"] if e["pattern_id"] != 5]
+    path.write_text(json.dumps(data))
+    os.utime(path, ns=(0, path.stat().st_mtime_ns + 1_000_000_000))
+    assert [loop.id for loop in load_blocked_loops(project)] == ["6"]
+    write(Path(project) / "patch_generator" / "6" / "1.patch", "")  # its approval is published
+    assert load_blocked_loops(project) == []
