@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
-from discopop_library.ProjectManager.qt_gui import dialogs, updates, widgets
+from discopop_library.ProjectManager.qt_gui import dialogs, widgets
 from discopop_library.ProjectManager.qt_gui.help_dialogs import help_button
 from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
 from discopop_library.ProjectManager.qt_gui.excluded_directories import ExcludedDirectoriesTree
@@ -285,9 +285,6 @@ class ConfigurationWizard(QWizard):
         form_layout.addRow("C flags (CFLAGS):", self.cflags_entry)
         form_layout.addRow("C++ flags (CXXFLAGS):", self.cxxflags_entry)
 
-        # a setting of the user, not of the project: saved at once, like in Settings -> Updates; shown here because
-        # the check runs once the wizard is closed, also when it is cancelled
-        self.check_updates_checkbox = updates.check_at_start_checkbox()
         self.incremental_section = self._incremental_section()
         self.directories_section = self._directories_section()
         return self._step(
@@ -298,7 +295,6 @@ class ConfigurationWizard(QWizard):
             form,
             self.incremental_section,
             self.directories_section,
-            self.check_updates_checkbox,
             grow=[self.compile_sh_text],
             on_next=self._leave_build,
         )
