@@ -29,12 +29,12 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dependencies = [
-    "discopop-profiler>=0.0.1a8",
-    "discopop-library>=0.0.1a13",
-    "discopop-gui>=0.0.1a5",
-    "discopop-explorer>=0.0.1a5",
-    "discopop-mcp-server>=0.0.1a11",
-    "discopop-hotspot-detection>=0.0.1a5",
+    "discopop-profiler>=0.0.1",
+    "discopop-library>=0.0.1",
+    "discopop-gui>=0.0.1",
+    "discopop-explorer>=0.0.1",
+    "discopop-mcp-server>=0.0.1",
+    "discopop-hotspot-detection>=0.0.1",
 ]
 
 [project.urls]
