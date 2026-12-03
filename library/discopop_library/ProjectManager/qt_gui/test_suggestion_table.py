@@ -6,6 +6,7 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
+import json
 from typing import List, Optional
 
 import pytest
@@ -13,9 +14,11 @@ from pytestqt.qtbot import QtBot
 from PySide6.QtCore import Qt
 
 from discopop_library.ProjectManager.plots import hotspot_charts
+from discopop_library.ProjectManager.qt_gui import suggestion_browser
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
-from discopop_library.ProjectManager.qt_gui.suggestion_table import AGENT_APPROVED_COLOR, SuggestionTable
-from discopop_library.ProjectManager.services.suggestions import ORIGIN_ALL, SuggestionInfo
+from discopop_library.ProjectManager.qt_gui.suggestion_table import AGENT_APPROVED_COLOR, SuggestionTable, blocked_color
+from discopop_library.ProjectManager.services.blocked_loops import BlockedLoop, BlockerRow
+from discopop_library.ProjectManager.services.suggestions import ORIGIN_ALL, ORIGIN_BLOCKED, SuggestionInfo
 
 INFOS = [
     SuggestionInfo("10", "reduction", "b.c", "/p/b.c", 7, 9, "#pragma omp parallel for reduction(+:s)", "sum", "NO"),
@@ -214,3 +217,94 @@ def test_the_approvals_of_a_mode_leave_a_selection_at_once(qtbot: QtBot, tmp_pat
     selector.table.origin_combo.setCurrentText("Agent-approved: relaxed")
     selector.toggle_button.click()
     assert selector.get_selected_ids() == ["2", "32"]
+
+
+# ── blocked loops: rows of the table, never suggestions ──────────────────────
+
+BLOCKED = [
+    BlockedLoop(
+        "30", "doall", "a.c", "/p/a.c", 40, 44, "kernel", "YES", (BlockerRow("RAW", "a.c:41", "a.c:41", ("s",)),)
+    ),
+    BlockedLoop("31", "reduction", "b.c", "/p/b.c", 8, 9),
+]
+
+
+def test_blocked_loops_show_only_under_their_origin_choice(qtbot: QtBot) -> None:
+    table = SuggestionTable()
+    qtbot.addWidget(table)
+    table.set_suggestions(INFOS, blocked=BLOCKED)
+    assert [table.origin_combo.itemText(i) for i in range(table.origin_combo.count())] == [ORIGIN_ALL, ORIGIN_BLOCKED]
+    assert table.visible_ids() == ["1", "2", "9", "10"] and table.count_label.text() == "4 suggestions"
+    table.origin_combo.setCurrentText(ORIGIN_BLOCKED)
+    assert column(table, 0) == ["30", "31"] and table.count_label.text() == "2 blocked loops"
+    assert table.visible_ids() == []  # they are no suggestions
+    assert column(table, 1) == ["doall (blocked)", "reduction (blocked)"]
+    table.type_combo.setCurrentText("reduction")
+    assert column(table, 0) == ["31"] and table.count_label.text() == "1 of 2 shown" and table.is_filtered()
+    table.filter_edit.setText("a.c")
+    assert column(table, 0) == []
+
+
+def test_blocked_rows_are_grayed_out_with_a_palette_color(qtbot: QtBot) -> None:
+    table = SuggestionTable()
+    qtbot.addWidget(table)
+    table.set_suggestions(INFOS, blocked=BLOCKED)
+    table.origin_combo.setCurrentText(ORIGIN_BLOCKED)
+    brush = table.proxy.index(0, 2).data(Qt.ItemDataRole.ForegroundRole)
+    assert brush.color() == blocked_color()
+    # also the hotness is not in the color of its heat
+    assert table.proxy.index(0, 4).data(Qt.ItemDataRole.ForegroundRole).color() == blocked_color()
+
+
+def test_the_current_blocked_loop_is_reported_apart_from_suggestions(qtbot: QtBot) -> None:
+    table = SuggestionTable()
+    qtbot.addWidget(table)
+    table.set_suggestions(INFOS, blocked=BLOCKED)
+    table.origin_combo.setCurrentText(ORIGIN_BLOCKED)
+    seen: List[Optional[BlockedLoop]] = []
+    table.blocked_changed.connect(seen.append)
+    assert table.select_blocked_id("31")
+    current = table.current_blocked()
+    assert current is not None and current.id == "31" and table.current_suggestion() is None
+    assert seen[-1] is not None and seen[-1].id == "31"
+    table.set_suggestions(INFOS, blocked=BLOCKED)  # the selection is kept
+    current = table.current_blocked()
+    assert current is not None and current.id == "31"
+    table.origin_combo.setCurrentText(ORIGIN_ALL)
+    assert table.current_blocked() is None and seen[-1] is None
+
+
+def test_a_blocked_loop_can_never_be_checked(qtbot: QtBot) -> None:
+    table = SuggestionTable(checkable=True)
+    qtbot.addWidget(table)
+    table.set_suggestions(INFOS, blocked=BLOCKED)
+    table.origin_combo.setCurrentText(ORIGIN_BLOCKED)
+    index = table.proxy.index(0, 0)
+    assert not index.flags() & Qt.ItemFlag.ItemIsUserCheckable
+    assert index.data(Qt.ItemDataRole.CheckStateRole) is None
+    source = table.proxy.mapToSource(index)
+    assert not table.model.setData(source, Qt.CheckState.Checked, Qt.ItemDataRole.CheckStateRole)
+    table.set_checked_ids({"30", "31", "2"})
+    assert table.checked_ids() == ["2"]
+    table.set_suggestions(INFOS, checked={"30", "1"}, blocked=BLOCKED)
+    assert table.checked_ids() == ["1"] and {i.id for i in table.suggestions()} == {"1", "2", "9", "10"}
+    assert all(table.model.info_at(row) is None for row in range(len(INFOS), table.model.rowCount()))
+
+
+def test_the_selectors_offer_only_suggestions_with_patches(qtbot: QtBot, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Execute's manual selection and the search space of the Autotuning read the patch directories; a project that
+    has blocked loops (unsure suggestions) offers none of them."""
+    (tmp_path / "patch_generator" / "1").mkdir(parents=True)
+    (tmp_path / "patch_generator" / "1" / "1.patch").write_text("")
+    (tmp_path / "explorer").mkdir()
+    entry = {"pattern_id": 30, "start_line": "1:5", "end_line": "1:5", "blockers": [{"type": "RAW"}]}
+    (tmp_path / "explorer" / "unsure_suggestions.json").write_text(json.dumps({"suggestions": [entry]}))
+    selector = SuggestionSelector(str(tmp_path), "execute")
+    qtbot.addWidget(selector)
+    assert selector.get_available_ids() == ["1"] and selector.get_selected_ids() == ["1"]
+    selector.set_selected_ids(["1", "30"])
+    assert selector.get_selected_ids() == ["1"]
+    assert selector.table.origin_combo.isHidden()  # no "Blocked" choice there
+    browser = suggestion_browser.SuggestionBrowserDialog(None, str(tmp_path))
+    qtbot.addWidget(browser)
+    assert browser.suggestion_ids() == ["1"] and list(browser.patches) == ["1"]
