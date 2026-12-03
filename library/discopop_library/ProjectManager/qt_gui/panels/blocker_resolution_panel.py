@@ -70,9 +70,42 @@ from discopop_library.BlockerResolution.results import PROGRESS_PREFIX
 
 RUN_TEXT = "Run Blocker Resolution"
 _SETTINGS_WIDTH = 480
-DESCRIPTION = (
+DESCRIPTION = "An LLM agent resolves the blockers of loops DiscoPoP did not suggest; approvals rest on its assumptions."
+DESCRIPTION_TOOLTIP = (
     "An LLM agent resolves the blockers of loops DiscoPoP did not suggest, adding the clauses and changes they "
     "need. An approval rests on the agent's assumption, not on DiscoPoP's analysis."
+)
+MODES_HINT = "How far results may differ from the sequential program; hover for details."
+REVIEW_HINT = "A fresh conversation reads the changes in a read-only copy."
+REVIEW_TOOLTIP = (
+    "A fresh conversation reads the changes in a read-only copy; if it disagrees, the suggestion is rejected."
+)
+ESCALATE_HINT = "Loops of hotspot type YES are tried in each selected mode, the strictest first."
+ESCALATE_TOOLTIP = (
+    "Loops of hotspot type YES are worth more agent calls: they are checked in each selected mode, from the "
+    "strictest one, until one approves, so that an approval keeps the results identical where it can. Modes "
+    "that are not selected are left out. Without hotspot results every loop counts as YES, and none is "
+    "checked twice."
+)
+TOOLS_HINT = "Side effects and reasons for missing suggestions, read-only."
+TOOLS_TOOLTIP = (
+    "The side effects of functions and why DiscoPoP did not parallelize the lines, through "
+    "discopop_mcp_server (read-only), if it is installed."
+)
+USE_HINT = "Approvals are used when the run ends; Withdraw takes one back."
+USE_TOOLTIP = (
+    "Approved suggestions are put into use when the run ends (their patches go to patch_generator/, marked "
+    "with the assumption they rest on). Withdraw takes one back. Off: nothing is used until "
+    '"Use approved suggestions".'
+)
+HOTSPOT_TYPES_HINT = "NO is skipped by default to save agent cost; without hotspot results all count as YES."
+HOTSPOT_TYPES_TOOLTIP = (
+    "NO suggestions are skipped by default to save time and agent cost. "
+    "Without hotspot results every suggestion counts as YES. Ids named above are checked regardless."
+)
+BUDGET_TOOLTIP = (
+    "A prompt is an independent attempt with a fresh conversation and a fresh copy of the project; a "
+    "retry is a follow-up turn in the same conversation, told what was wrong."
 )
 NOT_RUN_TEXT = "Not run yet"
 NO_RESULTS_TEXT = "No blocker resolution run yet."
@@ -157,6 +190,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self.run_button = widgets.RunStopButton(RUN_TEXT, self._run, self._stop)
         self.run_button.setEnabled(False)
         self.header = widgets.PanelHeader("Blocker Resolution", DESCRIPTION, [self.run_button])
+        self.header.description_label.setToolTip(DESCRIPTION_TOOLTIP)
         self.header.chip.set_status(widgets.CHIP_IDLE, NOT_RUN_TEXT)
         self._build_agent_settings()
         self._build_check_settings()
@@ -222,36 +256,29 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self.review_check.toggled.connect(lambda _checked: self._update_budget())
 
         section = widgets.FormSection("Check")
-        section.add_widget(
-            self.review_check,
-            "A fresh conversation reads the changes in a read-only copy; if it disagrees, the suggestion is rejected.",
-        )
         mode_hint = section.add_row(
             "Modes:",
             widgets.vbox(widgets.hbox(*self.mode_checks.values(), None, spacing=20), self.optimistic_hint, spacing=2),
-            MODES_HELP,
+            MODES_HINT,
         )
         assert mode_hint is not None
+        mode_hint.setToolTip(MODES_HELP)
         self.mode_caption = mode_hint
         self._update_mode_hint()
-        section.add_widget(
-            self.escalate_check,
-            "Loops of hotspot type YES are worth more agent calls: they are checked in each selected mode, from the "
-            "strictest one, until one approves, so that an approval keeps the results identical where it can. Modes "
-            "that are not selected are left out. Without hotspot results every loop counts as YES, and none is "
-            "checked twice.",
+        # what the standard path rarely changes: behind a toggle with a summary
+        options = widgets.FormSection()
+        for check, hint, tooltip in (
+            (self.review_check, REVIEW_HINT, REVIEW_TOOLTIP),
+            (self.escalate_check, ESCALATE_HINT, ESCALATE_TOOLTIP),
+            (self.tools_check, TOOLS_HINT, TOOLS_TOOLTIP),
+            (self.use_check, USE_HINT, USE_TOOLTIP),
+        ):
+            check.setToolTip(tooltip)
+            options.add_widget(check, hint)
+        self.check_options = widgets.CollapsibleSection(
+            "More options", options, summary="review, hot loops, DiscoPoP's data, use right away"
         )
-        section.add_widget(
-            self.tools_check,
-            "The side effects of functions and why DiscoPoP did not parallelize the lines, through "
-            "discopop_mcp_server (read-only), if it is installed.",
-        )
-        section.add_widget(
-            self.use_check,
-            "Approved suggestions are put into use when the run ends (their patches go to patch_generator/, marked "
-            "with the assumption they rest on). Withdraw takes one back. Off: nothing is used until "
-            '"Use approved suggestions".',
-        )
+        section.add_widget(self.check_options)
         self._check_box = section
 
     def _build_scope(self) -> None:
@@ -268,6 +295,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
         for htype in ["yes", "maybe", "no"]:
             check = QCheckBox(htype.upper())
             check.setChecked(htype in default_types)
+            check.setToolTip(HOTSPOT_TYPES_TOOLTIP)
             self.hotspot_checks[htype] = check
 
         section = widgets.FormSection("Suggestion Scope")
@@ -278,8 +306,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
         section.add_row(
             "Hotspot types:",
             widgets.hbox(*self.hotspot_checks.values(), None, spacing=20),
-            "NO suggestions are skipped by default to save time and agent cost. "
-            "Without hotspot results every suggestion counts as YES. Ids named above are checked regardless.",
+            HOTSPOT_TYPES_HINT,
         )
         section.add_row("Max. suggestions:", self.max_spin, "Check at most this many of the selected ones.")
         self._scope_box = section
@@ -315,12 +342,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
         )
         assert budget_hint is not None
         self.budget_label = budget_hint
-        section.add_widget(
-            widgets.caption_label(
-                "A prompt is an independent attempt with a fresh conversation and a fresh copy of the project; a "
-                "retry is a follow-up turn in the same conversation, told what was wrong."
-            )
-        )
+        budget_hint.setToolTip(BUDGET_TOOLTIP)
         section.add_row("Log level:", self.log_level_combo)
         self._advanced = widgets.CollapsibleSection(
             "Advanced", section, summary="agent timeout, prompts, retries, log level"
@@ -582,9 +604,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
         modes = self.selected_modes()
         self.mode_caption.setText(
             ("Select at least one mode." if not modes else "Every loop is checked in " + modes[-1] + ".")
-            + " The selection at the start: Settings > Blocker resolution modes."
-            + " "
-            + MODES_HELP
+            + " Defaults: Settings > Blocker resolution modes."
         )
 
     def _hotspot_types(self) -> str:

@@ -93,9 +93,15 @@ _NONE_FOUND_TEXT = "No patterns found."
 _SETTINGS_WIDTH = 340
 _SELECT_HINT = "Select a suggestion to see its details and patch."
 # the suggestions the blocker resolution added: marked in the table (suggestion_table.AGENT_APPROVED_COLOR)
-AGENT_APPROVED_HINT = (
+AGENT_APPROVED_HINT = "Marked (agent-approved): added by the Blocker Resolution, resting on an LLM agent's assumption."
+AGENT_APPROVED_TOOLTIP = (
     "Marked (agent-approved): added by the Blocker Resolution. They rest on an LLM agent's assumption, not on "
     "DiscoPoP's analysis; Autotuning and Execute use them like the others until you withdraw them there."
+)
+NO_STATES_TOOLTIP = (
+    "'no_states' ignores the profiler's callpath state markers, which also reclassifies the affected "
+    "dependencies from dynamic to static. Re-running detection in either mode replaces the existing "
+    "suggestions."
 )
 AGENT_APPROVED_DETAIL = (
     "Suggestions marked agent-approved were added by the Blocker Resolution: an LLM agent resolved the blockers that "
@@ -197,8 +203,7 @@ class PatternDetectionPanel(Panel):
         card = widgets.FormSection("Hotspots")
         card.add_widget(
             widgets.error_label("No hotspot detection results available."),
-            "Pattern detection restricts its analysis to the hot parts of the program when hotspot information is "
-            "available; measuring hotspots first can speed this step up significantly.",
+            "Measuring hotspots first restricts the analysis to the hot parts: much faster.",
         )
         self.goto_hotspot_button = widgets.create_button("Go to Hotspots", lambda: self.tabs.show_tab(TAB_HOTSPOT))
         card.add_widget(widgets.hbox(self.goto_hotspot_button, None))
@@ -241,12 +246,6 @@ class PatternDetectionPanel(Panel):
 
         detection = widgets.FormSection("Detection")
         detection.add_row("Pattern types:", widgets.hbox(*pattern_row, None))
-        detection.add_row(
-            "Blocker resolution:",
-            self.unsure_check,
-            "Needed by the Blocker Resolution tab; adds the unsure suggestions to the result of this run.",
-        )
-        detection.add_row("Threads:", self.jobs_selector, "auto = unlimited; custom counts can be typed.")
 
         self.mode_buttons: Dict[str, QRadioButton] = {}
         mode_group = QButtonGroup(self)
@@ -263,15 +262,19 @@ class PatternDetectionPanel(Panel):
             "The explorer opens the graphs in a window of its own; this window stays responsive while it runs."
         )
         advanced = widgets.FormSection()
+        advanced.add_row("Threads:", self.jobs_selector, "auto = unlimited; custom counts can be typed.")
         advanced.add_row(
-            "Dependency data:",
-            mode_column,
-            "'no_states' ignores the profiler's callpath state markers, which also reclassifies the affected "
-            "dependencies from dynamic to static. Re-running detection in either mode replaces the existing "
-            "suggestions.",
+            "Blocker resolution:",
+            self.unsure_check,
+            "Needed by the Blocker Resolution tab.",
         )
-        advanced.add_widget(self.visualize_check, "The graphs open in a window of their own.")
-        self.advanced = widgets.CollapsibleSection("Advanced", advanced, summary="dependency data, graph visualization")
+        mode_hint = advanced.add_row("Dependency data:", mode_column, "no_states ignores the callpath state markers.")
+        if mode_hint is not None:
+            mode_hint.setToolTip(NO_STATES_TOOLTIP)
+        advanced.add_widget(self.visualize_check)
+        self.advanced = widgets.CollapsibleSection(
+            "Advanced", advanced, summary="threads, unsure suggestions, dependency data"
+        )
 
         column = QWidget()
         column_layout = QVBoxLayout(column)
@@ -322,6 +325,7 @@ class PatternDetectionPanel(Panel):
 
         # the suggestions the blocker resolution added are marked in the table; the line says what the marker means
         self.agent_approved_hint = widgets.caption_label(AGENT_APPROVED_HINT)
+        self.agent_approved_hint.setToolTip(AGENT_APPROVED_TOOLTIP)
         self.agent_approved_hint.setVisible(False)
         listing = QWidget()
         listing_layout = QVBoxLayout(listing)

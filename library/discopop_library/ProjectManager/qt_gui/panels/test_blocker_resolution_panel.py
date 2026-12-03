@@ -233,7 +233,10 @@ def test_defaults(panel: BlockerResolutionPanel) -> None:
     assert panel.scope_caption.text().startswith("No unsure suggestions")
     assert not panel.publish_button.isEnabled() and not panel.withdraw_button.isEnabled()
     # the panel says what an approval is
-    assert "rests on the agent's assumption, not on DiscoPoP's analysis" in panel.header.description_label.text()
+    assert "approvals rest on its assumptions" in panel.header.description_label.text()
+    assert "not on DiscoPoP's analysis" in panel.header.description_label.toolTip()
+    # the options the standard path leaves alone are behind a toggle
+    assert not panel.check_options.is_expanded()
     assert panel.patch_view.toPlainText() == "(no results yet: run the blocker resolution)"
 
 
