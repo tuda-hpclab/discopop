@@ -22,9 +22,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
-    QGridLayout,
     QHBoxLayout,
-    QLabel,
     QScrollArea,
     QSplitter,
     QTabWidget,
@@ -43,6 +41,7 @@ from discopop_library.ProjectManager.qt_gui import dialogs, widgets
 from discopop_library.ProjectManager.qt_gui.excluded_directories import ExcludedDirectoriesTree
 from discopop_library.ProjectManager.qt_gui.help_dialogs import help_button
 from discopop_library.ProjectManager.qt_gui.included_directories import IncludedDirectoriesList
+from discopop_library.ProjectManager.qt_gui import openmp_section
 from discopop_library.ProjectManager.qt_gui.openmp_section import OpenMPSection
 from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
@@ -76,32 +75,40 @@ from discopop_library.ProjectManager.utilities.scriptFiles import write_script_f
 DERIVE_DISABLED_TOOLTIP = "Save all changes before deriving settings"
 # the initial heights of the scripts and of the project settings below them
 _DEFAULT_SCRIPTS_HEIGHT = 560
-_DEFAULT_LOWER_HEIGHT = 300
+_DEFAULT_LOWER_HEIGHT = 100
 TEST_BUTTON_TEXT = "Test Compilation"
 
 
+PROJECT_CODE_TITLE = "Project code"
 EXCLUDED_DIRECTORIES_TITLE = "Excluded directories"
-EXCLUDED_DIRECTORIES_HINT = (
+EXCLUDED_DIRECTORIES_HINT = "Checked directories are no project code (e.g. build/_deps). Saved at once."
+EXCLUDED_DIRECTORIES_TOOLTIP = (
     "Checked directories are no project code, e.g. dependencies fetched into the build directory (build/_deps):"
     " they are neither instrumented nor part of the file mapping and the AST. Saved at once; takes effect with the"
     " next build."
 )
 INCLUDED_DIRECTORIES_TITLE = "Included directories outside the project"
-INCLUDED_DIRECTORIES_HINT = (
+INCLUDED_DIRECTORIES_HINT = "Project code outside the project directory, e.g. shared sources. Saved at once."
+INCLUDED_DIRECTORIES_TOOLTIP = (
     "Their code is project code as well, e.g. sources shared between projects: instrumented and part of the file"
     " mapping and the AST. They are not copied for the runs of a configuration, so suggestions for them are only"
     " applied on request. Saved at once; takes effect with the next build."
 )
+MORE_FILES_TITLE = "More files"
+MORE_FILES_SUMMARY = "settings of the modes, incremental and validation build scripts"
+# the first file: the only one shown while "More files" is collapsed
+MAIN_FILE = "compile.sh"
 
 RESET_RESULTS_TEXT = "Reset Execution Results…"
 RESET_PROJECT_TEXT = "Reset Project…"
-RESET_RESULTS_HINT = (
-    "<b>Reset execution results</b> deletes the measured runs of all configurations and the reports."
-    " Everything else stays."
+RESET_RESULTS_QUESTION = (
+    "Are you sure you want to reset execution results?\n"
+    "This deletes the measured runs of all configurations and the reports. Everything else stays."
 )
-RESET_PROJECT_HINT = (
-    "<b>Reset project</b> deletes everything in .discopop except the configurations, compile.sh and the settings:"
-    " profiling data, suggestions, hotspot measurements, autotuning results, measured runs and reports."
+RESET_PROJECT_QUESTION = (
+    "Are you sure you want to reset the entire project?\n"
+    "This deletes everything in .discopop except the configurations, compile.sh and the settings: profiling data,"
+    " suggestions, hotspot measurements, autotuning results, measured runs and reports."
 )
 
 
@@ -129,6 +136,7 @@ class SetupPanel(Panel):
         self.editors: Dict[str, widgets.ScriptEditor] = {}
         self.tab_index: Dict[str, int] = {}
         self._testing = False
+        self._loading = False
         # the chip of the last test compilation, shown while nothing is unsaved
         self._test_chip: Tuple[str, str, str] = (widgets.CHIP_IDLE, "", "")
         self.console = self.make_console()
@@ -154,15 +162,33 @@ class SetupPanel(Panel):
             )
             page_layout.addWidget(editor, 1)
             self.tab_index[name] = self.notebook.addTab(page, name)
-        self.notebook.currentChanged.connect(lambda _index: self._update_buttons())
+        self.notebook.currentChanged.connect(self._on_current_tab_changed)
+        # only compile.sh is shown at first: the other files are behind "More files" (the tabs of the notebook)
+        self.more_files = widgets.CollapsibleSection(MORE_FILES_TITLE, QWidget(), summary=MORE_FILES_SUMMARY)
+        self.more_files.content.setFixedHeight(0)
+        self.more_files.expanded_changed.connect(self._on_more_files_toggled)
+        self.notebook.tabBar().setVisible(False)
+        files = QWidget()
+        files_layout = QVBoxLayout(files)
+        files_layout.setContentsMargins(0, 0, 0, 0)
+        files_layout.setSpacing(0)
+        files_layout.addWidget(self.more_files)
+        files_layout.addWidget(self.notebook, 1)
 
         self.save_button = widgets.primary_button("Save (Ctrl+S)", self._save_clicked)
         self.test_compilation_button = widgets.create_button(TEST_BUTTON_TEXT, self.test_compilation)
         self.derive_button = widgets.create_button("Derive", self.derive_settings)
+        # the resets are rare and destructive: in the menu of the header
+        self.overflow = widgets.overflow_button(
+            [(RESET_RESULTS_TEXT, self._confirm_reset_results), (RESET_PROJECT_TEXT, self._confirm_reset_project)],
+            tooltip="Reset execution results or the project",
+        )
+        self.reset_results_action = self.overflow.actions_by_text[RESET_RESULTS_TEXT]  # type: ignore[attr-defined]
+        self.reset_project_action = self.overflow.actions_by_text[RESET_PROJECT_TEXT]  # type: ignore[attr-defined]
         self.header = widgets.PanelHeader(
             "Project Setup",
-            "Shared by all configurations: how the project is built and what is project code.",
-            [self.derive_button, self.test_compilation_button, self.save_button],
+            "Shared by all configurations: how the project is built.",
+            [self.derive_button, self.test_compilation_button, self.save_button, self.overflow],
         )
         self.excluded_directories = ExcludedDirectoriesTree(arguments.project_root, arguments.project_dir)
         self.excluded_directories.setMinimumHeight(120)
@@ -170,18 +196,27 @@ class SetupPanel(Panel):
         self.excluded_directories.failed.connect(lambda message: self.status.set(message, widgets.STATUS_FAIL))
         excluded_section = widgets.FormSection(EXCLUDED_DIRECTORIES_TITLE)
         excluded_section.add_widget(self.excluded_directories.with_buttons(), EXCLUDED_DIRECTORIES_HINT)
+        excluded_section.setToolTip(EXCLUDED_DIRECTORIES_TOOLTIP)
         self.included_directories = IncludedDirectoriesList(arguments.project_root, arguments.project_dir)
         self.included_directories.setMinimumHeight(120)
         self.included_directories.changed.connect(self._on_included_directories_changed)
         self.included_directories.failed.connect(lambda message: self.status.set(message, widgets.STATUS_FAIL))
         included_section = widgets.FormSection(INCLUDED_DIRECTORIES_TITLE)
         included_section.add_widget(self.included_directories, INCLUDED_DIRECTORIES_HINT)
+        included_section.setToolTip(INCLUDED_DIRECTORIES_TOOLTIP)
         self.openmp = OpenMPSection(arguments, project_state, self.status)
         # what is project code: the project directory without the excluded directories, plus the included ones
-        project_code = QHBoxLayout()
+        project_code_content = QWidget()
+        project_code = QHBoxLayout(project_code_content)
         project_code.setContentsMargins(0, 0, 0, 0)
         project_code.addWidget(excluded_section, 3)
         project_code.addWidget(included_section, 2)
+        self.project_code = widgets.CollapsibleSection(PROJECT_CODE_TITLE, project_code_content)
+        # the OpenMP setting is a card of its own; its title is the one of the collapsible section
+        self.openmp_section = widgets.CollapsibleSection(openmp_section.TITLE, self.openmp)
+        if self.openmp.title_label is not None:
+            self.openmp.title_label.setVisible(False)
+        self.openmp.checkbox.toggled.connect(lambda _checked: self._update_summaries())
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.header)
@@ -189,9 +224,9 @@ class SetupPanel(Panel):
         lower = QWidget()
         lower_layout = QVBoxLayout(lower)
         lower_layout.setContentsMargins(0, 0, 0, 0)
-        lower_layout.addLayout(project_code)
-        lower_layout.addWidget(self.openmp)
-        lower_layout.addWidget(self._danger_zone())
+        lower_layout.addWidget(self.project_code)
+        lower_layout.addWidget(self.openmp_section)
+        lower_layout.addStretch(1)
         self.lower_area = QScrollArea()
         self.lower_area.setObjectName(widgets.CLEAR_SCROLL_NAME)
         self.lower_area.setWidgetResizable(True)
@@ -199,13 +234,14 @@ class SetupPanel(Panel):
         self.lower_area.setWidget(lower)
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.setChildrenCollapsible(False)
-        self.splitter.addWidget(self.notebook)
+        self.splitter.addWidget(files)
         self.splitter.addWidget(self.lower_area)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 0)
         self.splitter.setSizes([_DEFAULT_SCRIPTS_HEIGHT, _DEFAULT_LOWER_HEIGHT])
         layout.addWidget(self.splitter, 1)
 
+        self._update_summaries()
         self.load_files()
         project_state.subscribe(ConfigurationsChanged, lambda _event: self.reload_unmodified())
 
@@ -214,35 +250,14 @@ class SetupPanel(Panel):
         total = sum(self.splitter.sizes())
         self.splitter.setSizes([max(total - _DEFAULT_LOWER_HEIGHT, 1), _DEFAULT_LOWER_HEIGHT])
 
-    def _danger_zone(self) -> QFrame:
-        """The card of the resets: framed in red, each with what it deletes and what it keeps."""
-        self.reset_results_button = widgets.danger_outline_button(RESET_RESULTS_TEXT, self._confirm_reset_results)
-        self.reset_project_button = widgets.danger_outline_button(RESET_PROJECT_TEXT, self._confirm_reset_project)
-        card = QFrame()
-        card.setObjectName(widgets.DANGER_ZONE_NAME)
-        grid = QGridLayout(card)
-        grid.setContentsMargins(14, 10, 14, 12)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(8)
-        title = widgets.heading_label("⚠ Danger zone")
-        title.setObjectName(widgets.DANGER_TITLE_NAME)
-        grid.addWidget(title, 0, 0, 1, 2)
-        for row, (button, text) in enumerate(
-            ((self.reset_results_button, RESET_RESULTS_HINT), (self.reset_project_button, RESET_PROJECT_HINT)), 1
-        ):
-            hint = QLabel(text)
-            hint.setWordWrap(True)
-            grid.addWidget(hint, row, 0)
-            grid.addWidget(button, row, 1)
-        grid.setColumnStretch(0, 1)
-        self.danger_zone = card
-        return card
-
     def set_blocked(self, blocked: bool) -> None:
         """No reset while a run writes into the project (the main window calls this)."""
-        for button in (self.reset_results_button, self.reset_project_button):
-            button.setEnabled(not blocked)
-            button.setToolTip("Not while a run is in progress." if blocked else "")
+        for action in (self.reset_results_action, self.reset_project_action):
+            action.setEnabled(not blocked)
+            action.setToolTip("Not while a run is in progress." if blocked else "")
+        self.overflow.setToolTip(
+            "Not while a run is in progress." if blocked else "Reset execution results or the project"
+        )
 
     # ── resets ──────────────────────────────────────────────────────────────
 
@@ -250,7 +265,7 @@ class SetupPanel(Panel):
         if dialogs.ask_yes_no(
             self,
             "Confirm Reset",
-            "Are you sure you want to reset execution results?\nThis will delete all execution data and reports.",
+            RESET_RESULTS_QUESTION,
         ):
             self.reset(results_only=True)
 
@@ -258,8 +273,7 @@ class SetupPanel(Panel):
         if dialogs.ask_yes_no(
             self,
             "Confirm Reset",
-            "Are you sure you want to reset the entire project?\n"
-            "This will delete all data except the configuration files.",
+            RESET_PROJECT_QUESTION,
         ):
             self.reset(results_only=False)
 
@@ -280,7 +294,22 @@ class SetupPanel(Panel):
             for event in (PatternsChanged(), HotspotsChanged(), AutotuningChanged()):
                 self.project_state.publish(event)
 
+    def _update_summaries(self) -> None:
+        """What the collapsed sections hold ("everything in the project, 2 excluded, 1 included"; the OpenMP state)."""
+        excluded = len(self.excluded_directories.excluded)
+        included = len(self.included_directories.included)
+        parts = ["everything in the project"]
+        if excluded:
+            parts.append(f"{excluded} excluded")
+        if included:
+            parts.append(f"{included} included")
+        self.project_code.set_summary(", ".join(parts))
+        self.openmp_section.set_summary(
+            "removed from instrumented builds" if self.openmp.checkbox.isChecked() else "kept"
+        )
+
     def _on_excluded_directories_changed(self, excluded: List[str]) -> None:
+        self._update_summaries()
         self.status.set(
             "Excluded directories: " + (", ".join(excluded) if excluded else "none"), widgets.STATUS_OK, reset_ms=3000
         )
@@ -289,6 +318,7 @@ class SetupPanel(Panel):
         self.project_state.publish(ProjectDirectoriesChanged())
 
     def _on_included_directories_changed(self, included: List[str]) -> None:
+        self._update_summaries()
         self.status.set(
             "Included directories: " + (", ".join(included) if included else "none"), widgets.STATUS_OK, reset_ms=3000
         )
@@ -304,6 +334,7 @@ class SetupPanel(Panel):
         self.excluded_directories.reload()
         self.included_directories.reload()
         self.openmp.reload()
+        self._update_summaries()
         super().showEvent(event)
 
     # ── loading ─────────────────────────────────────────────────────────────
@@ -348,7 +379,11 @@ class SetupPanel(Panel):
         editor = self.editors[name]
         text, read_only = self._disk_content(name)
         editor.setReadOnly(False)
-        editor.set_text(text)
+        self._loading = True
+        try:
+            editor.set_text(text)
+        finally:
+            self._loading = False
         editor.setReadOnly(read_only)
 
     def _update_shared_validation_button(self) -> None:
@@ -383,6 +418,21 @@ class SetupPanel(Panel):
 
     def _on_modification_changed(self) -> None:
         self._update_tabs()
+        # unsaved changes in a hidden file are shown, not forgotten
+        if not self._loading and any(
+            editor.document().isModified() for name, editor in self.editors.items() if name != MAIN_FILE
+        ):
+            self.more_files.set_expanded(True)
+
+    def _on_more_files_toggled(self, expanded: bool) -> None:
+        self.notebook.tabBar().setVisible(expanded)
+        if not expanded:
+            self.notebook.setCurrentIndex(self.tab_index[MAIN_FILE])
+
+    def _on_current_tab_changed(self, index: int) -> None:
+        if index != self.tab_index.get(MAIN_FILE, 0):
+            self.more_files.set_expanded(True)
+        self._update_buttons()
 
     def _current_name(self) -> str:
         return SETUP_FILES[self.notebook.currentIndex()]

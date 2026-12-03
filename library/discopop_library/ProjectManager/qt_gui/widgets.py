@@ -19,10 +19,11 @@ import tempfile
 import time
 
 import shiboken6
-from typing import Any, Callable, Dict, Iterable, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Tuple, Union
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QRegularExpression, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QFont,
     QFontDatabase,
@@ -46,6 +47,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLayout,
     QLayoutItem,
+    QMenu,
     QPlainTextEdit,
     QProxyStyle,
     QPushButton,
@@ -826,6 +828,25 @@ def danger_outline_button(
     return create_button(text, on_click, variant=VARIANT_DANGER_OUTLINE, tooltip=kwargs.get("tooltip"))
 
 
+def overflow_button(actions: Sequence[Tuple[str, Callable[[], None]]], tooltip: str = "More actions") -> QToolButton:
+    """A flat "⋯" button whose menu holds rare or destructive actions (label, callback); the menu's actions are
+    ``button.actions_by_text`` (label to :class:`QAction`), so a caller can disable them."""
+    button = QToolButton()
+    button.setObjectName(FLAT_NAME)
+    button.setText("⋯")
+    button.setToolTip(tooltip)
+    button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    menu = QMenu(button)
+    by_text: Dict[str, QAction] = {}
+    for text, callback in actions:
+        action = menu.addAction(text)
+        action.triggered.connect(lambda _checked=False, callback=callback: callback())
+        by_text[text] = action
+    button.setMenu(menu)
+    button.actions_by_text = by_text  # type: ignore[attr-defined]
+    return button
+
+
 def danger_button(text: str, on_click: Optional[Callable[[], None]] = None, **kwargs: Optional[str]) -> QPushButton:
     """A destructive or interrupting action (Reset, Delete, Stop), red."""
     return create_button(text, on_click, variant=VARIANT_DANGER, tooltip=kwargs.get("tooltip"))
@@ -1434,6 +1455,15 @@ class CollapsibleSection(QWidget):
 
     def is_expanded(self) -> bool:
         return self.toggle.isChecked()
+
+    def set_summary(self, summary: str) -> None:
+        """Change what the collapsed toggle shows after the title."""
+        self._summary = summary
+        self.toggle.setText(
+            ("▾ " if self._expanded else "▸ ")
+            + self._title
+            + (f" — {summary}" if summary and not self._expanded else "")
+        )
 
 
 # --- status chips ---
