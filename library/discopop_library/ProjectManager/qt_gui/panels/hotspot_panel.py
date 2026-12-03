@@ -159,11 +159,8 @@ class HotspotPanel(Panel):
         status: StatusLine,
         timeouts: Callable[[], Timeouts],
         parent: Optional[QWidget] = None,
-        *,
-        new_config_from_current: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(arguments, project_state, status, parent)
-        self._new_config_from_current = new_config_from_current
         self._timeouts = timeouts
         self.running = False
         self.regions: List[HotspotRegion] = []
@@ -209,7 +206,6 @@ class HotspotPanel(Panel):
         self.notebook.setCornerWidget(self.add_plot_button, Qt.Corner.TopRightCorner)
 
         self.header = self._build_header()
-        self._add_copy_button(self._new_config_from_current)
         self.splitter = widgets.SettingsSplitter(self._build_settings(), self.notebook, _SETTINGS_WIDTH)
         self.header.add_action(self.splitter.toggle_button, 0)
         layout = QVBoxLayout(self)

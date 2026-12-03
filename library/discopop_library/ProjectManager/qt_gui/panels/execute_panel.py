@@ -128,7 +128,6 @@ class ExecutePanel(Panel):
         parent: Optional[QWidget] = None,
         *,
         run_state_changed: Optional[Callable[[bool], None]] = None,
-        new_config_from_current: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(arguments, project_state, status, parent)
         self.tabs = tabs
@@ -256,7 +255,6 @@ class ExecutePanel(Panel):
             "Build and run the selected configuration in the chosen modes and record the measurements.",
             [self.run_button],
         )
-        self._add_copy_button(new_config_from_current)
 
         # ── layout: the header, below it the settings column (scrollable, left-aligned) ─────────────
         column = QWidget()

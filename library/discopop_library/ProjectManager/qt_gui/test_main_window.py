@@ -8,13 +8,12 @@
 
 import sys
 from pathlib import Path
-from typing import Any, Callable, List, Tuple
+from typing import Callable, List
 
 import pytest
 from pytestqt.qtbot import QtBot
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QPushButton
 
 from discopop_library.ProjectManager.configurations.project_environment import (
     ProjectDirectories,
@@ -404,29 +403,3 @@ def test_suggestions_changed_outside_the_gui_are_announced_on_activation(qtbot: 
     assert len(events) == 1
     window._check_suggestions_changed()  # announced once
     assert len(events) == 1
-
-
-def test_the_stages_that_need_another_configuration_copy_the_selected_one(
-    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
-) -> None:
-    arguments = make_arguments(tmp_path)
-    Path(arguments.project_config_dir, "a").mkdir(parents=True)
-    window = MainWindow(arguments)
-    qtbot.addWidget(window)
-    window.show()
-    panels: Tuple[Tuple[str, Any], ...] = (
-        (TAB_AUTOTUNING, window.autotuning_panel),
-        (TAB_HOTSPOT, window.hotspot_panel),
-        (TAB_EXECUTE, window.execute_panel),
-    )
-    for index, (stage, panel) in enumerate(panels):
-        window.show_tab(stage)
-        button = next(b for b in panel.header.findChildren(QPushButton) if b.text() == "Copy configuration\u2026")
-        assert button.isEnabled() and button.toolTip() == "Copy 'a' and open the copy in Configuration Setup"
-        name = f"copy{index}"
-        dialog_answers.answer("ask_string", name)
-        button.click()
-        assert window.project_state.current_config == name and window.current_tab() == TAB_EDITOR
-        assert Path(arguments.project_config_dir, name).is_dir()
-        # the next stage copies the configuration selected now
-        assert window.config_list.select("a")
