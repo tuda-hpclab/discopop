@@ -853,6 +853,7 @@ class HotspotPanel(Panel):
             self.status.set("Hotspot measurement stopped" + tally, widgets.STATUS_STOP, reset_ms=_RESET_MS)
         elif success:
             self.status.set("Hotspot measurement completed" + tally, widgets.STATUS_OK, reset_ms=_RESET_MS)
+            self.run_succeeded.emit()
         else:
             self.status.set("Hotspot measurement failed" + tally, widgets.STATUS_FAIL, reset_ms=_RESET_MS)
 

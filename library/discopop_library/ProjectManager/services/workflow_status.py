@@ -256,6 +256,7 @@ def _pattern_detection_status(arguments: ProjectManagerArguments) -> StageStatus
 
 # the detail of the locked Blocker Resolution stage
 NEEDS_UNSURE_SUGGESTIONS = "needs unsure suggestions"
+NO_BLOCKED_LOOPS = "no blocked loops"
 
 # the entry count of the last unsure_suggestions.json read, by (path, size, mtime_ns)
 _blocked_loop_counts: Dict[Tuple[str, int, int], int] = {}
@@ -285,7 +286,8 @@ def count_blocked_loops(dot_dp: str) -> int:
 
 
 def _blocker_resolution_status(arguments: ProjectManagerArguments) -> StageStatus:
-    """Locked without ``explorer/unsure_suggestions.json``; stale if the check belongs to another explorer run."""
+    """Locked without ``explorer/unsure_suggestions.json`` or blocked loops in it (and without results); stale if the
+    check belongs to another explorer run."""
     dot_dp = arguments.dot_dp
     if not blocker_resolution_view.has_unsure_suggestions(dot_dp):
         return StageStatus(StageState.LOCKED, NEEDS_UNSURE_SUGGESTIONS)
@@ -293,7 +295,9 @@ def _blocker_resolution_status(arguments: ProjectManagerArguments) -> StageStatu
     records = blocker_resolution_view.records_of(document)
     if records is None:
         blocked = count_blocked_loops(dot_dp)
-        return StageStatus(StageState.NOT_RUN, _plural(blocked, "blocked loop") if blocked else "optional")
+        if not blocked:
+            return StageStatus(StageState.LOCKED, NO_BLOCKED_LOOPS)
+        return StageStatus(StageState.NOT_RUN, _plural(blocked, "blocked loop"))
     if blocker_resolution_view.results_are_stale(dot_dp, document):
         return StageStatus(StageState.STALE, "the explorer ran again")
     approved = len(blocker_resolution_view.approved_ids(records))
@@ -319,23 +323,6 @@ def _autotuning_status(arguments: ProjectManagerArguments) -> StageStatus:
     if autotuner_results_exist(dot_dp):
         return StageStatus(StageState.DONE, "")
     return StageStatus(StageState.NOT_RUN, "")
-
-
-def stage_keys() -> Tuple[str, ...]:
-    """The keys of all stages."""
-    return (
-        STAGE_SETUP,
-        STAGE_EDITOR,
-        STAGE_BUILD,
-        STAGE_PROFILING,
-        STAGE_EXECUTE,
-        STAGE_REPORT,
-        STAGE_HOTSPOT,
-        STAGE_PATTERN_DETECTION,
-        STAGE_BLOCKER_RESOLUTION,
-        STAGE_PATCH_REPAIR,
-        STAGE_AUTOTUNING,
-    )
 
 
 def stage_statuses(arguments: ProjectManagerArguments, config: Optional[str]) -> Dict[str, StageStatus]:
@@ -369,8 +356,8 @@ def recommended_next_stage(statuses: Mapping[str, StageStatus]) -> Optional[str]
     1. *Project Setup* is not done (compile.sh / settings missing) -> Project Setup.
     2. *Configuration Setup* is not done (no configuration with an execute.sh) -> Configuration Setup.
     3. The profiling data is not done (not run, or stale because the instrumentation settings changed): *Hotspots*
-       first while they are not run or stale, then *Profiling*. A finished profiling is not sent back to the hotspots
-       (they only sharpen the hotness of the suggestions).
+       if there are no hotspot results at all (never because they are stale: they are optional and only sharpen the
+       hotness of the suggestions), else *Profiling*.
     4. *Pattern Detection* is not run or stale (its input is newer) -> Pattern Detection.
     5. *Autotuning* is not run -> Autotuning; it records its measurements as execution results.
     6. *Autotuning* is locked (no suggestions to tune) and nothing was measured yet (*Execute* not run) -> Execute.
@@ -392,7 +379,7 @@ def recommended_next_stage(statuses: Mapping[str, StageStatus]) -> Optional[str]
     if state(STAGE_EDITOR) is not None and state(STAGE_EDITOR) != StageState.DONE:
         return STAGE_EDITOR
     if state(STAGE_PROFILING) is not None and state(STAGE_PROFILING) != StageState.DONE:
-        return STAGE_HOTSPOT if open_(STAGE_HOTSPOT) else STAGE_PROFILING
+        return STAGE_HOTSPOT if state(STAGE_HOTSPOT) == StageState.NOT_RUN else STAGE_PROFILING
     if open_(STAGE_PATTERN_DETECTION):
         return STAGE_PATTERN_DETECTION
     if state(STAGE_AUTOTUNING) == StageState.NOT_RUN:

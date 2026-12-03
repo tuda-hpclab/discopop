@@ -7,6 +7,7 @@
 # directory for details.
 
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Callable, List
@@ -41,6 +42,7 @@ from discopop_library.ProjectManager.qt_gui.panels.editor_panel import EditorPan
 from discopop_library.ProjectManager.qt_gui.panels.setup_panel import SetupPanel
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services.project_state import (
+    ConfigChanged,
     AutotuningFinished,
     PatternsChanged,
     ResultsChanged,
@@ -232,7 +234,7 @@ def test_unsure_suggestions_unlock_the_blocker_resolution_stage(qtbot: QtBot, tm
     assert window.tab_title(TAB_BLOCKER_RESOLUTION) == "Blocker Resolution"
     (tmp_path / ".discopop" / "explorer").mkdir()
     (tmp_path / ".discopop" / "explorer" / "unsure_suggestions.json").write_text(
-        '{"format_version": 1, "suggestions": []}'
+        '{"format_version": 1, "suggestions": [{"pattern_id": 1}]}'
     )
     window.project_state.publish(PatternsChanged())
     qtbot.waitUntil(lambda: window.nav.stage_state(TAB_BLOCKER_RESOLUTION) == StageState.NOT_RUN, timeout=2000)
@@ -480,40 +482,92 @@ def test_the_recommended_stage_is_marked(qtbot: QtBot, tmp_path: Path) -> None:
     assert window.nav.mark_text(TAB_EDITOR) == "NEXT"
 
 
-def test_a_finished_run_offers_the_next_stage(qtbot: QtBot, tmp_path: Path) -> None:
+def _profiled_project(tmp_path: Path) -> MainWindow:
     configs = tmp_path / ".discopop" / "project" / "configs"
     for name in ("compile.sh", "seq_settings.json", "dp_settings.json", "c/execute.sh"):
         _write(configs / name)
     for name in ("Data.xml", "dynamic_dependencies.txt", "loop_counter_output.txt", "reduction.txt"):
         _write(tmp_path / ".discopop" / "profiler" / name)
     _write(tmp_path / ".discopop" / "FileMapping.txt")
-    window = MainWindow(make_arguments(tmp_path))
+    return MainWindow(make_arguments(tmp_path))
+
+
+def _finish_run(panel: Panel, succeeded: bool = True) -> None:
+    panel.set_busy(True)
+    panel.set_busy(False)
+    if succeeded:
+        panel.run_succeeded.emit()
+
+
+def test_a_finished_run_offers_the_next_stage(qtbot: QtBot, tmp_path: Path) -> None:
+    window = _profiled_project(tmp_path)
     qtbot.addWidget(window)
     window.project_state.current_config = "c"
     window.refresh_stage_statuses()
     assert window.nav.recommended_stage() == TAB_PATTERN_DETECTION
     panel = window.profiling_panel
-    assert TAB_PROFILING not in window._next_buttons
-    panel.set_busy(True)
-    panel.header.chip.set_status("ok", "Profiled")
-    panel.set_busy(False)
-    qtbot.waitUntil(lambda: TAB_PROFILING in window._next_buttons, timeout=3000)
-    button = window._next_buttons[TAB_PROFILING]
-    assert button.text() == "Next: Pattern Detection →"
-    assert not button.isHidden()
-    button.click()
+    assert panel.next_action_title() == ""
+    _finish_run(panel)
+    qtbot.waitUntil(lambda: panel.next_action_title() != "", timeout=3000)
+    assert panel.next_action_title() == "Next: Pattern Detection \u2192"
+    panel.click_next_action()
     assert window.current_tab() == TAB_PATTERN_DETECTION
-    # running the stage again takes the button away
+    # running the stage again takes the offer away
     panel.set_busy(True)
-    assert TAB_PROFILING not in window._next_buttons
+    assert panel.next_action_title() == ""
 
 
-def test_a_failed_run_offers_no_next_stage(qtbot: QtBot, tmp_path: Path) -> None:
+def test_a_failed_or_stopped_run_offers_no_next_stage(qtbot: QtBot, tmp_path: Path) -> None:
+    window = _profiled_project(tmp_path)
+    qtbot.addWidget(window)
+    window.project_state.current_config = "c"
+    _finish_run(window.profiling_panel, succeeded=False)
+    qtbot.wait(400)
+    assert window.profiling_panel.next_action_title() == ""
+
+
+def test_the_offer_goes_when_the_stage_is_not_done_any_more(qtbot: QtBot, tmp_path: Path) -> None:
+    window = _profiled_project(tmp_path)
+    qtbot.addWidget(window)
+    window.project_state.current_config = "c"
+    _finish_run(window.profiling_panel)
+    qtbot.waitUntil(lambda: window.profiling_panel.next_action_title() != "", timeout=3000)
+    shutil.rmtree(tmp_path / ".discopop" / "profiler")
+    window.refresh_stage_statuses()
+    assert window.profiling_panel.next_action_title() == ""
+
+
+def test_the_offer_goes_with_the_configuration(qtbot: QtBot, tmp_path: Path) -> None:
+    window = _profiled_project(tmp_path)
+    qtbot.addWidget(window)
+    window.project_state.current_config = "c"
+    _finish_run(window.profiling_panel)
+    qtbot.waitUntil(lambda: window.profiling_panel.next_action_title() != "", timeout=3000)
+    window.project_state.publish(ConfigChanged("other"))
+    assert window.profiling_panel.next_action_title() == ""
+    qtbot.wait(400)
+    assert window.profiling_panel.next_action_title() == ""
+
+
+def test_an_empty_unsure_file_does_not_show_the_blocker_resolution(qtbot: QtBot, tmp_path: Path) -> None:
+    _write(tmp_path / ".discopop" / "explorer" / "unsure_suggestions.json", '{"format_version": 1, "suggestions": []}')
     window = MainWindow(make_arguments(tmp_path))
     qtbot.addWidget(window)
-    panel = window.profiling_panel
-    panel.set_busy(True)
-    panel.header.chip.set_status("error", "Failed")
-    panel.set_busy(False)
-    qtbot.wait(400)
-    assert window._next_buttons == {}
+    assert window.nav.is_stage_hidden(TAB_BLOCKER_RESOLUTION)
+    assert window.nav.mark_text(TAB_BLOCKER_RESOLUTION) == ""
+
+
+def test_new_blocked_loops_after_an_old_result_are_marked(qtbot: QtBot, tmp_path: Path) -> None:
+    _unsure_suggestions(tmp_path, 2)
+    unsure = tmp_path / ".discopop" / "explorer" / "unsure_suggestions.json"
+    from discopop_library.BlockerResolution.unsure import Fingerprint
+
+    results = {"explorer_output": Fingerprint.of(str(unsure)).to_dict(), "suggestions": [{"pattern_id": 0}]}
+    _write(tmp_path / ".discopop" / "blocker_resolution" / "results.json", json.dumps(results))
+    window = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(window)
+    assert window.nav.mark_text(TAB_BLOCKER_RESOLUTION) == ""
+    _unsure_suggestions(tmp_path, 4)  # the explorer ran again
+    window.refresh_stage_statuses()
+    assert window.nav.stage_state(TAB_BLOCKER_RESOLUTION) == StageState.STALE
+    assert window.nav.mark_text(TAB_BLOCKER_RESOLUTION) != ""

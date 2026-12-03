@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
-    QPushButton,
     QSplitter,
     QStackedWidget,
     QToolButton,
@@ -190,9 +189,8 @@ class MainWindow(QMainWindow):
         # the ones a ``show_tab`` revealed during this session
         self._show_expert_stages = preferences.show_expert_stages()
         self._revealed_stages: Set[str] = set()
-        # the "Next: ..." buttons of the panel headers, by stage; the stages whose run ended since the last refresh
-        self._next_buttons: Dict[str, QPushButton] = {}
-        self._runs_ended: Set[str] = set()
+        # the stages whose panel offers "Next: ..." after a successful run
+        self._offered: Set[str] = set()
 
         self._build_panels()
         self._build_frame()
@@ -283,6 +281,9 @@ class MainWindow(QMainWindow):
         self._remember_suggestions_fingerprint()
         state.subscribe(PatternsChanged, lambda _event: self._remember_suggestions_fingerprint())
         state.subscribe(ResultsChanged, lambda _event: forget_build_states())
+        # another configuration: the offers of the last run no longer apply
+        state.subscribe(ConfigChanged, lambda _event: self._withdraw_all_offers())
+        state.subscribe(ConfigurationsChanged, lambda _event: self._withdraw_all_offers())
         # the connections saved under Settings > LLM connections (or edited by hand and reloaded) are offered at once
         state.subscribe(LlmConfigChanged, lambda _event: self.blocker_resolution_panel.reload_connections())
         state.subscribe(LlmConfigChanged, lambda _event: self.patch_repair_panel.reload_connections())
@@ -546,6 +547,7 @@ class MainWindow(QMainWindow):
             self._add_output_of(name, widget)
             if name in self.nav.stages():
                 widget.busy_changed.connect(lambda busy, key=name: self._on_panel_busy(key, busy))
+                widget.run_succeeded.connect(lambda key=name: self._on_run_succeeded(key))
                 self.nav.set_running(name, widget.is_busy())
             # every stage gets the same page margins, whatever its own layout set
             layout = widget.layout()
@@ -679,7 +681,7 @@ class MainWindow(QMainWindow):
         blocker = statuses.get(STAGE_BLOCKER_RESOLUTION)
         blocked = count_blocked_loops(self.arguments.dot_dp)
         hint = ""
-        if blocker is not None and blocker.state == StageState.NOT_RUN and blocked:
+        if blocker is not None and blocker.state in (StageState.NOT_RUN, StageState.STALE) and blocked:
             hint = (
                 f"The pattern detection rejected {blocked} loop(s) for a few dependencies between iterations. "
                 "The blocker resolution can check them with an LLM agent."
@@ -688,27 +690,35 @@ class MainWindow(QMainWindow):
         self._update_next_buttons(statuses, self.nav.recommended_stage())
 
     def _update_next_buttons(self, statuses: Dict[str, StageStatus], recommended: Optional[str]) -> None:
-        """After a successful run of a stage (its chip says OK and it is done), its header offers "Next: <stage> →";
-        the button stays until the stage runs again, and always leads to the stage recommended now."""
-        ended, self._runs_ended = self._runs_ended, set()
-        for name in ended:
+        """After a successful run of a stage the panel offers "Next: <stage> →". The offer is re-checked at every
+        refresh: it stays while its own stage is done and some other stage is recommended, and leads to that stage."""
+        for name in sorted(self._offered):
             panel = self._tab_widgets.get(name)
-            header = getattr(panel, "header", None)
             status = statuses.get(name)
-            if not isinstance(header, widgets.PanelHeader) or status is None or status.state != StageState.DONE:
+            if (
+                not isinstance(panel, Panel)
+                or status is None
+                or status.state != StageState.DONE
+                or recommended in (None, name)
+            ):
+                self._withdraw_offer(name)
                 continue
-            if header.chip.level != widgets.CHIP_OK or name in self._next_buttons:
-                continue
-            button = widgets.create_button("", partial(self._go_next, name))
-            button.setObjectName(widgets.FLAT_NAME)
-            header.add_action(button, 0)
-            self._next_buttons[name] = button
-        for name, button in self._next_buttons.items():
-            target = recommended if recommended != name else None
-            button.setVisible(target is not None)
-            if target is not None:
-                button.setText(f"Next: {self.nav.default_title(target)} \u2192")
-                button.setToolTip(f"Open {self.nav.default_title(target)}, the recommended next step")
+            assert recommended is not None
+            panel.set_next_action(f"Next: {self.nav.default_title(recommended)} \u2192", partial(self._go_next, name))
+
+    def _withdraw_offer(self, name: str) -> None:
+        self._offered.discard(name)
+        panel = self._tab_widgets.get(name)
+        if isinstance(panel, Panel):
+            panel.clear_next_action()
+
+    def _on_run_succeeded(self, name: str) -> None:
+        self._offered.add(name)
+        self._status_timer.start()
+
+    def _withdraw_all_offers(self) -> None:
+        for name in list(self._offered):
+            self._withdraw_offer(name)
 
     def _go_next(self, name: str) -> None:
         target = self.nav.recommended_stage()
@@ -717,15 +727,9 @@ class MainWindow(QMainWindow):
 
     def _on_panel_busy(self, name: str, busy: bool) -> None:
         self.nav.set_running(name, busy)
-        button = self._next_buttons.get(name)
         if busy:
-            if button is not None:
-                button.setVisible(False)
-                button.deleteLater()
-                del self._next_buttons[name]
-            self._runs_ended.discard(name)
+            self._offered.discard(name)  # the panel clears its own button
         else:
-            self._runs_ended.add(name)
             self._status_timer.start()
 
     def event(self, event: QEvent) -> bool:

@@ -302,7 +302,9 @@ def test_blocker_resolution(tmp_path: Path) -> None:
     results = os.path.join(dot_dp, "blocker_resolution", "results.json")
     assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.LOCKED, "needs unsure suggestions")
     touch(unsure, json.dumps({"format_version": 1, "suggestions": []}), mtime=1000.0)
-    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "optional")
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.LOCKED, "no blocked loops")
+    touch(unsure, json.dumps({"format_version": 1, "suggestions": [1]}), mtime=1000.0)
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "1 blocked loop")
     fingerprint = Fingerprint.of(unsure).to_dict()
     entries = [{"pattern_id": 1, "state": "approved"}, {"pattern_id": 2, "state": "rejected"}]
     touch(results, json.dumps({"explorer_output": fingerprint, "suggestions": entries}))
@@ -322,13 +324,32 @@ def test_blocked_loops_are_counted(tmp_path: Path) -> None:
     touch(unsure, json.dumps({"format_version": 1, "suggestions": [{"pattern_id": 3}, {"pattern_id": 4}]}))
     assert workflow_status.count_blocked_loops(arguments.dot_dp) == 2
     assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "2 blocked loops")
-    touch(unsure, "{broken", mtime=5000.0)
-    assert workflow_status.count_blocked_loops(arguments.dot_dp) == 0
+    # the cache follows the file
+    touch(unsure, json.dumps({"suggestions": [{"pattern_id": 3}]}), mtime=6000.0)
+    assert workflow_status.count_blocked_loops(arguments.dot_dp) == 1
+    for broken in ("{broken", "[1, 2]", json.dumps({"suggestions": "x"})):
+        touch(unsure, broken, mtime=5000.0 + len(broken))
+        assert workflow_status.count_blocked_loops(arguments.dot_dp) == 0
+
+
+ALL_STAGES = (
+    STAGE_SETUP,
+    STAGE_EDITOR,
+    STAGE_BUILD,
+    STAGE_PROFILING,
+    STAGE_EXECUTE,
+    STAGE_REPORT,
+    STAGE_HOTSPOT,
+    STAGE_PATTERN_DETECTION,
+    STAGE_BLOCKER_RESOLUTION,
+    STAGE_PATCH_REPAIR,
+    STAGE_AUTOTUNING,
+)
 
 
 def _states(**states: StageState) -> Dict[str, StageStatus]:
     """All stages done except the given ones (keys are the stage keys with spaces as underscores)."""
-    keys = {key.replace(" ", "_"): key for key in workflow_status.stage_keys()}
+    keys = {key.replace(" ", "_"): key for key in ALL_STAGES}
     result = {key: StageStatus(StageState.DONE, "") for key in keys.values()}
     for name, state in states.items():
         result[keys[name]] = StageStatus(state, "")
@@ -343,7 +364,8 @@ def _states(**states: StageState) -> Dict[str, StageStatus]:
         ({"Setup": StageState.NOT_RUN, "Editor": StageState.NOT_RUN}, STAGE_SETUP),
         ({"Editor": StageState.NOT_RUN}, STAGE_EDITOR),
         ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.NOT_RUN}, STAGE_HOTSPOT),
-        ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.STALE}, STAGE_HOTSPOT),
+        # stale hotspots are optional: not worth a detour
+        ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.STALE}, STAGE_PROFILING),
         ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.DONE}, STAGE_PROFILING),
         ({"Profiling": StageState.STALE, "Hotspot_Detection": StageState.DONE}, STAGE_PROFILING),
         # a finished profiling is not sent back to the hotspots
@@ -390,7 +412,7 @@ def test_expert_stages_are_hidden_without_a_reason() -> None:
 
 
 def test_blocked_loops_show_the_blocker_resolution() -> None:
-    unlocked = _states(Blocker_Resolution=StageState.NOT_RUN, Patch_Repair=StageState.NOT_RUN)
+    unlocked = _states(Blocker_Resolution=StageState.NOT_RUN, Patch_Repair=StageState.LOCKED)
     assert workflow_status.expert_stages_to_show(unlocked, False) == {STAGE_BLOCKER_RESOLUTION}
 
 

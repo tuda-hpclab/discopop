@@ -448,6 +448,7 @@ class PatchRepairPanel(LlmAgentPanel):
             return
         if self.header.chip.level == widgets.CHIP_BUSY:  # no "done" event arrived
             self.header.chip.set_status(widgets.CHIP_OK, "Completed")
+        self.run_succeeded.emit()
 
         repaired = sum(1 for r in self._records.values() if r.get("status") == "repaired")
         if repaired:

@@ -686,6 +686,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
             return
         if self.header.chip.level == widgets.CHIP_BUSY:  # no "end" event arrived
             self.header.chip.set_status(widgets.CHIP_OK, "Completed")
+        self.run_succeeded.emit()
 
         approved = len(view.approved_ids(self._records))
         in_use = set(view.published_suggestions(self.arguments.dot_dp))
