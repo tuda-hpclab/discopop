@@ -25,7 +25,12 @@ from discopop_library.ProjectManager.qt_gui.tabs import TAB_APPLY, TAB_BUILD, TA
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services.apply_suggestions import applied_suggestions
 from discopop_library.ProjectManager.services.project_state import ProjectState, SourcesChanged
-from discopop_library.ProjectManager.services.test_apply_suggestions import SECOND, SOURCE, make_patch_project
+from discopop_library.ProjectManager.services.test_apply_suggestions import (
+    SECOND,
+    SOURCE,
+    make_patch_project,
+    make_two_hunk_project,
+)
 from discopop_library.ProjectManager.services.workflow_status import StageState
 
 
@@ -46,8 +51,12 @@ class FakeTabs:
         pass
 
 
-def make_panel(qtbot: QtBot, tmp_path: Path, *, with_outside: bool = False, patches: bool = True) -> ApplyPanel:
-    if patches:
+def make_panel(
+    qtbot: QtBot, tmp_path: Path, *, with_outside: bool = False, patches: bool = True, two_hunks: bool = False
+) -> ApplyPanel:
+    if two_hunks:
+        arguments = make_two_hunk_project(tmp_path)
+    elif patches:
         arguments = make_patch_project(tmp_path, with_outside=with_outside)
     else:
         (tmp_path / "project").mkdir()
@@ -58,6 +67,12 @@ def make_panel(qtbot: QtBot, tmp_path: Path, *, with_outside: bool = False, patc
     qtbot.addWidget(panel)
     panel.test_status = status  # type: ignore[attr-defined]
     return panel
+
+
+def idle(qtbot: QtBot, panel: ApplyPanel) -> None:
+    """Wait until the background work of the panel (and what it chains) is done."""
+    qtbot.wait(20)
+    qtbot.waitUntil(lambda: not panel._work_running and not panel._preview_timer.isActive(), timeout=10000)
 
 
 def source_of(panel: ApplyPanel) -> str:
@@ -96,6 +111,7 @@ def test_the_preview_shows_the_combined_diff(qtbot: QtBot, tmp_path: Path) -> No
     panel = make_panel(qtbot, tmp_path)
     panel.selector.set_selected_ids(["1", "2"])
     panel.update_preview()
+    idle(qtbot, panel)
     text = panel.preview_view.toPlainText()
     assert "+  int x = 1;" in text and "+  int y = 2;" in text
     assert source_of(panel) == SOURCE
@@ -115,17 +131,25 @@ def test_the_autotuners_best_combination_is_selected(qtbot: QtBot, tmp_path: Pat
     assert panel.selector.get_selected_ids() == ["2"]
 
 
-def test_apply_and_undo_change_the_sources_and_publish_the_change(qtbot: QtBot, tmp_path: Path) -> None:
+def test_apply_and_undo_change_the_sources_and_publish_the_change(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
     panel = make_panel(qtbot, tmp_path)
     events = events_of(panel)
     panel.selector.set_selected_ids(["1"])
     panel.apply_button.click()
+    idle(qtbot, panel)
     assert "int x = 1;" in source_of(panel) and applied_suggestions(panel.arguments.dot_dp) == ["1"]
     assert len(events) == 1
     assert panel.header.chip.text() == "1 applied: 1" and panel.undo_action.isEnabled()
     assert panel.test_status.text() == "Applied suggestion(s) 1."  # type: ignore[attr-defined]
 
+    dialog_answers.answer("ask_yes_no", True)
     panel.undo_action.trigger()
+    idle(qtbot, panel)
+    assert "1" in dialog_answers.messages("ask_yes_no")[0] and dialog_answers.titles("ask_yes_no") == [
+        "Undo applied suggestions"
+    ]
     assert source_of(panel) == SOURCE and applied_suggestions(panel.arguments.dot_dp) == []
     assert len(events) == 2
     assert panel.header.chip.text() == apply_panel.NOTHING_APPLIED and not panel.undo_action.isEnabled()
@@ -137,6 +161,7 @@ def test_a_failed_application_is_reported(qtbot: QtBot, tmp_path: Path, dialog_a
     (Path(panel.arguments.project_root) / "main.c").write_text("int main() { return 42; }\n")
     panel.selector.set_selected_ids(["1"])
     panel.apply_button.click()
+    idle(qtbot, panel)
     assert dialog_answers.titles("show_error") == ["Apply Suggestions"]
     assert "rejected" in dialog_answers.messages("show_error")[0]
     assert events == [] and applied_suggestions(panel.arguments.dot_dp) == []
@@ -159,6 +184,7 @@ def test_patches_outside_the_project_need_a_confirmation(
     dialog_answers.answer("ask_yes_no", answer)
     panel.selector.set_selected_ids(["1", "3"])
     panel.apply_button.click()
+    idle(qtbot, panel)
     assert dialog_answers.titles("ask_yes_no") == ["Files outside the project"]
     assert str(other) in dialog_answers.messages("ask_yes_no")[0]
     if answer:
@@ -181,18 +207,41 @@ def test_uncommitted_changes_of_a_git_project_are_warned_about(qtbot: QtBot, tmp
     panel = make_panel(qtbot, tmp_path)
     root = Path(panel.arguments.project_root)
     panel.show()
+    qtbot.wait(300)
     assert not panel.git_banner.isVisible()  # not a repository
     _git(root, "init", "-q")
     _git(root, "add", "main.c")
     _git(root, "commit", "-q", "-m", "init")
-    panel.refresh()
+    panel._check_git()
+    qtbot.wait(300)
     assert not panel.git_banner.isVisible()
     (root / "main.c").write_text(SOURCE + "\n")
-    panel.refresh()
-    assert panel.git_banner.isVisible() and "uncommitted" in panel.git_banner.text()
+    panel._check_git()
+    qtbot.waitUntil(panel.git_banner.isVisible, timeout=5000)
+    assert "uncommitted" in panel.git_banner.text()
 
 
-def test_the_stages_made_from_the_old_sources_turn_stale(qtbot: QtBot, tmp_path: Path) -> None:
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_apply_asks_before_patching_files_with_uncommitted_changes(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    root = Path(panel.arguments.project_root)
+    _git(root, "init", "-q")
+    _git(root, "add", "main.c")
+    _git(root, "commit", "-q", "-m", "init")
+    (root / "main.c").write_text(SOURCE + "\n")
+    dialog_answers.answer("ask_yes_no", False)
+    panel.selector.set_selected_ids(["1"])
+    panel.apply_button.click()
+    idle(qtbot, panel)
+    assert dialog_answers.titles("ask_yes_no") == ["Uncommitted changes"]
+    assert source_of(panel) == SOURCE + "\n" and applied_suggestions(panel.arguments.dot_dp) == []
+
+
+def test_the_stages_made_from_the_old_sources_turn_stale(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
     from discopop_library.ProjectManager.configurations.builds import BuildRecord, write_build
 
     arguments = make_patch_project(tmp_path)
@@ -216,13 +265,67 @@ def test_the_stages_made_from_the_old_sources_turn_stale(qtbot: QtBot, tmp_path:
     window.show_tab(TAB_APPLY)
     window.apply_panel.selector.set_selected_ids(["1"])
     window.apply_panel.apply_button.click()
-    qtbot.waitUntil(lambda: window.nav.stage_state(TAB_APPLY) == StageState.DONE, timeout=3000)
+    qtbot.waitUntil(lambda: window.nav.stage_state(TAB_APPLY) == StageState.DONE, timeout=10000)
     assert window.nav.stage_state(TAB_BUILD) == StageState.STALE
     qtbot.waitUntil(lambda: window.nav.stage_state(TAB_PROFILING) == StageState.STALE, timeout=3000)
     assert window.nav.stage_state(TAB_PATTERN_DETECTION) == StageState.STALE
     assert window.nav.detail(TAB_BUILD) == "sources changed"
+    # undone: the sources are those the stages were made from again
+    idle(qtbot, window.apply_panel)
+    dialog_answers.answer("ask_yes_no", True)
     window.apply_panel.undo_action.trigger()
-    qtbot.waitUntil(lambda: window.nav.stage_state(TAB_APPLY) == StageState.NOT_RUN, timeout=3000)
+    qtbot.waitUntil(lambda: window.nav.stage_state(TAB_APPLY) == StageState.NOT_RUN, timeout=10000)
+    qtbot.waitUntil(lambda: window.nav.stage_state(TAB_BUILD) == StageState.DONE, timeout=5000)
+    assert window.nav.stage_state(TAB_PROFILING) == StageState.DONE
+    assert window.nav.stage_state(TAB_PATTERN_DETECTION) == StageState.DONE
+
+
+def test_apply_and_undo_wait_while_another_stage_runs(qtbot: QtBot, tmp_path: Path) -> None:
+    arguments = make_patch_project(tmp_path)
+    window = MainWindow(arguments)
+    qtbot.addWidget(window)
+    panel = window.apply_panel
+    panel.selector.set_selected_ids(["1"])
+    idle(qtbot, panel)
+    assert panel.apply_button.isEnabled()
+    for other in (
+        window.build_panel,
+        window.profiling_panel,
+        window.hotspot_panel,
+        window.execute_panel,
+        window.autotuning_panel,
+        window.pattern_detection_panel,
+    ):
+        other.set_busy(True)
+        assert panel.is_blocked() and not panel.apply_button.isEnabled() and not panel.undo_action.isEnabled()
+        assert (
+            type(other).__name__ in panel.apply_button.toolTip() or other.output_title in panel.apply_button.toolTip()
+        )
+        panel.apply()  # nothing happens
+        assert source_of(panel) == SOURCE and not panel._work_running
+        other.set_busy(False)
+        assert not panel.is_blocked() and panel.apply_button.isEnabled()
+
+
+def test_the_other_stages_wait_while_the_sources_are_written(qtbot: QtBot, tmp_path: Path) -> None:
+    window = MainWindow(make_patch_project(tmp_path))
+    qtbot.addWidget(window)
+    window.apply_panel.set_busy(True)
+    assert window.build_panel._blocked and window.execute_panel._blocked and window.profiling_panel._blocked
+    window.apply_panel.set_busy(False)
+    assert not window.build_panel._blocked and not window.execute_panel._blocked
+
+
+def test_apply_is_off_for_a_selection_whose_patch_is_rejected(qtbot: QtBot, tmp_path: Path) -> None:
+    panel = make_panel(qtbot, tmp_path, two_hunks=True)
+    source = Path(panel.arguments.project_root) / "main.c"
+    before = source.read_text()
+    panel.selector.set_selected_ids(["1"])
+    panel.update_preview()
+    idle(qtbot, panel)
+    assert "Cannot be applied" in panel.preview_note.text()
+    assert not panel.apply_button.isEnabled() and "Cannot be applied" in panel.apply_button.toolTip()
+    assert source.read_text() == before and sorted(p.name for p in source.parent.iterdir() if p.is_file()) == ["main.c"]
 
 
 def test_the_stage_is_in_the_results_group(qtbot: QtBot, tmp_path: Path) -> None:

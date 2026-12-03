@@ -241,6 +241,7 @@ class MainWindow(QMainWindow):
         # in the order of the sidebar
         for name in TAB_ORDER:
             self.add_tab(name, panels[name])
+        self.apply_panel.busy_changed.connect(self._apply_state_changed)
 
         # the autotuner records its measurements as execution results
         state.subscribe(AutotuningFinished, lambda _event: self.report_panel.update_display())
@@ -427,6 +428,19 @@ class MainWindow(QMainWindow):
         self.report_panel.set_execution_running(running)
         self.setup_panel.set_blocked(running)
 
+    def _apply_state_changed(self, running: bool) -> None:
+        """The Apply Suggestions stage writes the sources: the stages that build or run them wait."""
+        self.build_panel.set_blocked(running)
+        self._build_state_changed(running)
+
+    def _update_apply_blocked(self) -> None:
+        """The sources must not change while a job of another stage runs."""
+        apply_panel = getattr(self, "apply_panel", None)
+        if apply_panel is None:
+            return
+        busy = [p.output_title or type(p).__name__ for p in self.panels if p is not apply_panel and p.is_busy()]
+        apply_panel.set_blocked(bool(busy), f"A job is running ({', '.join(busy)})." if busy else "")
+
     def _run_state_changed(self, other: "ExecutePanel | ProfilingPanel", running: bool) -> None:
         other.set_blocked(running)
         # Execute and Profiling run the configuration: not while it is built
@@ -523,6 +537,8 @@ class MainWindow(QMainWindow):
         self._tab_widgets[name] = widget
         if isinstance(widget, Panel):
             self.panels.append(widget)
+            if widget is not getattr(self, "apply_panel", None):
+                widget.busy_changed.connect(lambda _busy: self._update_apply_blocked())
             self._add_output_of(name, widget)
             if name in self.nav.stages():
                 widget.busy_changed.connect(lambda busy, key=name: self.nav.set_running(key, busy))

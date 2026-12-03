@@ -11,14 +11,19 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import pytest
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services import apply_suggestions as service
-from discopop_library.ProjectManager.services.source_changes import changed_after, last_source_change
+from discopop_library.ProjectManager.services.patches import applied_state
+from discopop_library.ProjectManager.services.source_changes import (
+    changed_after,
+    last_source_change,
+    record_source_change,
+)
 
 SOURCE = "int a() {\n  int x = 0;\n  return x;\n}\n\nint b() {\n  int y = 0;\n  return y;\n}\n"
 SECOND = "int c() {\n  int z = 0;\n  return z;\n}\n"
@@ -121,6 +126,8 @@ def test_a_rejected_patch_is_a_failure_and_leaves_the_sources(project: ProjectMa
     (Path(project.project_root) / "main.c").write_text("int main() { return 42; }\n")
     outcome = service.apply_selection(project, ["1"])
     assert not outcome.ok and outcome.result is not None and outcome.result.failed == ["1"]
+    # no claim the code is unmodified without checking: it was put back, and the message says so
+    assert outcome.message().startswith("Nothing was changed.") and "UNMODIFIED" not in outcome.message()
     assert "int main() { return 42; }" in source_of(project)
     assert last_source_change(project.dot_dp) is None
 
@@ -135,8 +142,9 @@ def test_undo_reports_what_cannot_be_reverted(project: ProjectManagerArguments) 
     service.apply_selection(project, ["1"])
     (Path(project.project_root) / "main.c").write_text("int main() { return 42; }\n")
     outcome = service.undo_applied(project)
-    assert not outcome.ok and outcome.remaining == ("1",)
-    assert "1" in outcome.message()
+    assert not outcome.ok and outcome.remaining == ("1",) and outcome.failed == ("1",)
+    assert "Nothing was changed" in outcome.message() and "1" in outcome.message()
+    assert service.applied_suggestions(project.dot_dp) == ["1"]
 
 
 def test_patches_outside_the_project_need_a_confirmation(tmp_path: Path) -> None:
@@ -210,22 +218,169 @@ def test_agent_approved_suggestions_are_recognised() -> None:
     assert service.agent_approved_ids(infos, ["1", "2", "3"]) == ["2"]
 
 
-def test_changed_after_compares_with_the_time_something_was_made(project: ProjectManagerArguments) -> None:
-    assert not changed_after(project.dot_dp, 100.0)
-    from discopop_library.ProjectManager.services.source_changes import record_source_change
-
-    record_source_change(project.dot_dp, "apply", ["1"], when=200.0)
-    assert changed_after(project.dot_dp, 100.0)
-    assert not changed_after(project.dot_dp, 300.0)
-    assert not changed_after(project.dot_dp, None)
+BIG = "".join(f"line{i}\n" for i in range(1, 61))
 
 
-def test_no_backup_files_of_patch_are_left_in_the_sources(project: ProjectManagerArguments) -> None:
+def files_of(directory: Path) -> List[str]:
+    return sorted(p.name for p in directory.iterdir() if p.is_file())
+
+
+def make_two_hunk_project(tmp_path: Path) -> ProjectManagerArguments:
+    """Suggestion 1 changes line 5 and line 55; the sources have line 55 changed already, so its second hunk is
+    rejected while the first one applies."""
+    root = tmp_path / "project"
+    root.mkdir()
+    arguments = make_arguments(root)
+    source = root / "main.c"
+    source.write_text(BIG)
+    dot_dp = root / ".discopop"
+    modified = root / "m"
+    modified.write_text(BIG.replace("line5\n", "LINE5\n").replace("line55\n", "LINE55\n"))
+    diff = subprocess.run(["diff", "-Naru", str(source), str(modified)], stdout=subprocess.PIPE).stdout
+    modified.unlink()
+    (dot_dp / "patch_generator" / "1").mkdir(parents=True)
+    (dot_dp / "patch_generator" / "1" / "1.patch").write_bytes(diff)
+    (dot_dp / "FileMapping.txt").write_text(f"1\t{source}\n")
+    (dot_dp / "line_mapping.json").write_text(json.dumps({"1": {str(i): i for i in range(1, 70)}}))
+    source.write_text(BIG.replace("line55\n", "changed55\n"))
+    return arguments
+
+
+def test_a_patch_with_a_rejected_hunk_leaves_the_file_as_it_was(tmp_path: Path) -> None:
+    arguments = make_two_hunk_project(tmp_path)
+    source = Path(arguments.project_root) / "main.c"
+    before = source.read_text()
+    mtime = source.stat().st_mtime_ns
+    outcome = service.apply_selection(arguments, ["1"])
+    assert not outcome.ok and not outcome.committed and outcome.applied == []
+    assert source.read_text() == before and source.stat().st_mtime_ns == mtime
+    assert files_of(source.parent) == ["main.c"]  # no .rej, no .orig
+    assert service.applied_suggestions(arguments.dot_dp) == []
+    assert last_source_change(arguments.dot_dp) is None
+    assert outcome.message().startswith("Nothing was changed.") and "UNMODIFIED" not in outcome.message()
+    # the preview says so before anything is written
+    assert service.preview(arguments, ["1"]).failed == ("1",)
+    assert files_of(source.parent) == ["main.c"]
+
+
+def test_a_failing_second_file_puts_the_first_one_back(project: ProjectManagerArguments) -> None:
+    root = Path(project.project_root)
+    other = root / "other.c"
+    other.write_text(SECOND)
+    dot_dp = Path(project.dot_dp)
+    (dot_dp / "FileMapping.txt").write_text(f"1\t{root / 'main.c'}\n2\t{other}\n")
+    _write_patch(dot_dp, "4", 1, root / "main.c", "  int x = 0;", "  int x = 7;")
+    _write_patch(dot_dp, "4", 2, other, "  int z = 0;", "  int z = 4;")
+    other.write_text(SECOND.replace("int z = 0;", "int z = 99;"))
+    before = (source_of(project), other.read_text())
+    outcome = service.apply_selection(project, ["4"])
+    assert not outcome.ok and (source_of(project), other.read_text()) == before
+    assert files_of(root) == ["main.c", "other.c"]
+    assert service.applied_suggestions(project.dot_dp) == []
+    # one failing suggestion of two: none is applied
+    both = service.apply_selection(project, ["1", "4"])
+    assert not both.ok and source_of(project) == before[0] and service.applied_suggestions(project.dot_dp) == []
+
+
+def test_backup_files_the_user_had_are_kept_and_new_ones_removed(project: ProjectManagerArguments) -> None:
     source = Path(project.project_root) / "main.c"
-    # shifted lines: patch applies the hunks with an offset and keeps a main.c.orig
+    # shifted lines: patch applies the hunks with an offset and writes main.c.orig
+    source.write_text("// comment\n// comment\n" + SOURCE)
+    (source.parent / "main.c.orig").write_text("USER BACKUP\n")
+    (source.parent / "main.c.rej").write_text("USER REJECTS\n")
+    assert service.apply_selection(project, ["1"]).ok
+    assert files_of(source.parent) == ["main.c", "main.c.orig", "main.c.rej"]
+    assert (source.parent / "main.c.orig").read_text() == "USER BACKUP\n"
+    assert (source.parent / "main.c.rej").read_text() == "USER REJECTS\n"
+    assert service.undo_applied(project).ok
+    assert (source.parent / "main.c.orig").read_text() == "USER BACKUP\n"
+    assert source.read_text() == "// comment\n// comment\n" + SOURCE
+
+
+def test_no_backup_files_are_left_without_a_user_backup(project: ProjectManagerArguments) -> None:
+    source = Path(project.project_root) / "main.c"
     source.write_text("// comment\n// comment\n" + SOURCE)
     assert service.apply_selection(project, ["1"]).ok
-    assert sorted(p.name for p in source.parent.iterdir() if p.is_file()) == ["main.c"]
+    assert files_of(source.parent) == ["main.c"]
     assert service.undo_applied(project).ok
-    assert sorted(p.name for p in source.parent.iterdir() if p.is_file()) == ["main.c"]
-    assert source.read_text() == "// comment\n// comment\n" + SOURCE
+    assert files_of(source.parent) == ["main.c"]
+
+
+def test_single_suggestions_can_be_undone(project: ProjectManagerArguments) -> None:
+    service.apply_selection(project, ["1", "2"])
+    outcome = service.undo_applied(project, ["2"])
+    assert outcome.ok and outcome.undone == ("2",) and outcome.remaining == ("1",)
+    assert "int x = 1;" in source_of(project) and "int y = 0;" in source_of(project)
+
+
+def test_a_failed_undo_changes_nothing_and_leaves_no_rejects(project: ProjectManagerArguments) -> None:
+    service.apply_selection(project, ["1", "2"])
+    source = Path(project.project_root) / "main.c"
+    source.write_text(source.read_text().replace("int y = 2;", "int y = 5;"))
+    before = source.read_text()
+    outcome = service.undo_applied(project)
+    assert not outcome.ok and outcome.failed == ("2",)
+    assert source.read_text() == before and files_of(source.parent) == ["main.c"]
+    assert service.applied_suggestions(project.dot_dp) == ["1", "2"]
+
+
+def test_the_working_directory_is_not_changed(project: ProjectManagerArguments, tmp_path: Path) -> None:
+    here = os.getcwd()
+    service.preview(project, ["1"])
+    service.apply_selection(project, ["1"])
+    service.undo_applied(project)
+    assert os.getcwd() == here
+
+
+# ---- what the stages show afterwards ----
+
+
+def _set_applied(dot_dp: str, ids: List[str]) -> None:
+    path = Path(dot_dp, "patch_applicator", "applied_suggestions.json")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"applied": ids}))
+
+
+def test_apply_then_undo_leaves_nothing_stale(project: ProjectManagerArguments) -> None:
+    dot_dp = project.dot_dp
+    before_all = 1.0  # something made before the first change
+    service.apply_selection(project, ["1"])
+    assert changed_after(dot_dp, before_all)  # made without it: stale now
+    service.undo_applied(project)
+    # made before the apply: the sources are the same again
+    assert not changed_after(dot_dp, before_all)
+    assert not changed_after(dot_dp, None)
+
+
+def test_something_made_while_suggestions_were_applied_is_stale_after_the_undo(
+    project: ProjectManagerArguments,
+) -> None:
+    dot_dp = project.dot_dp
+    service.apply_selection(project, ["1"])
+    applied_at = last_source_change(dot_dp)
+    assert applied_at is not None
+    assert not changed_after(dot_dp, applied_at + 1e-3)  # a build made after the apply
+    service.undo_applied(project)
+    undone_at = last_source_change(dot_dp)
+    assert undone_at is not None and undone_at > applied_at
+    assert changed_after(dot_dp, (applied_at + undone_at) / 2)
+
+
+def test_a_change_made_by_the_command_line_counts(project: ProjectManagerArguments) -> None:
+    dot_dp = project.dot_dp
+    assert not changed_after(dot_dp, 100.0)
+    _set_applied(dot_dp, ["1"])
+    os.utime(Path(dot_dp, "patch_applicator", "applied_suggestions.json"), (500.0, 500.0))
+    assert changed_after(dot_dp, 100.0)  # made before the command line applied it
+    assert not changed_after(dot_dp, 600.0)  # made after it
+
+
+def test_the_journal_keeps_the_state_before_the_first_change(project: ProjectManagerArguments) -> None:
+    dot_dp = project.dot_dp
+    first = applied_state(dot_dp)
+    _set_applied(dot_dp, ["2"])
+    record_source_change(dot_dp, "apply", ["2"], first, when=200.0)
+    assert changed_after(dot_dp, 100.0) and not changed_after(dot_dp, 300.0)
+    _set_applied(dot_dp, [])
+    record_source_change(dot_dp, "undo", ["2"], applied_state(dot_dp), when=400.0)
+    assert not changed_after(dot_dp, 100.0) and changed_after(dot_dp, 300.0)

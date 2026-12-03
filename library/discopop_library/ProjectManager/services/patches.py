@@ -8,6 +8,8 @@
 
 """Discovery of the patches the patch generator wrote below ``<dot_dp>/patch_generator``."""
 
+import hashlib
+import json
 import os
 from typing import Dict, Iterable, List, Tuple
 
@@ -56,3 +58,29 @@ def has_patches(dot_dp_path: str) -> bool:
 
 def sort_suggestion_ids(ids: Iterable[str]) -> List[str]:
     return sorted(ids, key=suggestion_order)
+
+
+# what the patch applicator recorded as applied to the sources of the project (also by its command line)
+APPLIED_FILE = os.path.join("patch_applicator", "applied_suggestions.json")
+
+
+def applied_suggestions(dot_dp_path: str) -> List[str]:
+    """The ids of the suggestions that are applied to the project's sources, in the order they were applied."""
+    try:
+        with open(os.path.join(dot_dp_path, APPLIED_FILE), "r") as f:
+            return [str(s) for s in json.load(f)["applied"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def _state_of(ids: Iterable[str]) -> str:
+    return hashlib.sha1(",".join(sort_suggestion_ids(set(ids))).encode()).hexdigest()[:12]
+
+
+# the state of sources to which no suggestion was applied
+EMPTY_STATE = _state_of(())
+
+
+def applied_state(dot_dp_path: str) -> str:
+    """A short hash of the set of applied suggestions: what the sources hold of them, whoever applied them."""
+    return _state_of(applied_suggestions(dot_dp_path))

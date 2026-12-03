@@ -25,7 +25,6 @@ from discopop_library.ProjectManager.configurations.builds import ROLE_VALIDATE,
 from discopop_library.ProjectManager.configurations.project_environment import stale_directories_message
 from discopop_library.ProjectManager.plots import hotspot_data
 from discopop_library.ProjectManager.services import callpath_pruning, openmp_handling
-from discopop_library.ProjectManager.services.apply_suggestions import applied_suggestions
 from discopop_library.ProjectManager.services.source_changes import changed_after
 from discopop_library.ProjectManager.services.autotuner_results import autotuner_results_exist
 from discopop_library.ProjectManager.services.explorer_state import (
@@ -37,7 +36,7 @@ from discopop_library.ProjectManager.services.hotspot_build import BUILD_MISMATC
 from discopop_library.ProjectManager.services.hotspot_session import HotspotSession
 from discopop_library.ProjectManager.services.hotspot_session import forget_build_states as forget_hotspot_build_states
 from discopop_library.ProjectManager.services.patch_repair_view import load_results as load_patch_repair_results
-from discopop_library.ProjectManager.services.patches import count_patches, has_patches
+from discopop_library.ProjectManager.services.patches import applied_suggestions, count_patches, has_patches
 from discopop_library.ProjectManager.services import blocker_resolution_view
 
 # The keys of the stages; they equal the names of the tabs of the main window (qt_gui/tabs.py re-exports them).
@@ -183,23 +182,17 @@ def _build_status(arguments: ProjectManagerArguments, config: Optional[str]) -> 
     if not config:
         return StageStatus(StageState.NOT_RUN, "no configuration selected")
     owner = build_owner_of(arguments.project_config_dir, config)
-    modes = sorted(
-        {
-            build.mode
-            for build in list_builds(arguments.project_dir)
-            if build.configuration == owner and build.role != ROLE_VALIDATE
-        }
-    )
-    if not modes:
-        return StageStatus(StageState.NOT_RUN, "no build")
-    # the Build stage compares the sources with the fingerprint of each build itself (it reads the whole project); the
-    # sidebar only knows that suggestions were applied or undone after the last compilation
     builds = [
-        build.built_at
+        build
         for build in list_builds(arguments.project_dir)
         if build.configuration == owner and build.role != ROLE_VALIDATE
     ]
-    if changed_after(arguments.dot_dp, max(builds, default=None)):
+    modes = sorted({build.mode for build in builds})
+    if not modes:
+        return StageStatus(StageState.NOT_RUN, "no build")
+    # the Build stage compares the sources with the fingerprint of each build itself (it reads the whole project); the
+    # sidebar only knows that the applied suggestions are not those the newest build was made with
+    if changed_after(arguments.dot_dp, max(build.built_at for build in builds)):
         return StageStatus(StageState.STALE, SOURCES_CHANGED)
     return StageStatus(StageState.DONE, "built: " + ", ".join(modes))
 

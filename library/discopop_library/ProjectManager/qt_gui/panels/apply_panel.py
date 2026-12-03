@@ -9,18 +9,21 @@
 """The Apply Suggestions stage: writing chosen suggestions into the project's sources, with a preview and an undo.
 
 What happens is in ``services/apply_suggestions.py`` (the patch applicator in the project's ``.discopop``); the panel
-only reads the selection, shows the combined diff and asks for the confirmations. After an apply or an undo it
+only reads the selection, shows the combined diff and asks for the confirmations. The preview, the apply, the undo and
+the look at git run on a worker thread (``WorkRunner``); the main window blocks the stage while a job of another stage
+runs (:meth:`set_blocked`) and the others while this one writes the sources. After an apply or an undo the panel
 publishes ``SourcesChanged``: Build, Profiling and Pattern Detection then show up as stale.
 """
 
-from typing import List, Optional
+from typing import Any, Callable, List, Optional
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QShowEvent
 from PySide6.QtWidgets import QLabel, QMenu, QSplitter, QToolButton, QVBoxLayout, QWidget
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
+from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
@@ -31,7 +34,8 @@ from discopop_library.ProjectManager.services.outside_patches import (
     apply_confirmation_text,
     outside_project_suggestions,
 )
-from discopop_library.ProjectManager.services.patches import has_patches
+from discopop_library.ProjectManager.services.jobs import WorkEvent, WorkFinished, WorkRunner
+from discopop_library.ProjectManager.services.patches import applied_suggestions, has_patches
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
     AutotuningFinished,
@@ -54,6 +58,8 @@ SELECT_HINT = "Select suggestions to see their changes."
 NO_SUGGESTIONS_TITLE = "No suggestions"
 NO_SUGGESTIONS_TEXT = "Run the Pattern Detection first."
 NO_BEST_TOOLTIP = "The autotuner has no result for this configuration."
+UNDO_TITLE = "Undo applied suggestions"
+GIT_TITLE = "Uncommitted changes"
 PREVIEW_DELAY_MS = 150
 
 
@@ -74,6 +80,15 @@ class ApplyPanel(Panel):
     ) -> None:
         super().__init__(arguments, project_state, status, parent)
         self._tabs = tabs
+        self._work_running = False
+        self._runner: Optional[WorkRunner] = None
+        self._blocked = False
+        self._block_reason = ""
+        self._offered = False
+        self._applied: List[str] = []
+        self._preview: Optional[service.Preview] = None
+        self._preview_dirty = False
+        self._git_generation = 0
 
         self.apply_button = widgets.primary_button(
             APPLY_TEXT, self.apply, tooltip="Write the selected suggestions into the source files"
@@ -146,30 +161,53 @@ class ApplyPanel(Panel):
     # --- display ---
 
     def refresh(self) -> None:
-        """Read the suggestions, what is applied and the state of the project again."""
+        """Read the suggestions and what is applied again (small files; git is asked on activation and before an
+        apply, in the background)."""
         dot_dp = self.arguments.dot_dp
         self.selector.refresh()
-        applied = service.applied_suggestions(dot_dp)
-        offered = has_patches(dot_dp)
-        self.no_suggestions_banner.setVisible(not offered and not applied)
-        self.apply_button.setEnabled(offered)
-        self.undo_action.setEnabled(bool(applied))
+        self._applied = applied_suggestions(dot_dp)
+        self._offered = has_patches(dot_dp)
+        self.no_suggestions_banner.setVisible(not self._offered and not self._applied)
         best = service.autotuner_best(dot_dp, self.project_state.current_config)
         self.best_button.setEnabled(bool(best))
         self.best_button.setToolTip("" if best else NO_BEST_TOOLTIP)
-        if applied:
-            self.header.chip.set_status(widgets.CHIP_OK, f"{len(applied)} applied: " + ", ".join(applied))
+        if self._applied:
+            self.header.chip.set_status(widgets.CHIP_OK, f"{len(self._applied)} applied: " + ", ".join(self._applied))
         else:
             self.header.chip.set_status(widgets.CHIP_IDLE, NOTHING_APPLIED)
-        warning = service.uncommitted_changes_warning(self.arguments.project_root)
-        self.git_banner.setVisible(warning is not None)
-        if warning is not None:
-            self.git_banner.set_message("Uncommitted changes", warning)
+        self._update_buttons()
         self._on_selection_changed()
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 (Qt's name)
+        super().showEvent(event)
+        self._check_git()
+
+    def set_blocked(self, blocked: bool, reason: str = "") -> None:
+        """A job of another stage runs (``blocked``): the sources must not change meanwhile."""
+        self._blocked = blocked
+        self._block_reason = reason or "A job is running."
+        self._update_buttons()
+
+    def is_blocked(self) -> bool:
+        return self._blocked
+
+    def _update_buttons(self) -> None:
+        reason = ""
+        if self._blocked:
+            reason = self._block_reason
+        elif self._work_running:
+            reason = "Working..."
+        elif self._preview is not None and self._preview.failed:
+            reason = "Cannot be applied to the current sources: " + ", ".join(self._preview.failed)
+        self.apply_button.setEnabled(self._offered and not reason)
+        self.apply_button.setToolTip(reason or "Write the selected suggestions into the source files")
+        undo_reason = self._block_reason if self._blocked else ("Working..." if self._work_running else "")
+        self.undo_action.setEnabled(bool(self._applied) and not undo_reason)
+        self.undo_action.setToolTip(undo_reason)
 
     def selected_ids(self) -> List[str]:
         """The selected suggestions that can still be applied."""
-        applied = set(service.applied_suggestions(self.arguments.dot_dp))
+        applied = set(applied_suggestions(self.arguments.dot_dp))
         return [sid for sid in self.selector.get_selected_ids() if sid not in applied]
 
     def _on_selection_changed(self) -> None:
@@ -181,15 +219,54 @@ class ApplyPanel(Panel):
         self.summary_label.setText(text)
         self._preview_timer.start()
 
+    # --- background work ---
+
+    def _submit(self, work: Callable[[], Any], done: Callable[[Any], None], *, writes: bool = False) -> None:
+        """Run ``work`` on a worker thread and ``done(result)`` on the main thread; one at a time. ``writes``: it
+        changes the sources, so the sidebar shows the stage as busy and the stages that run the program wait."""
+        self._work_running = True
+        if writes:
+            self.set_busy(True)
+        self._update_buttons()
+
+        def handle(event: WorkEvent) -> None:
+            if not isinstance(event, WorkFinished):
+                return
+            self._work_running = False
+            if writes:
+                self.set_busy(False)
+            if event.error is not None:
+                dialogs.show_error(self, "Apply Suggestions", event.error)
+            else:
+                done(event.result)
+            self._update_buttons()
+            if self._preview_dirty and not self._work_running:
+                self.update_preview()
+
+        self._runner = start_work(self, lambda _context: work(), handle)
+
     def update_preview(self) -> None:
-        """Show the combined diff of the selection (nothing is written)."""
+        """Compute the combined diff of the selection on a worker thread and show it (nothing is written)."""
         self._preview_timer.stop()
+        if self._work_running:
+            self._preview_dirty = True
+            return
+        self._preview_dirty = False
         ids = self.selector.get_selected_ids()
         if not ids:
+            self._preview = None
             self.preview_note.setText(SELECT_HINT)
             self.preview_view.set_code("")
+            self._update_buttons()
             return
-        result = service.preview(self.arguments, ids)
+        self.preview_note.setText("Computing...")
+        self._submit(lambda: service.preview(self.arguments, ids), lambda result: self._show_preview(ids, result))
+
+    def _show_preview(self, ids: List[str], result: service.Preview) -> None:
+        if ids != self.selector.get_selected_ids():
+            self._preview_dirty = True  # the selection changed meanwhile
+            return
+        self._preview = result
         notes = []
         if result.already_applied:
             notes.append("Already applied, left out: " + ", ".join(result.already_applied) + ".")
@@ -201,6 +278,29 @@ class ApplyPanel(Panel):
         else:
             self.preview_view.set_code(service.NOTHING_TO_SHOW)
 
+    def _check_git(self) -> None:
+        """Look at git for uncommitted changes (of the files the selection patches) in the background."""
+        self._git_generation += 1
+        generation = self._git_generation
+        root = self.arguments.project_root
+        dot_dp = self.arguments.dot_dp
+        ids = self.selector.get_selected_ids()
+
+        def work() -> Optional[str]:
+            files = service.suggestion_target_files(dot_dp, ids) if ids else []
+            return service.uncommitted_changes_warning(root, files)
+
+        def handle(event: WorkEvent) -> None:
+            if isinstance(event, WorkFinished) and event.error is None and generation == self._git_generation:
+                self._show_git_warning(event.result)
+
+        start_work(self, lambda _context: work(), handle)
+
+    def _show_git_warning(self, warning: Optional[str]) -> None:
+        self.git_banner.setVisible(warning is not None)
+        if warning is not None:
+            self.git_banner.set_message(GIT_TITLE, warning)
+
     # --- actions ---
 
     def use_best_combination(self) -> None:
@@ -208,6 +308,8 @@ class ApplyPanel(Panel):
         self.selector.set_selected_ids(service.autotuner_best(self.arguments.dot_dp, self.project_state.current_config))
 
     def apply(self) -> None:
+        if self._blocked or self._work_running:
+            return
         ids = self.selected_ids()
         if not ids:
             self.status.set(service.NOTHING_TO_APPLY, widgets.STATUS_IDLE, reset_ms=5000)
@@ -215,14 +317,41 @@ class ApplyPanel(Panel):
         outside = outside_project_suggestions(self.arguments.dot_dp, ids)
         if outside and not dialogs.ask_yes_no(self, CONFIRMATION_TITLE, apply_confirmation_text(outside)):
             return
-        outcome = service.apply_selection(self.arguments, ids, allow_outside_project=bool(outside))
-        self._after_change(outcome.message(), outcome.ok, outcome.log, bool(outcome.applied))
+        root = self.arguments.project_root
+        files = service.suggestion_target_files(self.arguments.dot_dp, ids)
+        # git is asked right before the apply, not from an earlier look
+        self._submit(
+            lambda: service.uncommitted_changes_warning(root, files),
+            lambda warning: self._after_git_check(ids, bool(outside), warning),
+        )
+
+    def _after_git_check(self, ids: List[str], allow_outside: bool, warning: Optional[str]) -> None:
+        self._show_git_warning(warning)
+        if warning is not None and not dialogs.ask_yes_no(self, GIT_TITLE, warning + "\n\nApply anyway?"):
+            return
+        self._submit(
+            lambda: service.apply_selection(self.arguments, ids, allow_outside_project=allow_outside),
+            lambda outcome: self._after_change(outcome.message(), outcome.ok, outcome.log, outcome.committed),
+            writes=True,
+        )
 
     def undo(self) -> None:
-        if not service.applied_suggestions(self.arguments.dot_dp):
+        if self._blocked or self._work_running:
             return
-        outcome = service.undo_applied(self.arguments)
-        self._after_change(outcome.message(), outcome.ok, outcome.log, bool(outcome.undone))
+        applied = applied_suggestions(self.arguments.dot_dp)
+        if not applied:
+            return
+        question = (
+            f"This takes {len(applied)} suggestion(s) out of the project sources: {', '.join(applied)}.\n\n"
+            "All suggestions applied to them are reverted, also those applied outside the GUI."
+        )
+        if not dialogs.ask_yes_no(self, UNDO_TITLE, question):
+            return
+        self._submit(
+            lambda: service.undo_applied(self.arguments),
+            lambda outcome: self._after_change(outcome.message(), outcome.ok, outcome.log, bool(outcome.undone)),
+            writes=True,
+        )
 
     def _after_change(self, message: str, ok: bool, log: str, changed: bool) -> None:
         self.status.set(message, widgets.STATUS_OK if ok else widgets.STATUS_FAIL, reset_ms=8000)

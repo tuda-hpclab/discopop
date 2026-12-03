@@ -331,6 +331,7 @@ def test_apply_stage_states(tmp_path: Path) -> None:
 
 def test_stages_made_from_the_old_sources_are_stale_after_a_change(tmp_path: Path) -> None:
     from discopop_library.ProjectManager.configurations.builds import BuildRecord, write_build
+    from discopop_library.ProjectManager.services.patches import EMPTY_STATE
     from discopop_library.ProjectManager.services.source_changes import record_source_change
 
     arguments = make_arguments(tmp_path)
@@ -348,7 +349,8 @@ def test_stages_made_from_the_old_sources_are_stale_after_a_change(tmp_path: Pat
     assert before[STAGE_PATTERN_DETECTION].state == StageState.DONE
 
     # suggestions were applied (or undone) after all of them were made
-    record_source_change(dot_dp, "apply", ["1"], when=2000.0)
+    touch(os.path.join(dot_dp, "patch_applicator", "applied_suggestions.json"), json.dumps({"applied": ["1"]}), 2000.0)
+    record_source_change(dot_dp, "apply", ["1"], EMPTY_STATE, when=2000.0)
     after = statuses(arguments, "tiny")
     assert after[STAGE_BUILD] == StageStatus(StageState.STALE, "sources changed")
     assert after[STAGE_PROFILING] == StageStatus(StageState.STALE, "sources changed")
