@@ -19,7 +19,7 @@ from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManag
 from discopop_library.ProjectManager.configurations.compile_script import resolve_incremental_compile_script_path
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
-from discopop_library.ProjectManager.qt_gui.wizard import ConfigurationWizard, PlaceholderScriptEditor
+from discopop_library.ProjectManager.qt_gui.wizard import ConfigurationWizard, PlaceholderScriptEditor, _Step
 from discopop_library.ProjectManager.services.configurations import has_real_configuration
 from discopop_library.ProjectManager.services.excluded_directories import load_excluded_directories
 from discopop_library.ProjectManager.services.included_directories import load_included_directories
@@ -49,32 +49,50 @@ def wizard(
     return make_wizard(make_arguments(tmp_path / "project"))
 
 
-def go_to(wizard: ConfigurationWizard, step: int) -> None:
-    for _ in range(step):
-        if wizard.currentId() >= step:
+def go_to(wizard: ConfigurationWizard, page: _Step) -> None:
+    target = wizard.page_id(page)
+    for _ in range(target):
+        if wizard.currentId() >= target:
             break
         wizard.next()
-    assert wizard.currentId() == step
+    assert wizard.currentId() == target
 
 
-def test_the_steps_are_titled_like_the_tk_wizard(wizard: ConfigurationWizard) -> None:
-    assert wizard.currentId() == 0
-    assert wizard.windowTitle() == "Configuration Assistant - Step 1 of 10: Welcome"
-    assert wizard.currentPage().title() == "Step 1 of 10: Welcome"
+def enter_compile_sh(wizard: ConfigurationWizard, text: str) -> None:
+    wizard.compile_sh_text.setPlainText(text)
+
+
+def to_test_page(wizard: ConfigurationWizard, text: str = "#!/bin/bash\n$CXX a.cpp\n") -> None:
+    enter_compile_sh(wizard, text)
+    wizard.next()
+    assert wizard.currentPage() is wizard.test_page
+
+
+def test_there_are_four_pages_titled_by_their_position(wizard: ConfigurationWizard) -> None:
+    assert [step.name for step in wizard.steps] == ["Build", "Test Compilation", "Run", "Done"]
+    assert wizard.pageIds() == [0, 1, 2, 3]
+    assert wizard.currentPage() is wizard.build_page
+    assert wizard.windowTitle() == "Configuration Assistant - Step 1 of 4: Build"
     assert wizard.button(wizard.WizardButton.BackButton).text() == "< Back"
     assert wizard.button(wizard.WizardButton.NextButton).text() == "Next >"
-    wizard.next()
-    assert wizard.windowTitle() == "Configuration Assistant - Step 2 of 10: Write Permissions Check"
+    to_test_page(wizard)
+    assert wizard.windowTitle() == "Configuration Assistant - Step 2 of 4: Test Compilation"
     wizard.back()
-    assert wizard.currentId() == 0
-    go_to(wizard, 9)
+    assert wizard.currentPage() is wizard.build_page
+    go_to(wizard, wizard.done_page)
     assert wizard.button(wizard.WizardButton.FinishButton).text() == "Finish"
+
+
+def test_the_optional_parts_are_collapsed(wizard: ConfigurationWizard) -> None:
+    assert not wizard.incremental_section.toggle.isChecked()
+    assert not wizard.directories_section.toggle.isChecked()
+    assert not wizard.validation_section.toggle.isChecked()
+    assert not wizard.derived_section.toggle.isChecked()
 
 
 def test_the_compile_script_starts_with_a_placeholder_that_goes_at_the_first_key(
     qtbot: QtBot, wizard: ConfigurationWizard
 ) -> None:
-    go_to(wizard, 3)
     editor = wizard.compile_sh_text
     assert isinstance(editor, PlaceholderScriptEditor)
     assert editor.text() == "#!/bin/bash\n$CXX your_code.cpp -o a.out"
@@ -86,14 +104,13 @@ def test_the_compile_script_starts_with_a_placeholder_that_goes_at_the_first_key
 def test_leaving_the_compile_script_without_compiler_variables_asks(
     wizard: ConfigurationWizard, dialog_answers: DialogRecorder
 ) -> None:
-    go_to(wizard, 3)
     wizard.compile_sh_text.setPlainText("#!/bin/bash\ngcc a.c\n")
     dialog_answers.answer("ask_yes_no", False, True)
     wizard.next()
-    assert wizard.currentId() == 3
+    assert wizard.currentPage() is wizard.build_page
     assert dialog_answers.titles("ask_yes_no") == ["Missing Compiler Variables"]
     wizard.next()
-    assert wizard.currentId() == 4
+    assert wizard.currentPage() is wizard.test_page
     compile_sh = Path(wizard.arguments.project_config_dir, "compile.sh")
     assert compile_sh.read_text() == "#!/bin/bash\ngcc a.c\n" and os.access(compile_sh, os.X_OK)
 
@@ -105,11 +122,8 @@ def test_an_edited_compile_script_of_an_earlier_run_is_offered_again(
     Path(arguments.project_config_dir, "compile.sh").write_text("#!/bin/bash\n$CC mine.c\n")
     Path(arguments.project_config_dir, "seq_settings.json").write_text(json.dumps({"CC": "gcc", "CXXFLAGS": "-O2"}))
     created = make_wizard(arguments)
-    go_to(created, 3)
     assert not isinstance(created.compile_sh_text, PlaceholderScriptEditor)
     assert created.compile_sh_text.text() == "#!/bin/bash\n$CC mine.c\n"
-    created.next()
-    created.next()
     assert [e.text() for e in (created.cc_entry, created.cxx_entry, created.cflags_entry, created.cxxflags_entry)] == [
         "gcc",
         "clang++",
@@ -118,22 +132,27 @@ def test_an_edited_compile_script_of_an_earlier_run_is_offered_again(
     ]
 
 
-def test_the_write_access_step_reports_the_parent_folder(wizard: ConfigurationWizard) -> None:
-    assert "Write Access" in wizard.write_access_label.text()
+def test_the_write_access_warning_shows_only_without_write_access(
+    make_wizard: Callable[[ProjectManagerArguments], ConfigurationWizard],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert make_wizard(make_arguments(tmp_path / "a" / "project")).write_access_label.isHidden()
+    monkeypatch.setattr(os, "access", lambda *_args: False)
+    created = make_wizard(make_arguments(tmp_path / "b" / "project"))
+    assert not created.write_access_label.isHidden()
 
 
-def test_the_compilation_settings_are_written_and_derived(wizard: ConfigurationWizard) -> None:
-    go_to(wizard, 3)
-    wizard.compile_sh_text.setPlainText("#!/bin/bash\n$CXX a.cpp\n")
-    wizard.next()
-    wizard.next()  # incremental build script (skipped)
+def test_the_compilation_settings_are_written_and_the_derived_settings_saved_on_leaving_the_test(
+    wizard: ConfigurationWizard,
+) -> None:
     wizard.cc_entry.setText("gcc")
     wizard.cxx_entry.setText("g++")
     wizard.cflags_entry.setText("-O1")
-    wizard.next()
-    settings = json.loads(Path(wizard.arguments.project_config_dir, "seq_settings.json").read_text())
+    to_test_page(wizard, "#!/bin/bash\n$CXX a.cpp\n")
+    config_dir = Path(wizard.arguments.project_config_dir)
+    settings = json.loads((config_dir / "seq_settings.json").read_text())
     assert settings == {"CC": "gcc", "CXX": "g++", "CFLAGS": "-O1", "CXXFLAGS": ""}
-    wizard.next()  # test compilation -> derived settings
     assert json.loads(wizard.dp_settings_text.text())["CXX"] == "discopop_cxx"
     assert json.loads(wizard.par_settings_text.text())["CXX"] == "g++"
     assert [wizard.notebook.tabText(i) for i in range(3)] == [
@@ -141,32 +160,34 @@ def test_the_compilation_settings_are_written_and_derived(wizard: ConfigurationW
         "hd_settings.json",
         "par_settings.json",
     ]
+    assert not (config_dir / "dp_settings.json").exists()
+    wizard.next()
+    assert wizard.currentPage() is wizard.run_page
+    for name in ("dp_settings.json", "hd_settings.json", "par_settings.json"):
+        assert (config_dir / name).exists()
+    assert json.loads((config_dir / "par_settings.json").read_text())["CXX"] == "g++"
 
 
-def test_invalid_derived_settings_keep_the_wizard_on_the_step(
+def test_invalid_derived_settings_keep_the_wizard_on_the_page(
     wizard: ConfigurationWizard, dialog_answers: DialogRecorder
 ) -> None:
-    go_to(wizard, 7)
+    to_test_page(wizard)
     wizard.hd_settings_text.setPlainText("{not json")
     wizard.next()
-    assert wizard.currentId() == 7
+    assert wizard.currentPage() is wizard.test_page
     assert dialog_answers.titles("show_error") == ["Invalid JSON"]
+    assert wizard.derived_section.toggle.isChecked()
     assert not Path(wizard.arguments.project_config_dir, "dp_settings.json").exists()
     wizard.hd_settings_text.setPlainText("{}")
     wizard.next()
-    assert wizard.currentId() == 8
+    assert wizard.currentPage() is wizard.run_page
     assert json.loads(Path(wizard.arguments.project_config_dir, "hd_settings.json").read_text()) == {}
 
 
 def test_test_compilation_runs_the_compile_script_and_shows_the_outcome(
     qtbot: QtBot, wizard: ConfigurationWizard
 ) -> None:
-    go_to(wizard, 3)
-    wizard.compile_sh_text.setPlainText("#!/bin/bash\necho compiling $CXX\n")
-    wizard.next()
-    wizard.next()
-    wizard.next()
-    assert wizard.currentId() == 6
+    to_test_page(wizard, "#!/bin/bash\necho compiling $CXX\n")
     next_button = wizard.button(wizard.WizardButton.NextButton)
     wizard.run_test_button.click()
     assert wizard.test_status_label.text() == "Running..."
@@ -182,11 +203,7 @@ def test_test_compilation_runs_the_compile_script_and_shows_the_outcome(
 
 
 def test_a_failing_test_compilation_shows_the_exit_code(qtbot: QtBot, wizard: ConfigurationWizard) -> None:
-    go_to(wizard, 3)
-    wizard.compile_sh_text.setPlainText("#!/bin/bash\n# $CXX\necho broken >&2\nexit 3\n")
-    wizard.next()
-    wizard.next()
-    wizard.next()
+    to_test_page(wizard, "#!/bin/bash\n# $CXX\necho broken >&2\nexit 3\n")
     wizard.run_test_button.click()
     qtbot.waitUntil(lambda: wizard.test_status_label.text() != "Running...", timeout=20000)
     assert wizard.test_status_label.text() == "✗ Failed (exit code: 3)"
@@ -194,35 +211,40 @@ def test_a_failing_test_compilation_shows_the_exit_code(qtbot: QtBot, wizard: Co
 
 
 def test_the_configuration_needs_a_name(wizard: ConfigurationWizard, dialog_answers: DialogRecorder) -> None:
-    go_to(wizard, 8)
+    go_to(wizard, wizard.run_page)
     wizard.config_name_entry.setText("  ")
     wizard.next()
-    assert wizard.currentId() == 8
+    assert wizard.currentPage() is wizard.run_page
     assert dialog_answers.titles("show_error") == ["Invalid Configuration Name"]
 
 
 def test_finishing_writes_the_configuration(qtbot: QtBot, wizard: ConfigurationWizard) -> None:
-    go_to(wizard, 3)
-    wizard.compile_sh_text.setPlainText("#!/bin/bash\n$CXX a.cpp\n")
-    go_to(wizard, 8)
+    enter_compile_sh(wizard, "#!/bin/bash\n$CXX a.cpp\n")
+    go_to(wizard, wizard.run_page)
     wizard.config_name_entry.setText(" mine ")
     qtbot.keyClick(wizard.execute_sh_text, Qt.Key.Key_A)
     wizard.execute_sh_text.setPlainText("#!/bin/bash\n./a.out 5\n")
-    wizard.next()
     wizard.validate_sh_text.setPlainText("#!/bin/bash\ndiff a b\n")
+    wizard.next()
+    assert wizard.currentPage() is wizard.done_page
+    assert "mine" in wizard.summary_label.text() and "validate.sh" in wizard.summary_label.text()
     with qtbot.waitSignal(wizard.finished):
         wizard.button(wizard.WizardButton.FinishButton).click()
     assert wizard.result_name == "mine"
-    config = Path(wizard.arguments.project_config_dir, "mine")
+    config_dir = Path(wizard.arguments.project_config_dir)
+    config = config_dir / "mine"
     assert (config / "execute.sh").read_text() == "#!/bin/bash\n./a.out 5\n"
     assert (config / "validate.sh").read_text() == "#!/bin/bash\ndiff a b\n"
     assert has_real_configuration(wizard.arguments.project_config_dir)
+    # a complete configuration: the shared files and the derived settings are there without a review page
+    for name in ("compile.sh", "seq_settings.json", "dp_settings.json", "hd_settings.json", "par_settings.json"):
+        assert (config_dir / name).exists(), name
 
 
 def test_finishing_without_a_changed_execute_script_keeps_the_placeholder_line(
     qtbot: QtBot, wizard: ConfigurationWizard
 ) -> None:
-    go_to(wizard, 9)
+    go_to(wizard, wizard.done_page)
     with qtbot.waitSignal(wizard.finished):
         wizard.accept()
     assert wizard.result_name == "default"
@@ -241,7 +263,7 @@ def test_a_failure_while_writing_is_reported_and_keeps_the_wizard_open(
         raise OSError("disk full")
 
     monkeypatch.setattr(wizard_module, "write_wizard_configuration", broken)
-    go_to(wizard, 9)
+    go_to(wizard, wizard.done_page)
     wizard.accept()
     assert wizard.result_name is None and wizard.isVisible()
     assert dialog_answers.messages("show_error") == ["Failed to create configuration: disk full"]
@@ -258,14 +280,11 @@ def test_cancel_asks_for_confirmation(
     assert wizard.result_name is None and not wizard.isVisible()
 
 
-def test_the_project_directories_step_saves_at_once(
+def test_the_project_directories_save_at_once(
     wizard: ConfigurationWizard, dialog_answers: DialogRecorder, tmp_path: Path
 ) -> None:
-    assert wizard.windowTitle() == "Configuration Assistant - Step 1 of 10: Welcome"
     Path(wizard.arguments.project_root, "third_party").mkdir()
     wizard.excluded_directories.reload()
-    go_to(wizard, 2)
-    assert wizard.currentPage().title() == "Step 3 of 10: Project Directories"
     item = wizard.excluded_directories.topLevelItem(0)
     assert item is not None and item.text(0) == "third_party"
     item.setCheckState(0, Qt.CheckState.Checked)
@@ -275,11 +294,9 @@ def test_the_project_directories_step_saves_at_once(
     dialog_answers.answer("ask_directory", str(shared))
     wizard.included_directories.add_button.click()
     assert load_included_directories(wizard.arguments.project_dir) == [str(shared)]
-    wizard.next()
-    assert wizard.currentId() == 3
 
 
-def test_the_welcome_step_switches_the_update_check(wizard: ConfigurationWizard) -> None:
+def test_the_done_page_switches_the_update_check(wizard: ConfigurationWizard) -> None:
     from discopop_library.tools.update_notifications import update_notifier
 
     # on by default; a setting of the user, saved at once (the conftest keeps it in a temporary file)
@@ -295,24 +312,9 @@ def shared_incremental(wizard: ConfigurationWizard) -> Path:
     return Path(wizard.arguments.project_config_dir, "compile_incremental.sh")
 
 
-def enter_compile_sh(wizard: ConfigurationWizard, text: str) -> None:
-    go_to(wizard, 3)
-    wizard.compile_sh_text.setPlainText(text)
-    wizard.next()
-    assert wizard.currentId() == 4
-
-
-def test_the_incremental_step_follows_the_compile_script(wizard: ConfigurationWizard) -> None:
-    go_to(wizard, 4)
-    assert wizard.currentPage().title() == "Step 5 of 10: Incremental Build Script"
-    assert "Compilation Settings" in wizard.steps[5].title()
+def test_the_incremental_script_is_off_by_default_and_not_written(wizard: ConfigurationWizard) -> None:
     assert not wizard.incremental_check.isChecked() and not wizard.incremental_sh_text.isEnabled()
-
-
-def test_the_incremental_step_can_be_skipped(wizard: ConfigurationWizard) -> None:
-    enter_compile_sh(wizard, CMAKE_COMPILE)
-    wizard.next()
-    assert wizard.currentId() == 5
+    to_test_page(wizard, CMAKE_COMPILE)
     assert not shared_incremental(wizard).exists()
 
 
@@ -332,23 +334,18 @@ def test_without_a_build_line_the_template_is_shown(wizard: ConfigurationWizard)
     assert wizard.incremental_sh_text.text().strip()
 
 
-def test_edits_of_the_incremental_script_survive_going_back_and_forth(wizard: ConfigurationWizard) -> None:
+def test_an_edited_incremental_script_is_kept_when_the_compile_script_changes(wizard: ConfigurationWizard) -> None:
     enter_compile_sh(wizard, CMAKE_COMPILE)
     wizard.incremental_check.setChecked(True)
     wizard.incremental_sh_text.setPlainText("#!/bin/bash\nmake -C build\n")
-    wizard.back()
-    wizard.compile_sh_text.setPlainText("#!/bin/bash\n# $CXX\nmake -j\n")
-    wizard.next()
-    assert wizard.currentId() == 4
+    enter_compile_sh(wizard, "#!/bin/bash\n# $CXX\nmake -j\n")
     assert wizard.incremental_sh_text.text() == "#!/bin/bash\nmake -C build\n"
 
 
-def test_an_unedited_proposal_is_refreshed_after_the_compile_script_changed(wizard: ConfigurationWizard) -> None:
+def test_an_unedited_proposal_follows_the_compile_script(wizard: ConfigurationWizard) -> None:
     enter_compile_sh(wizard, CMAKE_COMPILE)
     wizard.incremental_check.setChecked(True)
-    wizard.back()
-    wizard.compile_sh_text.setPlainText("#!/bin/bash\n# $CXX\nmake -C other -j\n")
-    wizard.next()
+    enter_compile_sh(wizard, "#!/bin/bash\n# $CXX\nmake -C other -j\n")
     assert "make -C other -j" in wizard.incremental_sh_text.text()
 
 
@@ -356,7 +353,7 @@ def test_next_writes_the_executable_shared_incremental_script(wizard: Configurat
     enter_compile_sh(wizard, CMAKE_COMPILE)
     wizard.incremental_check.setChecked(True)
     wizard.next()
-    assert wizard.currentId() == 5
+    assert wizard.currentPage() is wizard.test_page
     path = shared_incremental(wizard)
     assert "cmake --build build -j" in path.read_text() and os.access(path, os.X_OK)
     assert resolve_incremental_compile_script_path(wizard.arguments.project_config_dir, "default") == str(path)
@@ -367,8 +364,9 @@ def test_an_empty_incremental_script_is_refused(wizard: ConfigurationWizard, dia
     wizard.incremental_check.setChecked(True)
     wizard.incremental_sh_text.setPlainText("  \n")
     wizard.next()
-    assert wizard.currentId() == 4
+    assert wizard.currentPage() is wizard.build_page
     assert dialog_answers.titles("show_error") == ["Empty Incremental Build Script"]
+    assert wizard.incremental_section.toggle.isChecked()
     assert not shared_incremental(wizard).exists()
 
 
@@ -380,12 +378,13 @@ def make_existing(
     return make_wizard(arguments)
 
 
-def test_an_existing_incremental_script_starts_checked_and_is_not_overwritten(
+def test_an_existing_incremental_script_starts_checked_expanded_and_is_not_overwritten(
     make_wizard: Callable[[ProjectManagerArguments], ConfigurationWizard], tmp_path: Path
 ) -> None:
     created = make_existing(make_wizard, tmp_path)
     enter_compile_sh(created, CMAKE_COMPILE)
     assert created.incremental_check.isChecked() and created.incremental_sh_text.isEnabled()
+    assert created.incremental_section.toggle.isChecked()
     assert created.incremental_sh_text.text() == "#!/bin/bash\nmake\n"
 
 
@@ -399,8 +398,8 @@ def test_unchecking_an_existing_incremental_script_asks_before_removing_it(
     created.incremental_check.setChecked(False)
     dialog_answers.answer("ask_yes_no", False, True)
     created.next()
-    assert created.currentId() == 5 and shared_incremental(created).exists()
+    assert created.currentPage() is created.test_page and shared_incremental(created).exists()
     created.back()
     created.next()
-    assert created.currentId() == 5 and not shared_incremental(created).exists()
+    assert created.currentPage() is created.test_page and not shared_incremental(created).exists()
     assert dialog_answers.titles("ask_yes_no") == ["Remove compile_incremental.sh"] * 2
