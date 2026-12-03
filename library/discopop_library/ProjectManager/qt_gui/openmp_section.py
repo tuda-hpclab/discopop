@@ -50,8 +50,10 @@ class OpenMPSection(widgets.FormSection):
         project_state: ProjectState,
         status: StatusLine,
         parent: Optional[QWidget] = None,
+        *,
+        show_title: bool = True,
     ) -> None:
-        super().__init__(TITLE, parent)
+        super().__init__(TITLE, parent, show_title=show_title)
         self.arguments = arguments
         self.project_state = project_state
         self.status = status

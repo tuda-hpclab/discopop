@@ -19,7 +19,7 @@ import tempfile
 import time
 
 import shiboken6
-from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QRegularExpression, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import (
@@ -195,9 +195,6 @@ def _button_rules(palette: Optional[QPalette] = None) -> str:
         f" {{ background-color: {danger_color}; border-color: {danger_color}; color: white; }}",
         f"QPushButton#{VARIANT_DANGER_OUTLINE}:disabled {{ color: {disabled_text}; border: 1px solid {border};"
         " background-color: palette(window); }",
-        # a card of destructive actions: framed in red
-        f"QFrame#{DANGER_ZONE_NAME} {{ border: 1px solid {danger_text}; border-radius: 10px; }}",
-        f"QLabel#{DANGER_TITLE_NAME} {{ color: {danger_text}; }}",
     ]
     return "\n".join(rules)
 
@@ -503,8 +500,6 @@ CHIP_NAME = "chip"
 FLAT_NAME = "flat"
 COMPACT_NAME = "compact"
 BANNER_NAME = "warningBanner"
-DANGER_ZONE_NAME = "dangerZone"
-DANGER_TITLE_NAME = "dangerTitle"
 # the frame of the main window and the configuration selector (see _chrome_rules)
 CONFIG_BAR_NAME = "configBar"
 SIDEBAR_NAME = "appSidebar"
@@ -828,22 +823,32 @@ def danger_outline_button(
     return create_button(text, on_click, variant=VARIANT_DANGER_OUTLINE, tooltip=kwargs.get("tooltip"))
 
 
-def overflow_button(actions: Sequence[Tuple[str, Callable[[], None]]], tooltip: str = "More actions") -> QToolButton:
-    """A flat "⋯" button whose menu holds rare or destructive actions (label, callback); the menu's actions are
-    ``button.actions_by_text`` (label to :class:`QAction`), so a caller can disable them."""
-    button = QToolButton()
-    button.setObjectName(FLAT_NAME)
-    button.setText("⋯")
-    button.setToolTip(tooltip)
-    button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-    menu = QMenu(button)
-    by_text: Dict[str, QAction] = {}
+class OverflowButton(QToolButton):
+    """A flat "⋯" button whose menu holds rare or destructive actions; the actions' tooltips show in the menu."""
+
+    def __init__(self, tooltip: str = "More actions", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName(FLAT_NAME)
+        self.setText("⋯")
+        self.setToolTip(tooltip)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._menu = QMenu(self)
+        self._menu.setToolTipsVisible(True)
+        self.setMenu(self._menu)
+
+    def add_action(self, text: str, callback: Callable[[], None], tooltip: str = "") -> QAction:
+        action = self._menu.addAction(text)
+        action.triggered.connect(lambda _checked=False: callback())
+        if tooltip:
+            action.setToolTip(tooltip)
+        return action
+
+
+def overflow_button(actions: Sequence[Tuple[str, Callable[[], None]]], tooltip: str = "More actions") -> OverflowButton:
+    """An :class:`OverflowButton` with the actions (label, callback); its ``menu()`` lists them."""
+    button = OverflowButton(tooltip)
     for text, callback in actions:
-        action = menu.addAction(text)
-        action.triggered.connect(lambda _checked=False, callback=callback: callback())
-        by_text[text] = action
-    button.setMenu(menu)
-    button.actions_by_text = by_text  # type: ignore[attr-defined]
+        button.add_action(text, callback)
     return button
 
 
@@ -1322,14 +1327,15 @@ class FormSection(QFrame):
     line below the field; ``add_widget`` adds a full-width row (a check box, a list). The same look in every panel.
     """
 
-    def __init__(self, title: str = "", parent: Optional[QWidget] = None) -> None:
+    def __init__(self, title: str = "", parent: Optional[QWidget] = None, *, show_title: bool = True) -> None:
         super().__init__(parent)
         self.setObjectName(CARD_NAME)
+        self.section_title = title
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 10, 14, 12)
         outer.setSpacing(8)
         self.title_label: Optional[QLabel] = None
-        if title:
+        if title and show_title:
             self.title_label = heading_label(title)
             outer.addWidget(self.title_label)
         self.form = QFormLayout()
@@ -1426,6 +1432,11 @@ class CollapsibleSection(QWidget):
         # what is inside, shown while collapsed ("timeouts, log level"), so the settings can be found
         self._summary = summary
         self.content = content
+        self._fixed_summary = summary
+        # what the collapsed toggle says about the settings inside (None: the fixed ``summary``) and the notices
+        # (warning banners) inside, which open the section while they are shown
+        self._summary_provider: Optional[Callable[[], str]] = None
+        self._banners: List[WarningBanner] = []
         self.toggle = QToolButton()
         self.toggle.setObjectName(FLAT_NAME)
         self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
@@ -1458,12 +1469,41 @@ class CollapsibleSection(QWidget):
 
     def set_summary(self, summary: str) -> None:
         """Change what the collapsed toggle shows after the title."""
+        self._fixed_summary = summary
+        self.refresh_summary()
+
+    def set_summary_provider(self, provider: Callable[[], str]) -> None:
+        """The summary is computed by ``provider`` (the non-default values inside) whenever :meth:`refresh_summary`
+        runs."""
+        self._summary_provider = provider
+        self.refresh_summary()
+
+    def watch_notices(self, *banners: "WarningBanner") -> None:
+        """Open the section while one of the banners inside is shown (its content must not hide a warning); the
+        summary then starts with "!"."""
+        for banner in banners:
+            self._banners.append(banner)
+            banner.installEventFilter(self)
+        self.refresh_summary()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 (Qt's name)
+        if event.type() in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent) and watched in self._banners:
+            self.refresh_summary()
+        return False
+
+    def has_notice(self) -> bool:
+        return any(not banner.isHidden() for banner in self._banners)
+
+    def refresh_summary(self) -> None:
+        summary = self._summary_provider() if self._summary_provider is not None else self._fixed_summary
+        if self.has_notice():
+            summary = "! " + summary if summary else "!"
+            self.set_expanded(True)
         self._summary = summary
-        self.toggle.setText(
-            ("▾ " if self._expanded else "▸ ")
-            + self._title
-            + (f" — {summary}" if summary and not self._expanded else "")
-        )
+        text = ("▾ " if self._expanded else "▸ ") + self._title
+        if summary and not self._expanded:
+            text += f" — {summary}"
+        self.toggle.setText(text)
 
 
 # --- status chips ---
