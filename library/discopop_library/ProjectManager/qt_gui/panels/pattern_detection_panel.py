@@ -66,6 +66,7 @@ from discopop_library.ProjectManager.services.project_state import (
     PatternsChanged,
     CallpathPruningChanged,
     ProjectDirectoriesChanged,
+    SourcesChanged,
     ProjectState,
     ResultsChanged,
 )
@@ -184,6 +185,7 @@ class PatternDetectionPanel(Panel):
             PatternsChanged,
             ProjectDirectoriesChanged,
             CallpathPruningChanged,
+            SourcesChanged,
         ):
             project_state.subscribe(event_type, lambda _event: self.refresh())
         self.refresh()

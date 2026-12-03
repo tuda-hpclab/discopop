@@ -47,6 +47,7 @@ from discopop_library.ProjectManager.qt_gui.panels.config_list_panel import Conf
 from discopop_library.ProjectManager.qt_gui.panels.editor_panel import EditorPanel
 from discopop_library.ProjectManager.qt_gui.panels.execute_panel import ExecutePanel
 from discopop_library.ProjectManager.qt_gui.panels.hotspot_panel import HotspotPanel
+from discopop_library.ProjectManager.qt_gui.panels.apply_panel import ApplyPanel
 from discopop_library.ProjectManager.qt_gui.panels.patch_repair_panel import PatchRepairPanel
 from discopop_library.ProjectManager.qt_gui.panels.pattern_detection_panel import PatternDetectionPanel
 from discopop_library.ProjectManager.qt_gui.panels.build_panel import BuildPanel
@@ -71,6 +72,7 @@ from discopop_library.ProjectManager.qt_gui.tabs import (
     TAB_BUILD as TAB_BUILD,
     TAB_PROFILING as TAB_PROFILING,
     TAB_REPORT as TAB_REPORT,
+    TAB_APPLY as TAB_APPLY,
     TAB_SETUP as TAB_SETUP,
     TAB_BLOCKER_RESOLUTION as TAB_BLOCKER_RESOLUTION,
 )
@@ -85,6 +87,7 @@ from discopop_library.ProjectManager.services.project_state import (
     PatternsChanged,
     CallpathPruningChanged,
     ProjectDirectoriesChanged,
+    SourcesChanged,
     ProjectState,
     ResultsChanged,
 )
@@ -211,6 +214,7 @@ class MainWindow(QMainWindow):
         self.blocker_resolution_panel = BlockerResolutionPanel(args, state, status)
         self.patch_repair_panel = PatchRepairPanel(args, state, status)
         self.autotuning_panel = AutotuningPanel(args, state, status, self)
+        self.apply_panel = ApplyPanel(args, state, status, self)
         self.config_list = ConfigListPanel(
             args,
             state,
@@ -232,6 +236,7 @@ class MainWindow(QMainWindow):
             TAB_AUTOTUNING: self.autotuning_panel,
             TAB_EXECUTE: self.execute_panel,
             TAB_REPORT: self.report_panel,
+            TAB_APPLY: self.apply_panel,
         }
         # in the order of the sidebar
         for name in TAB_ORDER:
@@ -255,10 +260,12 @@ class MainWindow(QMainWindow):
             AutotuningFinished,
             ProjectDirectoriesChanged,
             CallpathPruningChanged,
+            SourcesChanged,
         ):
             state.subscribe(event_type, lambda _event: self._status_timer.start())
         # a measurement or a run can rebuild what the hotspot stage compares with the sources
         state.subscribe(HotspotsChanged, lambda _event: forget_build_states())
+        state.subscribe(SourcesChanged, lambda _event: forget_build_states())
         # what the suggestion lists showed when they were last told: a change made outside the GUI is noticed when the
         # window is activated again (_check_suggestions_changed)
         self._remember_suggestions_fingerprint()
