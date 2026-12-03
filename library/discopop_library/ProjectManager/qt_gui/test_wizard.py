@@ -477,3 +477,31 @@ def test_validate_sh_of_the_collapsed_section_is_written(qtbot: QtBot, wizard: C
     config = Path(wizard.arguments.project_config_dir, "default")
     assert (config / "validate.sh").read_text() == "#!/bin/bash\ndiff x y\n"
     assert "make validate" in (config / "compile_validate.sh").read_text()
+
+
+def open_help_titles(wizard: ConfigurationWizard) -> List[str]:
+    from discopop_library.ProjectManager.qt_gui.help_dialogs import HelpDialog
+
+    return [d.windowTitle() for d in wizard.findChildren(HelpDialog)]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["compile.sh", "seq_settings.json", "compile_incremental.sh", "execute.sh", "validate.sh", "compile_validate.sh"],
+)
+def test_the_help_button_of_a_file_opens_its_text(wizard: ConfigurationWizard, name: str) -> None:
+    from discopop_library.ProjectManager.services.help_texts import HELP_TEXTS
+
+    wizard.help_buttons[name].click()
+    assert open_help_titles(wizard) == [HELP_TEXTS[name][0]]
+
+
+def test_the_help_button_of_the_derived_settings_follows_the_tab(wizard: ConfigurationWizard) -> None:
+    from discopop_library.ProjectManager.services.help_texts import HELP_TEXTS
+
+    for index, name in enumerate(("dp_settings.json", "hd_settings.json", "par_settings.json")):
+        wizard.notebook.setCurrentIndex(index)
+        before = len(open_help_titles(wizard))
+        wizard.derived_help_button.click()
+        titles = open_help_titles(wizard)
+        assert len(titles) == before + 1 and HELP_TEXTS[name][0] in titles

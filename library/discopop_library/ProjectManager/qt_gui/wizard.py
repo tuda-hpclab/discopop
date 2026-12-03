@@ -15,7 +15,7 @@ Ported from ``gui/ConfigurationWizard.py`` and ``gui/wizard_steps.py``; what the
 
 import json
 import os
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, Dict, Optional, Sequence, Tuple
 
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
+    QSizePolicy,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -32,7 +34,7 @@ from PySide6.QtWidgets import (
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
-from discopop_library.ProjectManager.qt_gui.help_dialogs import help_button
+from discopop_library.ProjectManager.qt_gui.help_dialogs import help_button, show_help
 from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
 from discopop_library.ProjectManager.qt_gui.excluded_directories import ExcludedDirectoriesTree
 from discopop_library.ProjectManager.qt_gui.included_directories import IncludedDirectoriesList
@@ -88,6 +90,7 @@ INCREMENTAL_PROPOSED = "Proposed from compile.sh — check it"
 INCREMENTAL_NO_BUILD_LINE = "No build line found in compile.sh — write the rebuild command"
 INCREMENTAL_FROM_FILE = "The shared compile_incremental.sh of this project"
 
+SEQ_HINT = "Compilers and flags of the build (seq_settings.json)."
 TEST_HINT = "Build the project once with the script and settings of the previous step."
 DERIVED_HINT = "The settings for profiling (dp), hotspot detection (hd) and parallel builds (par) are derived from it."
 
@@ -218,6 +221,7 @@ class ConfigurationWizard(QWizard):
         self.setButtonText(QWizard.WizardButton.BackButton, "< Back")
         self.setButtonText(QWizard.WizardButton.FinishButton, "Finish")
 
+        self.help_buttons: Dict[str, QPushButton] = {}
         self.build_page = self._build_page()
         self.test_page = self._test_compilation_page()
         self.run_page = self._run_page()
@@ -227,6 +231,16 @@ class ConfigurationWizard(QWizard):
             self.addPage(step)
         self.currentIdChanged.connect(self._update_title)
         self._update_title(self.startId())
+
+    def _hint_row(self, text: str, filename: str) -> QWidget:
+        """A short text with the Help button of ``filename`` (a key of ``HELP_TEXTS``, the texts of Project Setup)."""
+        button = help_button(self, filename)
+        self.help_buttons[filename] = button
+        button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        row = QWidget()
+        row.setLayout(widgets.hbox(_label(text), button))
+        row.layout().setContentsMargins(0, 0, 0, 0)  # type: ignore[union-attr]
+        return row
 
     def page_id(self, page: _Step) -> int:
         """The id of a page; the ids follow the order of ``steps``."""
@@ -290,8 +304,9 @@ class ConfigurationWizard(QWizard):
         return self._step(
             TITLE_BUILD,
             self.write_access_label,
-            _label(COMPILE_HINT),
+            self._hint_row(COMPILE_HINT, "compile.sh"),
             self.compile_sh_text,
+            self._hint_row(SEQ_HINT, "seq_settings.json"),
             form,
             self.incremental_section,
             self.directories_section,
@@ -319,7 +334,7 @@ class ConfigurationWizard(QWizard):
         self.incremental_check.toggled.connect(self._incremental_toggled)
         # the check box and the Help button in one row (a button alone would span the width)
         check_row = QWidget()
-        check_row.setLayout(widgets.hbox(self.incremental_check, None, help_button(self, "compile_incremental.sh")))
+        check_row.setLayout(widgets.hbox(self.incremental_check, None, self._incremental_help()))
         content = _column(_label(INCREMENTAL_TEXT), check_row, self.incremental_status, self.incremental_sh_text)
         return widgets.CollapsibleSection("Incremental build script (optional)", content, expanded=existing is not None)
 
@@ -333,6 +348,11 @@ class ConfigurationWizard(QWizard):
         return widgets.CollapsibleSection(
             "Project directories (optional)", _column(_label(DIRECTORIES_TEXT), excluded, included)
         )
+
+    def _incremental_help(self) -> QPushButton:
+        button = help_button(self, "compile_incremental.sh")
+        self.help_buttons["compile_incremental.sh"] = button
+        return button
 
     def _incremental_toggled(self, checked: bool) -> None:
         self._keep_incremental = False
@@ -412,6 +432,10 @@ class ConfigurationWizard(QWizard):
         self.notebook.addTab(self.hd_settings_text, "hd_settings.json")
         self.notebook.addTab(self.par_settings_text, "par_settings.json")
         self.notebook.setMinimumHeight(160)
+        # one Help button for the file of the selected tab
+        self.derived_help_button = widgets.create_button("Help", self._show_derived_help)
+        self.derived_help_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.notebook.setCornerWidget(self.derived_help_button)
         self.derived_section = widgets.CollapsibleSection(
             "Advanced: derived settings", _column(_label(DERIVED_HINT), self.notebook)
         )
@@ -427,6 +451,9 @@ class ConfigurationWizard(QWizard):
             on_next=self._leave_test_compilation,
             on_enter=self._enter_test_page,
         )
+
+    def _show_derived_help(self) -> None:
+        show_help(self, self.notebook.tabText(self.notebook.currentIndex()))
 
     def _build_fingerprint(self) -> Tuple[str, str, str, str, str]:
         data = self.step_data
@@ -505,16 +532,16 @@ class ConfigurationWizard(QWizard):
         self.validation_section = widgets.CollapsibleSection(
             "Validation (optional)",
             _column(
-                _label(VALIDATE_HINT),
+                self._hint_row(VALIDATE_HINT, "validate.sh"),
                 self.validate_sh_text,
-                _label(VALIDATE_COMPILE_HINT),
+                self._hint_row(VALIDATE_COMPILE_HINT, "compile_validate.sh"),
                 self.validate_compile_sh_text,
             ),
         )
         return self._step(
             TITLE_RUN,
             name_row,
-            _label(EXECUTE_HINT),
+            self._hint_row(EXECUTE_HINT, "execute.sh"),
             self.execute_sh_text,
             self.validation_section,
             grow=[self.execute_sh_text],
