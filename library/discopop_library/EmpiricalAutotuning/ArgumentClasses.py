@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 from typing import Optional
 from discopop_library.ArgumentClasses.GeneralArguments import GeneralArguments
+from discopop_library.BlockerResolution.modes import parse_modes
 from discopop_library.ProjectManager.configurations.compile_script import resolve_compile_script_path
 from discopop_library.ProjectManager.configurations.repetitions import DEFAULT_TUNING_REPETITIONS
 
@@ -34,6 +35,12 @@ class AutotunerArguments(GeneralArguments):
     hotspot_types: str = ""
     algorithm: int = 0
     search_space: Optional[str] = None
+    # also search the suggestions an LLM agent approved and published (discopop_blocker_resolution, which publishes its
+    # approvals unless told not to): published means the user has not withdrawn them, so they are searched by default
+    include_agent_approved: bool = True
+    # of those, only the approvals of these modes (comma separated: accurate, rounding, relaxed; the mode their
+    # declared result differences fit in, BlockerResolution/modes.py); empty: all
+    agent_approved_modes: str = ""
     # Build every candidate but run none of them: the search then answers "does this
     # configuration compile?" instead of "how fast is it?". Nothing is measured, so no
     # candidate can be ranked -- the mode exists for callers that only care about
@@ -68,6 +75,9 @@ class AutotunerArguments(GeneralArguments):
     def __post_init__(self) -> None:
         self.project_path = str(Path(self.dot_dp_path).parent.absolute())
         self.configuration_path = os.path.join(self.dot_dp_path, "project", "configs", self.configuration)
+        if self.agent_approved_modes:
+            # raises ValueError for an unknown mode
+            parse_modes(self.agent_approved_modes)
         self.__validate()
 
     def log(self) -> None:
