@@ -278,10 +278,11 @@ The *Report* stage shows all recorded measurements. The *Table* tab lists config
 
 The last stage writes suggestions into the **project sources**; everywhere else they only exist in temporary copies. The *Suggestions* table selects them by hand (nothing is selected at first; ids and ranges as in the other selectors), **Use the autotuner's best combination** selects what the autotuner found best for the selected configuration (unavailable without a result). Agent-approved suggestions are marked like everywhere else and counted below the table. The *Preview* is the combined diff of the selection, computed on copies; nothing is written until **Apply to project**.
 
+- Applying and undoing are all or nothing: if one patch is rejected (also one hunk of it), every file is put back as it was, without `.rej` / `.orig` files (those that existed before stay), and nothing is recorded. The preview names such suggestions, and **Apply to project** is off for them. While a job of another stage runs, the stage is blocked, and the others wait while it writes.
 - Suggestions that patch files **outside the project** are only applied after a confirmation that lists the files; they stay modified until undone.
-- A warning shows when the project is a git repository with uncommitted changes (not for untracked files): commit first, so that the applied suggestions can be reverted with git.
-- The status chip lists the applied suggestions. **⋯ > Undo applied suggestions** takes all of them out again, in reverse order; it fails for a suggestion if the code around it changed since.
-- Afterwards *Build*, *Profiling* and *Pattern Detection* are marked stale (*sources changed*), as are the *Hotspots* whose build no longer matches the sources: they were made from the old sources. Applying and undoing uses the [patch applicator](Patch_applicator.md) in the project's `.discopop`; `.discopop/project/source_changes.json` records when the sources last changed this way.
+- A warning shows when the project is a git repository with uncommitted changes of the files to be patched (not for untracked files; asked in the background when the stage opens and right before applying, then **Apply to project** asks to confirm): commit first, so that the applied suggestions can be reverted with git.
+- The status chip lists the applied suggestions. **⋯ > Undo applied suggestions** lists them and, once confirmed, takes all of them out again, in reverse order (also those applied with the command line); it fails, changing nothing, if the code around one of them changed since.
+- Afterwards *Build*, *Profiling* and *Pattern Detection* are marked stale (*sources changed*), as are the *Hotspots* whose build no longer matches the sources: they were made from other sources. What counts is the set of applied suggestions (also those of the command line), so applying and undoing again leaves nothing stale. Applying and undoing uses the [patch applicator](Patch_applicator.md) in the project's `.discopop`; `.discopop/project/source_changes.json` journals the changes.
 
 ## What the stages run
 
@@ -293,6 +294,7 @@ The last stage writes suggestions into the **project sources**; everywhere else 
 | Blocker Resolution | `python -m discopop_library.BlockerResolution` (`discopop_blocker_resolution`) as a subprocess; using and withdrawing approvals in the GUI process |
 | Patch Repair | `python -m discopop_library.PatchRepair` (`discopop_patch_repair`) as a subprocess |
 | Autotuning | `python -m discopop_library.EmpiricalAutotuning` (`discopop_auto_tuner`) as a subprocess |
+| Apply Suggestions | The [patch applicator](Patch_applicator.md) (`apply` / `clear`) on a worker thread of the GUI process, in the project's own `.discopop`; the preview applies the selection to copies in a temporary directory |
 
 ## Where results are stored
 Everything is stored in the `.discopop` directory of the project:
