@@ -218,3 +218,14 @@ def test_changed_after_compares_with_the_time_something_was_made(project: Projec
     assert changed_after(project.dot_dp, 100.0)
     assert not changed_after(project.dot_dp, 300.0)
     assert not changed_after(project.dot_dp, None)
+
+
+def test_no_backup_files_of_patch_are_left_in_the_sources(project: ProjectManagerArguments) -> None:
+    source = Path(project.project_root) / "main.c"
+    # shifted lines: patch applies the hunks with an offset and keeps a main.c.orig
+    source.write_text("// comment\n// comment\n" + SOURCE)
+    assert service.apply_selection(project, ["1"]).ok
+    assert sorted(p.name for p in source.parent.iterdir() if p.is_file()) == ["main.c"]
+    assert service.undo_applied(project).ok
+    assert sorted(p.name for p in source.parent.iterdir() if p.is_file()) == ["main.c"]
+    assert source.read_text() == "// comment\n// comment\n" + SOURCE

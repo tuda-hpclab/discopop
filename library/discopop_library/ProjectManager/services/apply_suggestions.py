@@ -23,10 +23,11 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from discopop_library.PatchApplicator.PatchApplicationResult import PatchApplicationResult
 from discopop_library.PatchApplicator.PatchApplicatorArguments import PatchApplicatorArguments
+from discopop_library.PatchApplicator.outside_project import patch_target_paths, read_file_mapping_paths
 from discopop_library.PatchApplicator.patch_applicator import run_with_result
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.configurations.builds import BuildKey
@@ -190,6 +191,21 @@ class ApplyOutcome:
         return self.result.summary()
 
 
+@contextlib.contextmanager
+def _without_backup_files(dot_dp: str, suggestion_ids: Sequence[str]) -> Iterator[None]:
+    """Remove the ``<file>.orig`` backups ``patch`` leaves next to a file it patched with an offset or fuzz, unless they
+    existed before: the project's source directories must hold nothing but the sources."""
+    mapping = read_file_mapping_paths(dot_dp)
+    targets = {path for sid in suggestion_ids for path in patch_target_paths(dot_dp, sid, mapping)}
+    existing = {path for path in targets if os.path.exists(path + ".orig")}
+    try:
+        yield
+    finally:
+        for path in targets - existing:
+            with contextlib.suppress(OSError):
+                os.remove(path + ".orig")
+
+
 def _run(
     arguments: ProjectManagerArguments, applicator_arguments: PatchApplicatorArguments
 ) -> Tuple[Optional[PatchApplicationResult], str, str]:
@@ -229,9 +245,10 @@ def apply_selection(
     ]
     if not wanted:
         return ApplyOutcome(None)
-    result, log, error = _run(
-        arguments, _arguments(arguments, apply=wanted, allow_outside_project=allow_outside_project)
-    )
+    with _without_backup_files(arguments.dot_dp, wanted):
+        result, log, error = _run(
+            arguments, _arguments(arguments, apply=wanted, allow_outside_project=allow_outside_project)
+        )
     if result is not None and result.applied:
         record_source_change(arguments.dot_dp, "apply", result.applied)
     return ApplyOutcome(result, log, error)
@@ -268,7 +285,8 @@ def undo_applied(arguments: ProjectManagerArguments) -> UndoOutcome:
     before = applied_suggestions(arguments.dot_dp)
     if not before:
         return UndoOutcome()
-    _result, log, error = _run(arguments, _arguments(arguments, clear=True))
+    with _without_backup_files(arguments.dot_dp, before):
+        _result, log, error = _run(arguments, _arguments(arguments, clear=True))
     remaining = applied_suggestions(arguments.dot_dp)
     undone = tuple(sid for sid in before if sid not in remaining)
     if undone:
