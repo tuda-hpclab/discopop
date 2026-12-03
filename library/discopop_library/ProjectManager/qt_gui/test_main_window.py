@@ -14,6 +14,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QPushButton
 
 from discopop_library.ProjectManager.configurations.project_environment import (
     ProjectDirectories,
@@ -403,3 +404,29 @@ def test_suggestions_changed_outside_the_gui_are_announced_on_activation(qtbot: 
     assert len(events) == 1
     window._check_suggestions_changed()  # announced once
     assert len(events) == 1
+
+
+def test_the_stages_that_need_another_configuration_copy_the_selected_one(
+    qtbot: QtBot, tmp_path: Path, dialog_answers: DialogRecorder
+) -> None:
+    arguments = make_arguments(tmp_path)
+    Path(arguments.project_config_dir, "a").mkdir(parents=True)
+    window = MainWindow(arguments)
+    qtbot.addWidget(window)
+    window.show()
+    for stage, panel in (
+        (TAB_AUTOTUNING, window.autotuning_panel),
+        (TAB_HOTSPOT, window.hotspot_panel),
+        (TAB_EXECUTE, window.execute_panel),
+    ):
+        window.show_tab(stage)
+        assert not panel.header.findChildren(QPushButton, "") == [] and any(
+            b.text() == "New from this…" for b in panel.header.findChildren(QPushButton)
+        )
+    name = "copy_" + "x"
+    dialog_answers.answer("ask_string", name)
+    window.show_tab(TAB_EXECUTE)
+    button = next(b for b in window.execute_panel.header.findChildren(QPushButton) if b.text().startswith("New from"))
+    button.click()
+    assert window.project_state.current_config == name and window.current_tab() == TAB_EDITOR
+    assert Path(arguments.project_config_dir, name).is_dir()

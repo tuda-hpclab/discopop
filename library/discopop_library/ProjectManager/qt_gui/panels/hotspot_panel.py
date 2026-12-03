@@ -159,8 +159,11 @@ class HotspotPanel(Panel):
         status: StatusLine,
         timeouts: Callable[[], Timeouts],
         parent: Optional[QWidget] = None,
+        *,
+        new_config_from_current: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(arguments, project_state, status, parent)
+        self._new_config_from_current = new_config_from_current
         self._timeouts = timeouts
         self.running = False
         self.regions: List[HotspotRegion] = []
@@ -245,7 +248,7 @@ class HotspotPanel(Panel):
             "Hotspot Detection",
             "Measures which code regions take the time; pattern detection, patch repair and the autotuner use the "
             "result.",
-            [self.run_button],
+            [widgets.new_from_current_button(self._new_config_from_current), self.run_button],
         )
 
     def _build_settings(self) -> QWidget:

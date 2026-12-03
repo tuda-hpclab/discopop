@@ -1568,6 +1568,17 @@ class StatusChip(QWidget):
 PAGE_MARGINS = (16, 12, 16, 8)
 
 
+def new_from_current_button(callback: Optional[Callable[[], None]]) -> QPushButton:
+    """The header button "New from this…" of the stages that need another configuration (copy, then edit it)."""
+    button = create_button(
+        "New from this\u2026",
+        callback or (lambda: None),
+        tooltip="Copy the selected configuration and open the copy in Configuration Setup",
+    )
+    button.setVisible(callback is not None)
+    return button
+
+
 class PanelHeader(QWidget):
     """The top row of a panel: title and one-line description on the left, a status chip below them, and the
     panel's actions on the right (the primary one -- usually a :class:`RunStopButton` -- last, at the right edge of

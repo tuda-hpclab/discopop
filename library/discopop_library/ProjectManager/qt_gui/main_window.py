@@ -183,6 +183,10 @@ class MainWindow(QMainWindow):
 
     # --- assembly ---
 
+    def _new_config_from_current(self) -> None:
+        """Copy the selected configuration and open the copy in the editor (shared by the stages that need another)."""
+        self.config_list.copy_config()
+
     def _build_panels(self) -> None:
         """Create the panels and wire them: the events each one reacts to beyond its own, and the callbacks."""
         args, state, status = self.arguments, self.project_state, self.status
@@ -194,6 +198,7 @@ class MainWindow(QMainWindow):
             status,
             self,
             run_state_changed=lambda running: self._run_state_changed(self.profiling_panel, running),
+            new_config_from_current=self._new_config_from_current,
         )
         self.profiling_panel = ProfilingPanel(
             args,
@@ -206,11 +211,15 @@ class MainWindow(QMainWindow):
         self.setup_panel = SetupPanel(args, state, status, self)
         self.editor_panel = EditorPanel(args, state, status, self)
         self.report_panel = ReportPanel(args, state, status, self.execute_panel.console.append_text)
-        self.hotspot_panel = HotspotPanel(args, state, status, self.execute_panel.timeouts)
+        self.hotspot_panel = HotspotPanel(
+            args, state, status, self.execute_panel.timeouts, new_config_from_current=self._new_config_from_current
+        )
         self.pattern_detection_panel = PatternDetectionPanel(args, state, status, self)
         self.blocker_resolution_panel = BlockerResolutionPanel(args, state, status)
         self.patch_repair_panel = PatchRepairPanel(args, state, status)
-        self.autotuning_panel = AutotuningPanel(args, state, status, self)
+        self.autotuning_panel = AutotuningPanel(
+            args, state, status, self, new_config_from_current=self._new_config_from_current
+        )
         self.config_list = ConfigListPanel(
             args,
             state,
