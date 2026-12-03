@@ -12,6 +12,7 @@ from typing import List
 from pytestqt.qtbot import QtBot
 from PySide6.QtCore import Qt
 
+from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.detail_bar import DetailBar
 from discopop_library.ProjectManager.qt_gui.suggestion_browser import SuggestionBrowserDialog
@@ -105,3 +106,23 @@ def test_browser_lists_suggestions_numerically_and_saves_an_edited_patch(
     browser.show_suggestion("2")
     assert patch.read_text() == DIFF + "\n"
     assert dialog_answers.titles("ask_yes_no") == ["Unsaved Changes"]
+
+
+def test_the_copy_button_names_its_configuration_and_follows_the_run(qtbot: QtBot) -> None:
+    calls: List[int] = []
+    button = widgets.CopyConfigurationButton(lambda: calls.append(1))
+    run = widgets.RunStopButton("Run", lambda: None, lambda: None)
+    qtbot.addWidget(button)
+    qtbot.addWidget(run)
+    run.follow_busy(button)
+    assert not button.isEnabled()
+    button.set_configuration("small")
+    assert button.isEnabled() and button.toolTip() == "Copy 'small' and open the copy in Configuration Setup"
+    button.click()
+    assert calls == [1]
+    run.set_running(True)
+    assert not button.isEnabled()
+    run.set_running(False)
+    assert button.isEnabled()
+    button.set_configuration(None)
+    assert not button.isEnabled()

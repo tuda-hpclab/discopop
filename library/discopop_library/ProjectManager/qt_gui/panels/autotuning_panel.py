@@ -150,9 +150,8 @@ class AutotuningPanel(Panel):
 
         self.console = self.make_console()
         self.run_button = widgets.RunStopButton("Run Autotuning", self.run, self.stop)
-        self.header = widgets.PanelHeader(
-            "Autotuning", DESCRIPTION, [widgets.new_from_current_button(new_config_from_current), self.run_button]
-        )
+        self.header = widgets.PanelHeader("Autotuning", DESCRIPTION, [self.run_button])
+        self._add_copy_button(new_config_from_current)
         self.prerequisites_banner = widgets.WarningBanner()
         self.goto_profiling_button = widgets.primary_button(
             "Go to Profiling", lambda: self._tabs.show_tab(TAB_PROFILING)

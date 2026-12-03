@@ -209,6 +209,7 @@ class HotspotPanel(Panel):
         self.notebook.setCornerWidget(self.add_plot_button, Qt.Corner.TopRightCorner)
 
         self.header = self._build_header()
+        self._add_copy_button(self._new_config_from_current)
         self.splitter = widgets.SettingsSplitter(self._build_settings(), self.notebook, _SETTINGS_WIDTH)
         self.header.add_action(self.splitter.toggle_button, 0)
         layout = QVBoxLayout(self)
@@ -248,7 +249,7 @@ class HotspotPanel(Panel):
             "Hotspot Detection",
             "Measures which code regions take the time; pattern detection, patch repair and the autotuner use the "
             "result.",
-            [widgets.new_from_current_button(self._new_config_from_current), self.run_button],
+            [self.run_button],
         )
 
     def _build_settings(self) -> QWidget:

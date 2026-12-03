@@ -8,7 +8,7 @@
 
 import sys
 from pathlib import Path
-from typing import Callable, List
+from typing import Any, Callable, List, Tuple
 
 import pytest
 from pytestqt.qtbot import QtBot
@@ -414,19 +414,19 @@ def test_the_stages_that_need_another_configuration_copy_the_selected_one(
     window = MainWindow(arguments)
     qtbot.addWidget(window)
     window.show()
-    for stage, panel in (
+    panels: Tuple[Tuple[str, Any], ...] = (
         (TAB_AUTOTUNING, window.autotuning_panel),
         (TAB_HOTSPOT, window.hotspot_panel),
         (TAB_EXECUTE, window.execute_panel),
-    ):
+    )
+    for index, (stage, panel) in enumerate(panels):
         window.show_tab(stage)
-        assert not panel.header.findChildren(QPushButton, "") == [] and any(
-            b.text() == "New from this…" for b in panel.header.findChildren(QPushButton)
-        )
-    name = "copy_" + "x"
-    dialog_answers.answer("ask_string", name)
-    window.show_tab(TAB_EXECUTE)
-    button = next(b for b in window.execute_panel.header.findChildren(QPushButton) if b.text().startswith("New from"))
-    button.click()
-    assert window.project_state.current_config == name and window.current_tab() == TAB_EDITOR
-    assert Path(arguments.project_config_dir, name).is_dir()
+        button = next(b for b in panel.header.findChildren(QPushButton) if b.text() == "Copy configuration\u2026")
+        assert button.isEnabled() and button.toolTip() == "Copy 'a' and open the copy in Configuration Setup"
+        name = f"copy{index}"
+        dialog_answers.answer("ask_string", name)
+        button.click()
+        assert window.project_state.current_config == name and window.current_tab() == TAB_EDITOR
+        assert Path(arguments.project_config_dir, name).is_dir()
+        # the next stage copies the configuration selected now
+        assert window.config_list.select("a")

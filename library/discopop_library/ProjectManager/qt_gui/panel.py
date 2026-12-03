@@ -13,15 +13,15 @@ A panel owns its widgets. It gets what it shares with the others in its construc
 callbacks the main window passes in, never through attributes of the main window.
 """
 
-from typing import Optional, Protocol
+from typing import Callable, Optional, Protocol
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
-from discopop_library.ProjectManager.qt_gui.widgets import OutputConsole
+from discopop_library.ProjectManager.qt_gui.widgets import CopyConfigurationButton, OutputConsole
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
-from discopop_library.ProjectManager.services.project_state import ProjectState
+from discopop_library.ProjectManager.services.project_state import ConfigChanged, ProjectState
 
 
 class TabHost(Protocol):
@@ -76,6 +76,18 @@ class Panel(QWidget):
 
     def is_busy(self) -> bool:
         return self._busy
+
+    def _add_copy_button(self, callback: Optional[Callable[[], None]]) -> None:
+        """Offer "Copy configuration…" in the header (needs ``self.header`` and a ``RunStopButton`` ``run_button``)."""
+        if callback is None:
+            return
+        button = CopyConfigurationButton(callback)
+        self.copy_button = button
+        self.header.add_action(button, 0)  # type: ignore[attr-defined]
+        self.run_button.follow_busy(button)  # type: ignore[attr-defined]
+        state = self.project_state
+        state.subscribe(ConfigChanged, lambda _event: button.set_configuration(state.current_config))
+        button.set_configuration(state.current_config)
 
     def make_console(self) -> OutputConsole:
         """A console for the output pane: a hidden child until the main window moves it into the pane.

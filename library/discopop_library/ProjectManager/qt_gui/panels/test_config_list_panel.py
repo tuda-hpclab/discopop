@@ -207,6 +207,7 @@ def test_new_config_errors(env: Env, dialog_answers: DialogRecorder) -> None:
     env.panel.new_config()
     env.panel.new_config()
     assert dialog_answers.calls and not dialog_answers.titles("show_error")
+    assert env.tabs.shown == []
     env.panel.new_config()
     assert dialog_answers.titles("show_error") == ["Already exists"]
     assert env.panel.names() == ["a", "b"] and env.events == [] and env.tabs.shown == []
@@ -350,3 +351,14 @@ def test_a_finished_wizard_selects_its_configuration_and_shows_execute(env: Env)
 def test_the_tabs_are_labeled_as_the_execution_configuration(env: Env) -> None:
     assert env.panel.caption_label.text() == "EXECUTION CONFIGURATION"
     assert env.panel.names() == ["a", "b"]
+
+
+def test_new_and_copy_ask_about_unsaved_changes_first(env: Env, dialog_answers: DialogRecorder) -> None:
+    env.allow_leave = False
+    dialog_answers.answer("ask_string", "a2")
+    env.panel.new_config()
+    env.panel.copy_config()
+    assert env.panel.names() == ["a", "b"] and env.tabs.shown == [] and not dialog_answers.calls
+    env.allow_leave = True
+    env.panel.copy_config()
+    assert env.panel.names() == ["a", "a2", "b"] and env.tabs.shown == [TAB_EDITOR]

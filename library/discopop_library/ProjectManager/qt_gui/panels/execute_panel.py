@@ -254,8 +254,9 @@ class ExecutePanel(Panel):
         self.header = widgets.PanelHeader(
             "Execute",
             "Build and run the selected configuration in the chosen modes and record the measurements.",
-            [widgets.new_from_current_button(new_config_from_current), self.run_button],
+            [self.run_button],
         )
+        self._add_copy_button(new_config_from_current)
 
         # ── layout: the header, below it the settings column (scrollable, left-aligned) ─────────────
         column = QWidget()

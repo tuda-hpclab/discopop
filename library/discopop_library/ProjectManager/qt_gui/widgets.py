@@ -19,7 +19,7 @@ import tempfile
 import time
 
 import shiboken6
-from typing import Any, Callable, Dict, Iterable, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QRegularExpression, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import (
@@ -1232,6 +1232,7 @@ class RunStopButton(QPushButton):
         self._on_run = on_run
         self._on_stop = on_stop
         self._running = False
+        self._followers: List[CopyConfigurationButton] = []
         self._can_run = True
         self._switched_at = -SWITCH_GUARD_S
         self.setObjectName(VARIANT_PRIMARY)
@@ -1260,6 +1261,11 @@ class RunStopButton(QPushButton):
     def can_run(self) -> bool:
         return self._can_run
 
+    def follow_busy(self, other: "CopyConfigurationButton") -> None:
+        """Keep ``other`` off while this button shows Stop."""
+        self._followers.append(other)
+        other.set_busy(self._running)
+
     def set_running(self, running: bool, *, enabled_after: Optional[bool] = None) -> None:
         """Switch between the run and the stop look.
 
@@ -1268,6 +1274,8 @@ class RunStopButton(QPushButton):
         if running != self._running:
             self._switched_at = time.monotonic()
         self._running = running
+        for follower in self._followers:
+            follower.set_busy(running)
         if enabled_after is not None:
             self._can_run = enabled_after
         self.setText(self._stop_text if running else self._run_text)
@@ -1568,15 +1576,31 @@ class StatusChip(QWidget):
 PAGE_MARGINS = (16, 12, 16, 8)
 
 
-def new_from_current_button(callback: Optional[Callable[[], None]]) -> QPushButton:
-    """The header button "New from this…" of the stages that need another configuration (copy, then edit it)."""
-    button = create_button(
-        "New from this\u2026",
-        callback or (lambda: None),
-        tooltip="Copy the selected configuration and open the copy in Configuration Setup",
-    )
-    button.setVisible(callback is not None)
-    return button
+class CopyConfigurationButton(QPushButton):
+    """The header button "Copy configuration…" of the stages that need another configuration (copy, then edit it).
+
+    Its tooltip names the configuration it copies; it is off without one and while the panel's job runs
+    (:meth:`RunStopButton.follow_busy`).
+    """
+
+    def __init__(self, callback: Callable[[], None], parent: Optional[QWidget] = None) -> None:
+        super().__init__("Copy configuration\u2026", parent)
+        self.clicked.connect(lambda _checked=False: callback())
+        self._configuration: Optional[str] = None
+        self._busy = False
+        self.set_configuration(None)
+
+    def set_configuration(self, name: Optional[str]) -> None:
+        self._configuration = name
+        self.setToolTip(f"Copy '{name}' and open the copy in Configuration Setup" if name else "No configuration")
+        self._apply()
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self._apply()
+
+    def _apply(self) -> None:
+        self.setEnabled(bool(self._configuration) and not self._busy)
 
 
 class PanelHeader(QWidget):
