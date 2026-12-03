@@ -312,7 +312,7 @@ class PatternDetectionPanel(Panel):
             parts.append("no_states")
         if self.visualize_check.isChecked():
             parts.append("graph visualization")
-        return ", ".join(parts) if parts else "threads, unsure suggestions, dependency data (defaults)"
+        return ", ".join(parts) if parts else "all defaults"
 
     def _build_results(self) -> QWidget:
         self.detail_title = widgets.heading_label("")

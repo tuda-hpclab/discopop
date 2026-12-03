@@ -536,7 +536,7 @@ def test_a_run_is_chosen_here_and_not_in_the_profiling_stage(qtbot: QtBot, panel
 
 
 def test_the_advanced_summary_names_the_settings_that_are_not_the_defaults(panel: PatternDetectionPanel) -> None:
-    assert not panel.advanced.is_expanded() and "(defaults)" in panel.advanced._summary
+    assert not panel.advanced.is_expanded() and panel.advanced._summary == "all defaults"
     panel.unsure_check.setChecked(False)
     panel.jobs_selector.setCurrentText("4")
     panel.mode_buttons["no_states"].setChecked(True)

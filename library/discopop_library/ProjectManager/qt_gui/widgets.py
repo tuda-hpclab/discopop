@@ -1441,6 +1441,8 @@ class CollapsibleSection(QWidget):
         self.toggle.setObjectName(FLAT_NAME)
         self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.toggle.setCheckable(True)
+        # a long summary is clipped at the edge of a narrow column instead of widening it (the tooltip has it all)
+        self.toggle.setMinimumWidth(1)
         self.toggle.toggled.connect(self.set_expanded)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1504,6 +1506,7 @@ class CollapsibleSection(QWidget):
         if summary and not self._expanded:
             text += f" — {summary}"
         self.toggle.setText(text)
+        self.toggle.setToolTip(text)
 
 
 # --- status chips ---

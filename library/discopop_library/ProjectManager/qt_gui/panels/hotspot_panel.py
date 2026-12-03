@@ -297,9 +297,7 @@ class HotspotPanel(Panel):
         # rarely needed: behind a toggle
         advanced_row = QWidget()
         advanced_row.setLayout(widgets.hbox(self.reinstrument_button, None))
-        self.measurement_advanced = widgets.CollapsibleSection(
-            "Advanced", advanced_row, summary="build the instrumented program again"
-        )
+        self.measurement_advanced = widgets.CollapsibleSection("Advanced", advanced_row, summary="re-instrument")
         section.add_widget(self.measurement_advanced)
         self.facts_label = widgets.caption_label("")
         self.facts_label.setWordWrap(True)
