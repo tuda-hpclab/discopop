@@ -312,4 +312,88 @@ def test_blocker_resolution(tmp_path: Path) -> None:
     assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.STALE, "the explorer ran again")
     # an unreadable results file counts as not run
     touch(results, "{broken")
-    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "optional")
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "1 blocked loop")
+
+
+def test_blocked_loops_are_counted(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    unsure = os.path.join(arguments.dot_dp, "explorer", "unsure_suggestions.json")
+    assert workflow_status.count_blocked_loops(arguments.dot_dp) == 0
+    touch(unsure, json.dumps({"format_version": 1, "suggestions": [{"pattern_id": 3}, {"pattern_id": 4}]}))
+    assert workflow_status.count_blocked_loops(arguments.dot_dp) == 2
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "2 blocked loops")
+    touch(unsure, "{broken", mtime=5000.0)
+    assert workflow_status.count_blocked_loops(arguments.dot_dp) == 0
+
+
+def _states(**states: StageState) -> Dict[str, StageStatus]:
+    """All stages done except the given ones (keys are the stage keys with spaces as underscores)."""
+    keys = {key.replace(" ", "_"): key for key in workflow_status.stage_keys()}
+    result = {key: StageStatus(StageState.DONE, "") for key in keys.values()}
+    for name, state in states.items():
+        result[keys[name]] = StageStatus(state, "")
+    return result
+
+
+@pytest.mark.parametrize(
+    "overrides, expected",
+    [
+        ({}, None),
+        ({"Setup": StageState.NOT_RUN}, STAGE_SETUP),
+        ({"Setup": StageState.NOT_RUN, "Editor": StageState.NOT_RUN}, STAGE_SETUP),
+        ({"Editor": StageState.NOT_RUN}, STAGE_EDITOR),
+        ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.NOT_RUN}, STAGE_HOTSPOT),
+        ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.STALE}, STAGE_HOTSPOT),
+        ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.DONE}, STAGE_PROFILING),
+        ({"Profiling": StageState.STALE, "Hotspot_Detection": StageState.DONE}, STAGE_PROFILING),
+        # a finished profiling is not sent back to the hotspots
+        ({"Hotspot_Detection": StageState.NOT_RUN, "Pattern_Detection": StageState.NOT_RUN}, STAGE_PATTERN_DETECTION),
+        ({"Pattern_Detection": StageState.STALE}, STAGE_PATTERN_DETECTION),
+        ({"Autotuning": StageState.NOT_RUN}, STAGE_AUTOTUNING),
+        # the autotuner needs suggestions; without them the program is only measured
+        ({"Autotuning": StageState.LOCKED, "Execute": StageState.NOT_RUN}, STAGE_EXECUTE),
+        ({"Autotuning": StageState.LOCKED}, None),
+        # the autotuner records measurements itself
+        ({"Execute": StageState.NOT_RUN}, None),
+        # the expert stages and Build are never recommended
+        (
+            {"Blocker_Resolution": StageState.NOT_RUN, "Patch_Repair": StageState.NOT_RUN, "Build": StageState.NOT_RUN},
+            None,
+        ),
+    ],
+)
+def test_recommended_next_stage(overrides: Dict[str, StageState], expected: Optional[str]) -> None:
+    assert workflow_status.recommended_next_stage(_states(**overrides)) == expected
+
+
+def test_recommended_next_stage_of_an_empty_project(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    assert workflow_status.recommended_next_stage(statuses(arguments)) == STAGE_SETUP
+
+
+def test_recommended_next_stage_follows_a_real_project(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    configs = arguments.project_config_dir
+    for name in ("compile.sh", "seq_settings.json", "dp_settings.json"):
+        touch(os.path.join(configs, name))
+    assert workflow_status.recommended_next_stage(statuses(arguments, "c")) == STAGE_EDITOR
+    touch(os.path.join(configs, "c", "execute.sh"))
+    assert workflow_status.recommended_next_stage(statuses(arguments, "c")) == STAGE_HOTSPOT
+    profile(arguments.dot_dp)
+    assert workflow_status.recommended_next_stage(statuses(arguments, "c")) == STAGE_PATTERN_DETECTION
+
+
+def test_expert_stages_are_hidden_without_a_reason() -> None:
+    everything = _states(Blocker_Resolution=StageState.LOCKED, Patch_Repair=StageState.LOCKED)
+    assert workflow_status.expert_stages_to_show(everything, False) == set()
+    assert workflow_status.expert_stages_to_show(everything, True) == set(workflow_status.EXPERT_STAGES)
+
+
+def test_blocked_loops_show_the_blocker_resolution() -> None:
+    unlocked = _states(Blocker_Resolution=StageState.NOT_RUN, Patch_Repair=StageState.NOT_RUN)
+    assert workflow_status.expert_stages_to_show(unlocked, False) == {STAGE_BLOCKER_RESOLUTION}
+
+
+def test_expert_stages_with_results_are_not_hidden() -> None:
+    results = _states(Blocker_Resolution=StageState.STALE, Patch_Repair=StageState.DONE)
+    assert workflow_status.expert_stages_to_show(results, False) == set(workflow_status.EXPERT_STAGES)

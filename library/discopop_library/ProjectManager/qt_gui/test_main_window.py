@@ -6,6 +6,7 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
+import json
 import sys
 from pathlib import Path
 from typing import Callable, List
@@ -403,3 +404,116 @@ def test_suggestions_changed_outside_the_gui_are_announced_on_activation(qtbot: 
     assert len(events) == 1
     window._check_suggestions_changed()  # announced once
     assert len(events) == 1
+
+
+def _write(path: Path, content: str = "x") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+
+
+def _unsure_suggestions(root: Path, count: int = 3) -> None:
+    entries = [{"pattern_id": i} for i in range(count)]
+    _write(root / ".discopop" / "explorer" / "unsure_suggestions.json", json.dumps({"suggestions": entries}))
+
+
+def test_expert_stages_are_hidden_by_default(qtbot: QtBot, tmp_path: Path) -> None:
+    window = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(window)
+    assert window.nav.is_stage_hidden(TAB_BLOCKER_RESOLUTION)
+    assert window.nav.is_stage_hidden(TAB_PATCH_REPAIR)
+    assert TAB_PATTERN_DETECTION in window.nav.visible_stages()
+    # the page exists all the same
+    assert window.tab(TAB_BLOCKER_RESOLUTION) is window.blocker_resolution_panel
+
+
+def test_the_expert_switch_shows_the_stages_and_is_saved(qtbot: QtBot, tmp_path: Path) -> None:
+    window = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(window)
+    window.expert_stages_action.trigger()
+    assert not window.nav.is_stage_hidden(TAB_BLOCKER_RESOLUTION)
+    assert not window.nav.is_stage_hidden(TAB_PATCH_REPAIR)
+    # the next window (the next start) remembers it
+    second = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(second)
+    assert second.expert_stages_action.isChecked()
+    assert not second.nav.is_stage_hidden(TAB_PATCH_REPAIR)
+    second.expert_stages_action.trigger()
+    assert second.nav.is_stage_hidden(TAB_PATCH_REPAIR)
+
+
+def test_blocked_loops_show_and_highlight_the_blocker_resolution(qtbot: QtBot, tmp_path: Path) -> None:
+    _unsure_suggestions(tmp_path, 3)
+    window = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(window)
+    assert not window.nav.is_stage_hidden(TAB_BLOCKER_RESOLUTION)
+    assert window.nav.mark_text(TAB_BLOCKER_RESOLUTION) != ""
+    assert window.nav.detail(TAB_BLOCKER_RESOLUTION) == "3 blocked loops"
+    assert "LLM agent" in window.nav.item_tooltip(TAB_BLOCKER_RESOLUTION)
+    # patch repair has no reason to show
+    assert window.nav.is_stage_hidden(TAB_PATCH_REPAIR)
+
+
+def test_show_tab_reveals_a_hidden_stage(qtbot: QtBot, tmp_path: Path) -> None:
+    window = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(window)
+    window.show_tab(TAB_PATCH_REPAIR)
+    assert window.current_tab() == TAB_PATCH_REPAIR
+    assert not window.nav.is_stage_hidden(TAB_PATCH_REPAIR)
+    assert window.nav.current_stage() == TAB_PATCH_REPAIR
+    # the page in front stays in the sidebar when the statuses are computed again
+    window.refresh_stage_statuses()
+    assert not window.nav.is_stage_hidden(TAB_PATCH_REPAIR)
+
+
+def test_the_recommended_stage_is_marked(qtbot: QtBot, tmp_path: Path) -> None:
+    window = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(window)
+    assert window.nav.recommended_stage() == TAB_SETUP
+    assert window.nav.mark_text(TAB_SETUP) == "NEXT"
+    assert window.nav.mark_text(TAB_PROFILING) == ""
+    _write(tmp_path / ".discopop" / "project" / "configs" / "compile.sh")
+    _write(tmp_path / ".discopop" / "project" / "configs" / "seq_settings.json")
+    _write(tmp_path / ".discopop" / "project" / "configs" / "dp_settings.json")
+    window.refresh_stage_statuses()
+    assert window.nav.recommended_stage() == TAB_EDITOR
+    assert window.nav.mark_text(TAB_SETUP) == ""
+    assert window.nav.mark_text(TAB_EDITOR) == "NEXT"
+
+
+def test_a_finished_run_offers_the_next_stage(qtbot: QtBot, tmp_path: Path) -> None:
+    configs = tmp_path / ".discopop" / "project" / "configs"
+    for name in ("compile.sh", "seq_settings.json", "dp_settings.json", "c/execute.sh"):
+        _write(configs / name)
+    for name in ("Data.xml", "dynamic_dependencies.txt", "loop_counter_output.txt", "reduction.txt"):
+        _write(tmp_path / ".discopop" / "profiler" / name)
+    _write(tmp_path / ".discopop" / "FileMapping.txt")
+    window = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(window)
+    window.project_state.current_config = "c"
+    window.refresh_stage_statuses()
+    assert window.nav.recommended_stage() == TAB_PATTERN_DETECTION
+    panel = window.profiling_panel
+    assert TAB_PROFILING not in window._next_buttons
+    panel.set_busy(True)
+    panel.header.chip.set_status("ok", "Profiled")
+    panel.set_busy(False)
+    qtbot.waitUntil(lambda: TAB_PROFILING in window._next_buttons, timeout=3000)
+    button = window._next_buttons[TAB_PROFILING]
+    assert button.text() == "Next: Pattern Detection →"
+    assert not button.isHidden()
+    button.click()
+    assert window.current_tab() == TAB_PATTERN_DETECTION
+    # running the stage again takes the button away
+    panel.set_busy(True)
+    assert TAB_PROFILING not in window._next_buttons
+
+
+def test_a_failed_run_offers_no_next_stage(qtbot: QtBot, tmp_path: Path) -> None:
+    window = MainWindow(make_arguments(tmp_path))
+    qtbot.addWidget(window)
+    panel = window.profiling_panel
+    panel.set_busy(True)
+    panel.header.chip.set_status("error", "Failed")
+    panel.set_busy(False)
+    qtbot.wait(400)
+    assert window._next_buttons == {}

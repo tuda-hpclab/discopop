@@ -19,7 +19,8 @@ the "tabs" of the panels are the stages of the sidebar.
 
 import os
 import time
-from typing import Dict, List, Optional, Tuple
+from functools import partial
+from typing import Dict, List, Optional, Set, Tuple
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QIcon, QKeySequence, QResizeEvent, QShortcut
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QPushButton,
     QSplitter,
     QStackedWidget,
     QToolButton,
@@ -37,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
-from discopop_library.ProjectManager.qt_gui import llm_dialogs, llm_logic, theme, widgets
+from discopop_library.ProjectManager.qt_gui import llm_dialogs, llm_logic, preferences, theme, widgets
 from discopop_library.ProjectManager.qt_gui.output_pane import OutputPane
 from discopop_library.ProjectManager.qt_gui.panel import Panel
 from discopop_library.ProjectManager.qt_gui.mode_settings_dialog import ModeSettingsDialog
@@ -90,7 +92,17 @@ from discopop_library.ProjectManager.services.project_state import (
 )
 from discopop_library.BlockerResolution.prompt_store import custom_prompt_dir
 from discopop_library.ProjectManager.services.suggestions import suggestions_fingerprint
-from discopop_library.ProjectManager.services.workflow_status import forget_build_states, stage_statuses
+from discopop_library.ProjectManager.services.workflow_status import (
+    EXPERT_STAGES,
+    StageStatus,
+    STAGE_BLOCKER_RESOLUTION,
+    StageState,
+    count_blocked_loops,
+    expert_stages_to_show,
+    forget_build_states,
+    recommended_next_stage,
+    stage_statuses,
+)
 
 ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icon.png")
 
@@ -174,6 +186,13 @@ class MainWindow(QMainWindow):
         self._statuses_computed_at = 0.0
         # set on close: a job ending afterwards publishes events, the sidebar must not be refreshed any more
         self._closing = False
+        # the expert stages (blocker resolution, patch repair) shown on request: the saved switch of the View menu, and
+        # the ones a ``show_tab`` revealed during this session
+        self._show_expert_stages = preferences.show_expert_stages()
+        self._revealed_stages: Set[str] = set()
+        # the "Next: ..." buttons of the panel headers, by stage; the stages whose run ended since the last refresh
+        self._next_buttons: Dict[str, QPushButton] = {}
+        self._runs_ended: Set[str] = set()
 
         self._build_panels()
         self._build_frame()
@@ -279,6 +298,14 @@ class MainWindow(QMainWindow):
         self.reset_view_action = self.view_menu.addAction("&Reset")
         self.reset_view_action.setToolTip("Undo manual changes of the layout: box heights, splitters, the output pane")
         self.reset_view_action.triggered.connect(lambda _checked=False: self.reset_view())
+        self.expert_stages_action = self.view_menu.addAction("Show &expert stages")
+        self.expert_stages_action.setCheckable(True)
+        self.expert_stages_action.setChecked(self._show_expert_stages)
+        self.expert_stages_action.setToolTip(
+            "Always show Blocker Resolution and Patch Repair in the sidebar. Otherwise they appear when there are "
+            "blocked loops to check or they have results."
+        )
+        self.expert_stages_action.toggled.connect(self.set_show_expert_stages)
         self.settings_menu = self.menuBar().addMenu("&Settings")
         self.llm_connections_action = self.settings_menu.addAction("LLM connections\u2026")
         self.llm_connections_action.setToolTip(
@@ -518,7 +545,7 @@ class MainWindow(QMainWindow):
             self.panels.append(widget)
             self._add_output_of(name, widget)
             if name in self.nav.stages():
-                widget.busy_changed.connect(lambda busy, key=name: self.nav.set_running(key, busy))
+                widget.busy_changed.connect(lambda busy, key=name: self._on_panel_busy(key, busy))
                 self.nav.set_running(name, widget.is_busy())
             # every stage gets the same page margins, whatever its own layout set
             layout = widget.layout()
@@ -571,6 +598,10 @@ class MainWindow(QMainWindow):
     def show_tab(self, name: str) -> None:
         if name not in self._tab_widgets:
             return
+        if name in EXPERT_STAGES and self.nav.is_stage_hidden(name):
+            # a link to a hidden expert stage shows it (until the window closes)
+            self._revealed_stages.add(name)
+            self.nav.set_stage_hidden(name, False)
         self.stack.setCurrentWidget(self._tab_widgets[name])
         if self.nav.current_stage() != name:
             self.nav.select_stage(name)
@@ -620,6 +651,82 @@ class MainWindow(QMainWindow):
         for name, status in statuses.items():
             if name in self._tab_widgets:
                 self.nav.set_status(name, status)
+        self._update_guidance(statuses)
+
+    # --- guidance: the recommended stage, the expert stages ---
+
+    def set_show_expert_stages(self, show: bool) -> None:
+        """The switch "View > Show expert stages" (saved for the next start)."""
+        self._show_expert_stages = show
+        preferences.set_show_expert_stages(show)
+        if self.expert_stages_action.isChecked() != show:
+            self.expert_stages_action.setChecked(show)
+        if not show:
+            self._revealed_stages.clear()
+        self.refresh_stage_statuses()
+
+    def _update_guidance(self, statuses: Dict[str, StageStatus]) -> None:
+        """Hide / show the expert stages, mark the recommended stage and blocked loops, update the "Next" buttons."""
+        shown = expert_stages_to_show(statuses, self._show_expert_stages) | self._revealed_stages
+        current = self.current_tab()
+        if current in EXPERT_STAGES:
+            shown.add(current)  # never hide the page in front
+        for stage in EXPERT_STAGES:
+            if stage in self._tab_widgets:
+                self.nav.set_stage_hidden(stage, stage not in shown)
+        recommended = recommended_next_stage(statuses)
+        self.nav.set_recommended(recommended if recommended in self._tab_widgets else None)
+        blocker = statuses.get(STAGE_BLOCKER_RESOLUTION)
+        blocked = count_blocked_loops(self.arguments.dot_dp)
+        hint = ""
+        if blocker is not None and blocker.state == StageState.NOT_RUN and blocked:
+            hint = (
+                f"The pattern detection rejected {blocked} loop(s) for a few dependencies between iterations. "
+                "The blocker resolution can check them with an LLM agent."
+            )
+        self.nav.set_attention(STAGE_BLOCKER_RESOLUTION, hint)
+        self._update_next_buttons(statuses, self.nav.recommended_stage())
+
+    def _update_next_buttons(self, statuses: Dict[str, StageStatus], recommended: Optional[str]) -> None:
+        """After a successful run of a stage (its chip says OK and it is done), its header offers "Next: <stage> →";
+        the button stays until the stage runs again, and always leads to the stage recommended now."""
+        ended, self._runs_ended = self._runs_ended, set()
+        for name in ended:
+            panel = self._tab_widgets.get(name)
+            header = getattr(panel, "header", None)
+            status = statuses.get(name)
+            if not isinstance(header, widgets.PanelHeader) or status is None or status.state != StageState.DONE:
+                continue
+            if header.chip.level != widgets.CHIP_OK or name in self._next_buttons:
+                continue
+            button = widgets.create_button("", partial(self._go_next, name))
+            button.setObjectName(widgets.FLAT_NAME)
+            header.add_action(button, 0)
+            self._next_buttons[name] = button
+        for name, button in self._next_buttons.items():
+            target = recommended if recommended != name else None
+            button.setVisible(target is not None)
+            if target is not None:
+                button.setText(f"Next: {self.nav.default_title(target)} \u2192")
+                button.setToolTip(f"Open {self.nav.default_title(target)}, the recommended next step")
+
+    def _go_next(self, name: str) -> None:
+        target = self.nav.recommended_stage()
+        if target is not None and target != name:
+            self.show_tab(target)
+
+    def _on_panel_busy(self, name: str, busy: bool) -> None:
+        self.nav.set_running(name, busy)
+        button = self._next_buttons.get(name)
+        if busy:
+            if button is not None:
+                button.setVisible(False)
+                button.deleteLater()
+                del self._next_buttons[name]
+            self._runs_ended.discard(name)
+        else:
+            self._runs_ended.add(name)
+            self._status_timer.start()
 
     def event(self, event: QEvent) -> bool:
         if (
