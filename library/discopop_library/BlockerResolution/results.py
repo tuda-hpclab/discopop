@@ -74,8 +74,18 @@ class Results:
         self._progress.write(line + "\n")
         self._progress.flush()
 
-    def record(self, suggestion: UnsureSuggestion, outcome: Outcome, hotspot_type: Optional[str] = None) -> None:
+    def record(
+        self,
+        suggestion: UnsureSuggestion,
+        outcome: Outcome,
+        hotspot_type: Optional[str] = None,
+        checked_with: Optional[int] = None,
+    ) -> None:
+        """checked_with: the suggestion whose check judged this one too (unsure.group_duplicates); its transcripts
+        are those of the check"""
         entry = outcome.to_dict()
+        if checked_with is not None:
+            entry["checked_with"] = checked_with
         if hotspot_type is not None:
             entry["hotspot_type"] = hotspot_type
         entry["start_line"] = str(suggestion.start)

@@ -575,6 +575,13 @@ def detail_text(
         lines.append("Directive without the blockers: " + unsure.pragma)
     if marker is not None:
         lines.append("In use: published to patch_generator/" + suggestion_id + " (Withdraw takes it back).")
+    if record.get("checked_with") is not None:
+        lines.append(
+            "Judged by the check of suggestion "
+            + str(record["checked_with"])
+            + ": the agent is shown the same loop and blockers (another instance of the loop). The transcripts are "
+            "those of that check."
+        )
     lines.append("")
     if record.get("state") == STATE_APPROVED:
         lines.append(AGENT_NOTE)
@@ -712,6 +719,14 @@ def patch_text(dot_dp: str, suggestion_id: Optional[str], file_id: str, record: 
         return "(no patch files found for suggestion " + suggestion_id + ")"
     path = os.path.join(check_dir(dot_dp), APPROVED_DIR, suggestion_id, file_id + ".patch")
     return read_or(path, "(no patch found)")
+
+
+def transcript_id(suggestion_id: Optional[str], record: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The suggestion whose transcripts belong to a result: that of the check which judged it together with others
+    (``checked_with``), otherwise its own."""
+    if suggestion_id is not None and record is not None and record.get("checked_with") is not None:
+        return str(record["checked_with"])
+    return suggestion_id
 
 
 def transcript_files(dot_dp: str, suggestion_id: str) -> List[str]:

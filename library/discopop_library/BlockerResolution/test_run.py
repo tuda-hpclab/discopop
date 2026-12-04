@@ -97,6 +97,41 @@ def test_an_approved_and_a_rejected_suggestion(project: Project) -> None:
     assert "blocker_resolution" not in (check / "transcripts" / "5" / "check_1_0_prompt.txt").read_text()
 
 
+def test_suggestions_with_the_same_facts_are_checked_once(project: Project) -> None:
+    """instances of one loop are shown to the agent alike: one check judges all of them; a scripted agent asked a
+    second time fails the test"""
+    dot = _dot_discopop(project, [5, 6, 7])
+    assert run(_arguments(dot), _factory({EDIT: [edits(APPROVED_SOURCE, APPROVAL)], READ: [AGREE]})) == 0
+
+    check = dot / "blocker_resolution"
+    results = {s["pattern_id"]: s for s in json.loads((check / "results.json").read_text())["suggestions"]}
+    assert [(i, r["state"], r.get("checked_with"), r["calls"]) for i, r in sorted(results.items())] == [
+        (5, "approved", None, 2),
+        (6, "approved", 5, 0),
+        (7, "approved", 5, 0),
+    ]
+    assert results[6]["assumption"] == results[5]["assumption"]
+    for i in (5, 6, 7):
+        assert (check / "approved" / str(i) / "1.patch").read_text() == (
+            check / "approved" / "5" / "1.patch"
+        ).read_text()
+        assert (dot / "patch_generator" / str(i) / "agent_approved.json").exists()
+    # the transcripts are those of the check
+    assert os.listdir(check / "transcripts") == ["5"]
+    events = [json.loads(line) for line in (check / "progress.jsonl").read_text().splitlines()]
+    assert [(e["event"], e.get("pattern_id"), e.get("checked_with")) for e in events] == [
+        ("start", None, None),
+        ("check", 5, None),
+        ("done", 5, None),
+        ("check", 6, 5),
+        ("done", 6, None),
+        ("check", 7, 5),
+        ("done", 7, None),
+        ("end", None, None),
+    ]
+    assert events[-1]["counts"] == {"approved": 3}
+
+
 def test_approvals_are_put_into_use_unless_the_user_declines(project: Project) -> None:
     dot = _dot_discopop(project, [5, 6])
     unused = _factory({EDIT: [edits(APPROVED_SOURCE, APPROVAL)], READ: [AGREE]})

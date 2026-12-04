@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 UNSURE_SUGGESTIONS_FILE = os.path.join("explorer", "unsure_suggestions.json")
 SUPPORTED_FORMAT_VERSION = 1
@@ -82,6 +82,36 @@ class UnsureSuggestion:
     blockers: List[Blocker]
     # everything the explorer wrote, e.g. the data sharing clauses
     data: Dict[str, Any] = field(default_factory=dict)
+
+
+# the keys of an explorer entry the prompts show besides location, pattern, directive and blockers (facts.py)
+_SHOWN_DATA = ("private", "first_private", "last_private", "shared", "reduction", "sharing_notes")
+
+
+def shown_facts(suggestion: UnsureSuggestion) -> Tuple[Any, ...]:
+    """what the agents are shown of a suggestion: equal for suggestions they would judge from the same prompts. The
+    explorer reports a loop once per instance (a template, a function inlined into several callers): its instances
+    differ in ids and memory regions only, which no prompt shows. The blockers keep their order, as the answers
+    refer to them by number."""
+    return (
+        suggestion.type,
+        suggestion.start,
+        suggestion.end,
+        suggestion.pragma,
+        tuple(
+            (b.type, b.source, b.sink, b.origin, tuple((a.variable, a.element_access) for a in b.accesses))
+            for b in suggestion.blockers
+        ),
+        json.dumps([suggestion.data.get(key) for key in _SHOWN_DATA], sort_keys=True, default=str),
+    )
+
+
+def group_duplicates(suggestions: Sequence[UnsureSuggestion]) -> List[List[UnsureSuggestion]]:
+    """the suggestions grouped by shown_facts, in the order of their first member: one check judges a group"""
+    groups: Dict[Tuple[Any, ...], List[UnsureSuggestion]] = dict()
+    for suggestion in suggestions:
+        groups.setdefault(shown_facts(suggestion), []).append(suggestion)
+    return list(groups.values())
 
 
 @dataclass

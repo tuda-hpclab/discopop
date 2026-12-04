@@ -46,6 +46,7 @@ from discopop_library.BlockerResolution.unsure import (
     Fingerprint,
     UnsureSuggestion,
     UnsureSuggestionsError,
+    group_duplicates,
     load_unsure_suggestions,
 )
 
@@ -183,6 +184,19 @@ def _check_in_modes(
     return outcome
 
 
+def _shared_outcome(outcome: Outcome, pattern_id: int) -> Outcome:
+    """the outcome of a check for another suggestion of its group (unsure.group_duplicates): the same verdict, patch
+    and reasons; the agent calls were spent on the checked suggestion"""
+    return dataclasses.replace(
+        outcome,
+        pattern_id=pattern_id,
+        calls=0,
+        unanswered=0,
+        tool_calls=0,
+        levels=[{**level, "calls": 0} for level in outcome.levels],
+    )
+
+
 def _warn_about_custom_templates(prompt_dir: Optional[str]) -> None:
     """a project's own template without the placeholders of the mode keeps the rules it states: the agents do not
     learn which differences the run accepts"""
@@ -283,6 +297,7 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
         arguments.blocker_resolution_path, Fingerprint.of(os.path.join(dot, UNSURE_SUGGESTIONS_FILE)), run_info
     )
     counts: Dict[str, int] = dict()
+    groups: List[List[UnsureSuggestion]] = []
     try:
         if skipped:
             results.skipped_by_hotspot = [
@@ -305,7 +320,9 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
             results.progress("skipped_by_hotspot", suggestions=results.skipped_by_hotspot)
         approved_ids: List[int] = []
         results.progress("start", suggestions=[s.pattern_id for s in suggestions])
-        for suggestion in suggestions:
+        groups = group_duplicates(suggestions)
+        for group in groups:
+            suggestion = group[0]
             results.progress("check", pattern_id=suggestion.pattern_id)
             results.clear_transcripts(suggestion.pattern_id)
             modes = (
@@ -340,11 +357,22 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
                 message = "DiscoPoP's MCP server failed to start: the agents worked without DiscoPoP's data."
                 logger.warning(message)
                 print(message)
-            results.record(suggestion, outcome, classes.get(suggestion.pattern_id))
-            counts[outcome.state] = counts.get(outcome.state, 0) + 1
-            if outcome.state == STATE_APPROVED:
-                approved_ids.append(suggestion.pattern_id)
-            results.progress("done", pattern_id=suggestion.pattern_id, state=outcome.state, reason=outcome.reason)
+            # the other members of the group are shown the same facts: the verdict holds for them, without calls
+            for member in group:
+                if member is not suggestion:
+                    results.progress("check", pattern_id=member.pattern_id, checked_with=suggestion.pattern_id)
+                    results.clear_transcripts(member.pattern_id)
+                member_outcome = outcome if member is suggestion else _shared_outcome(outcome, member.pattern_id)
+                results.record(
+                    member,
+                    member_outcome,
+                    classes.get(member.pattern_id),
+                    checked_with=None if member is suggestion else suggestion.pattern_id,
+                )
+                counts[outcome.state] = counts.get(outcome.state, 0) + 1
+                if outcome.state == STATE_APPROVED:
+                    approved_ids.append(member.pattern_id)
+                results.progress("done", pattern_id=member.pattern_id, state=outcome.state, reason=outcome.reason)
         results.progress("end", counts=counts)
     except ProjectChanged as error:
         results.progress("aborted", reason=str(error))
@@ -357,6 +385,11 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
         "Checked "
         + str(len(suggestions))
         + " unsure suggestion(s)"
+        + (
+            " in " + str(len(groups)) + " check(s), as some show the same loop and blockers"
+            if len(groups) < len(suggestions)
+            else ""
+        )
         + (", skipped " + str(len(skipped)) + " cold suggestion(s)" if skipped else "")
         + (": " + ", ".join(str(n) + " " + state for state, n in sorted(counts.items())) if counts else "")
         + ". Approvals rest on the agent's assumptions; see "

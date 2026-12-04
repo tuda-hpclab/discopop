@@ -228,6 +228,17 @@ Skipped suggestions are printed, sent as a `skipped_by_hotspot` progress event a
 listed in `results.json` (`skipped_by_hotspot`: id and type; the last run's). Every
 checked suggestion records its `hotspot_type`.
 
+**Instances of one loop are checked once.** The explorer reports a loop once per
+instance (template instances, a function inlined into several callers): on relearn,
+9 of 16 unsure suggestions are the same loop of `ProbabilityPicker.h`. The instances
+differ in ids and memory regions only, which no prompt shows, so the agent would
+judge them from identical prompts. The selected suggestions are therefore grouped by
+what the prompts show (`unsure.shown_facts`: pattern, loop, directive and data
+sharing clauses, the blockers in their order with type, ends, origin and variables);
+the first of a group is checked, the others get its outcome and patch without agent
+calls (`calls` 0) and record it in `checked_with`. Suggestions whose prompts differ
+in anything, e.g. an instance with another blocker, are checked apart.
+
 ### 5.2 The agent works in a copy, DiscoPoP computes the patch
 
 The agent needs to read code beyond the loop (the declaration of the data, who uses
@@ -468,7 +479,8 @@ blocker_resolution/
                           assumption, justifications, review, attempts, backend, model,
                           hotspot type, and the fingerprint of the explorer output it
                           belongs to; the suggestions the last run skipped by the
-                          hotspot filter (skipped_by_hotspot)
+                          hotspot filter (skipped_by_hotspot); checked_with: the
+                          suggestion whose check judged this one too (§5.1)
     progress.jsonl        one line per event, for the GUI
     transcripts/<id>/     prompts and answers
     approved/<id>/        the approved patches, computed from the agent's copy
