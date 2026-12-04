@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QLabel, QMenu, QSizePolicy, QTabBar, QToolButton, 
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
-from discopop_library.ProjectManager.qt_gui.tabs import TAB_PROFILING
+from discopop_library.ProjectManager.qt_gui.tabs import TAB_EDITOR, TAB_PROFILING
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.wizard import ConfigurationWizard
@@ -329,6 +329,8 @@ class ConfigListPanel(Panel):
         self.status.set(text, widgets.STATUS_FAIL)
 
     def new_config(self) -> None:
+        if not self._confirm_leave_config():
+            return
         name = dialogs.ask_string(self, "New Configuration", "Enter configuration name:")
         if not name:
             return
@@ -346,6 +348,7 @@ class ConfigListPanel(Panel):
             self.project_state.current_config = config_name
             self.project_state.publish(ConfigurationsChanged())
             self._done(f"Created configuration '{config_name}'")
+            self._tabs.show_tab(TAB_EDITOR)
         except Exception as e:
             dialogs.show_error(self, "Error", f"Failed to create configuration: {e}")
             self._failed("Error creating config")
@@ -354,6 +357,8 @@ class ConfigListPanel(Panel):
         current = self.project_state.current_config
         if not current:
             dialogs.show_warning(self, "No selection", "Please select a configuration to copy")
+            return
+        if not self._confirm_leave_config():
             return
         name = dialogs.ask_string(self, "Copy Configuration", f"Enter new name for copy of '{current}':")
         if not name:
@@ -368,8 +373,10 @@ class ConfigListPanel(Panel):
             self._failed("Error copying config")
             return
         try:
+            self.project_state.current_config = config_name
             self.project_state.publish(ConfigurationsChanged())
             self._done(f"Copied configuration to '{config_name}'")
+            self._tabs.show_tab(TAB_EDITOR)
         except Exception as e:
             dialogs.show_error(self, "Error", f"Failed to copy configuration: {e}")
             self._failed("Error copying config")

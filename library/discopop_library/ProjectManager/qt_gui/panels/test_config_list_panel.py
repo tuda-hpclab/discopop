@@ -199,6 +199,7 @@ def test_new_config_creates_and_selects_it(env: Env, dialog_answers: DialogRecor
     assert ConfigurationsChanged() in env.events and ConfigChanged("c") in env.events
     assert env.panel.status.text() == "Created configuration 'c'" and env.panel.status.color == widgets.STATUS_OK
     assert Path(env.panel.config_dir, "c", "execute.sh").exists()
+    assert env.tabs.shown == [TAB_EDITOR]
 
 
 def test_new_config_errors(env: Env, dialog_answers: DialogRecorder) -> None:
@@ -206,9 +207,10 @@ def test_new_config_errors(env: Env, dialog_answers: DialogRecorder) -> None:
     env.panel.new_config()
     env.panel.new_config()
     assert dialog_answers.calls and not dialog_answers.titles("show_error")
+    assert env.tabs.shown == []
     env.panel.new_config()
     assert dialog_answers.titles("show_error") == ["Already exists"]
-    assert env.panel.names() == ["a", "b"] and env.events == []
+    assert env.panel.names() == ["a", "b"] and env.events == [] and env.tabs.shown == []
 
 
 def test_copy_config(env: Env, dialog_answers: DialogRecorder) -> None:
@@ -217,7 +219,8 @@ def test_copy_config(env: Env, dialog_answers: DialogRecorder) -> None:
     env.panel.copy_config()
     assert env.panel.names() == ["a", "a2", "b"]
     assert Path(env.panel.config_dir, "a2", "execute.sh").read_text() == "x"
-    assert env.panel.project_state.current_config == "a"
+    assert env.panel.project_state.current_config == "a2" and env.panel.selected() == "a2"
+    assert env.tabs.shown == [TAB_EDITOR]
     assert env.panel.status.text() == "Copied configuration to 'a2'"
     assert dialog_answers.messages("ask_string") == ["Enter new name for copy of 'a':"]
 
@@ -226,6 +229,7 @@ def test_copy_to_an_existing_name_is_an_error(env: Env, dialog_answers: DialogRe
     dialog_answers.answer("ask_string", "b")
     env.panel.copy_config()
     assert dialog_answers.titles("show_error") == ["Already exists"]
+    assert env.tabs.shown == []
 
 
 def test_rename_config(env: Env, dialog_answers: DialogRecorder) -> None:
@@ -347,3 +351,14 @@ def test_a_finished_wizard_selects_its_configuration_and_shows_execute(env: Env)
 def test_the_tabs_are_labeled_as_the_execution_configuration(env: Env) -> None:
     assert env.panel.caption_label.text() == "EXECUTION CONFIGURATION"
     assert env.panel.names() == ["a", "b"]
+
+
+def test_new_and_copy_ask_about_unsaved_changes_first(env: Env, dialog_answers: DialogRecorder) -> None:
+    env.allow_leave = False
+    dialog_answers.answer("ask_string", "a2")
+    env.panel.new_config()
+    env.panel.copy_config()
+    assert env.panel.names() == ["a", "b"] and env.tabs.shown == [] and not dialog_answers.calls
+    env.allow_leave = True
+    env.panel.copy_config()
+    assert env.panel.names() == ["a", "a2", "b"] and env.tabs.shown == [TAB_EDITOR]
