@@ -113,6 +113,17 @@ class CodeConfiguration(object):
         self.build_annotations: Dict[str, Any] = {}
         logger.debug("Created configuration: " + root_path)
 
+    @classmethod
+    def reference(cls, arguments: AutotunerArguments, get_new_configuration_id: Callable[[], int]) -> CodeConfiguration:
+        """The reference configuration (``par_settings.json``, no suggestions applied), set up like a candidate: in
+        the kept build tree of ``par`` or in a copy of its own (``uses_kept_build_trees``), never in the project.
+
+        A build in the project would rewrite its outputs, which count in the fingerprints of the project's builds
+        (in a project without git, every file outside ``.discopop`` does): the hd and dp builds, and with them the
+        Hotspots stage of the GUI, would be reported stale ("sources changed") after every search."""
+        project = cls(arguments.project_path, arguments.dot_dp_path, "par_settings.json")
+        return project.create_copy(arguments, "par_settings.json", get_new_configuration_id)
+
     def __str__(self) -> str:
         return self.label
 
