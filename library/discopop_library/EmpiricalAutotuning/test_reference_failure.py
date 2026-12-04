@@ -54,6 +54,13 @@ class _FailingReference:
         self.execution_result: Any = None
         _FailingReference.created.append(self)
 
+    @classmethod
+    def reference(cls, arguments: Any, _get_new_configuration_id: Any) -> "_FailingReference":
+        return cls(arguments.project_path, arguments.dot_dp_path, "par_settings.json")
+
+    def deleteFolder(self) -> None:
+        pass
+
     def execute(self, *_args: Any, **_kwargs: Any) -> None:
         self.execution_result = ExecutionResult(0.1, 1, False, False, compilation_failed=True)
 

@@ -187,8 +187,12 @@ def run(arguments: AutotunerArguments) -> None:
     set_active_reporter(progress_reporter)
 
     # get untuned reference result
-    reference_configuration = CodeConfiguration(arguments.project_path, arguments.dot_dp_path, "par_settings.json")
+    # compiled and run like a candidate (kept build tree or a copy), never in the project (CodeConfiguration.reference)
+    reference_configuration = CodeConfiguration.reference(arguments, get_unique_configuration_id)
     reference_configuration.execute(arguments, timeout=None, thread_count=arguments.thread_count, is_initial=True)
+    if not arguments.skip_cleanup:
+        # like a candidate's copy (a kept build tree stays); later copies are made from the project, not from it
+        reference_configuration.deleteFolder()
     reference_result = cast(ExecutionResult, reference_configuration.execution_result)
     # In compile-only mode a reference that does not build is reported with the candidates' build results
     # (report_compile_only_results); a search, however, measures nothing meaningful without it.
