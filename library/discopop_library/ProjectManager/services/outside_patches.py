@@ -42,3 +42,18 @@ def confirmation_text(outside: Dict[str, List[str]]) -> str:
         "They are restored after the run (also when it fails or is stopped).\n\n"
         "Do you want to apply these suggestions?"
     )
+
+
+def apply_confirmation_text(outside: Dict[str, List[str]]) -> str:
+    """The question of the confirmation for applying suggestions with targets outside the project to the sources."""
+    files = sorted({path for targets in outside.values() for path in targets})
+    listed = "\n".join("    " + path for path in files[:_MAX_LISTED_FILES])
+    if len(files) > _MAX_LISTED_FILES:
+        listed += f"\n    ... and {len(files) - _MAX_LISTED_FILES} more"
+    suggestions = ", ".join(sorted(outside, key=lambda suggestion_id: (len(suggestion_id), suggestion_id)))
+    return (
+        f"The suggestion(s) {suggestions} patch files OUTSIDE the project:\n\n"
+        f"{listed}\n\n"
+        "They are modified in place and stay modified until you undo them; other projects may use these files.\n\n"
+        "Apply them?"
+    )

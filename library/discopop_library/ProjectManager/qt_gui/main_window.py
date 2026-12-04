@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
-from discopop_library.ProjectManager.qt_gui import llm_dialogs, llm_logic, preferences, theme, widgets
+from discopop_library.ProjectManager.qt_gui import dialogs, llm_dialogs, llm_logic, preferences, theme, widgets
 from discopop_library.ProjectManager.qt_gui.output_pane import OutputPane
 from discopop_library.ProjectManager.qt_gui.panel import Panel
 from discopop_library.ProjectManager.qt_gui.mode_settings_dialog import ModeSettingsDialog
@@ -48,6 +48,7 @@ from discopop_library.ProjectManager.qt_gui.panels.config_list_panel import Conf
 from discopop_library.ProjectManager.qt_gui.panels.editor_panel import EditorPanel
 from discopop_library.ProjectManager.qt_gui.panels.execute_panel import ExecutePanel
 from discopop_library.ProjectManager.qt_gui.panels.hotspot_panel import HotspotPanel
+from discopop_library.ProjectManager.qt_gui.panels.apply_panel import ApplyPanel
 from discopop_library.ProjectManager.qt_gui.panels.patch_repair_panel import PatchRepairPanel
 from discopop_library.ProjectManager.qt_gui.panels.pattern_detection_panel import PatternDetectionPanel
 from discopop_library.ProjectManager.qt_gui.panels.build_panel import BuildPanel
@@ -72,6 +73,7 @@ from discopop_library.ProjectManager.qt_gui.tabs import (
     TAB_BUILD as TAB_BUILD,
     TAB_PROFILING as TAB_PROFILING,
     TAB_REPORT as TAB_REPORT,
+    TAB_APPLY as TAB_APPLY,
     TAB_SETUP as TAB_SETUP,
     TAB_BLOCKER_RESOLUTION as TAB_BLOCKER_RESOLUTION,
 )
@@ -86,6 +88,7 @@ from discopop_library.ProjectManager.services.project_state import (
     PatternsChanged,
     CallpathPruningChanged,
     ProjectDirectoriesChanged,
+    SourcesChanged,
     ProjectState,
     ResultsChanged,
 )
@@ -228,6 +231,7 @@ class MainWindow(QMainWindow):
         self.blocker_resolution_panel = BlockerResolutionPanel(args, state, status)
         self.patch_repair_panel = PatchRepairPanel(args, state, status)
         self.autotuning_panel = AutotuningPanel(args, state, status, self)
+        self.apply_panel = ApplyPanel(args, state, status, self)
         self.config_list = ConfigListPanel(
             args,
             state,
@@ -249,10 +253,12 @@ class MainWindow(QMainWindow):
             TAB_AUTOTUNING: self.autotuning_panel,
             TAB_EXECUTE: self.execute_panel,
             TAB_REPORT: self.report_panel,
+            TAB_APPLY: self.apply_panel,
         }
         # in the order of the sidebar
         for name in TAB_ORDER:
             self.add_tab(name, panels[name])
+        self.apply_panel.busy_changed.connect(self._apply_state_changed)
 
         # the autotuner records its measurements as execution results
         state.subscribe(AutotuningFinished, lambda _event: self.report_panel.update_display())
@@ -272,10 +278,12 @@ class MainWindow(QMainWindow):
             AutotuningFinished,
             ProjectDirectoriesChanged,
             CallpathPruningChanged,
+            SourcesChanged,
         ):
             state.subscribe(event_type, lambda _event: self._status_timer.start())
         # a measurement or a run can rebuild what the hotspot stage compares with the sources
         state.subscribe(HotspotsChanged, lambda _event: forget_build_states())
+        state.subscribe(SourcesChanged, lambda _event: forget_build_states())
         # what the suggestion lists showed when they were last told: a change made outside the GUI is noticed when the
         # window is activated again (_check_suggestions_changed)
         self._remember_suggestions_fingerprint()
@@ -448,6 +456,28 @@ class MainWindow(QMainWindow):
         self.report_panel.set_execution_running(running)
         self.setup_panel.set_blocked(running)
 
+    def _apply_state_changed(self, running: bool) -> None:
+        """The Apply Suggestions stage writes the sources: the stages that build or run them wait."""
+        self.build_panel.set_blocked(running)
+        self._build_state_changed(running)
+        # the others read, copy or regenerate the sources and the patches: the whole page waits
+        for panel in (
+            self.hotspot_panel,
+            self.pattern_detection_panel,
+            self.blocker_resolution_panel,
+            self.patch_repair_panel,
+            self.autotuning_panel,
+        ):
+            panel.setEnabled(not running)
+
+    def _update_apply_blocked(self) -> None:
+        """The sources must not change while a job of another stage runs."""
+        apply_panel = getattr(self, "apply_panel", None)
+        if apply_panel is None:
+            return
+        busy = [p.output_title or type(p).__name__ for p in self.panels if p is not apply_panel and p.is_busy()]
+        apply_panel.set_blocked(bool(busy), f"A job is running ({', '.join(busy)})." if busy else "")
+
     def _run_state_changed(self, other: "ExecutePanel | ProfilingPanel", running: bool) -> None:
         other.set_blocked(running)
         # Execute and Profiling run the configuration: not while it is built
@@ -544,6 +574,8 @@ class MainWindow(QMainWindow):
         self._tab_widgets[name] = widget
         if isinstance(widget, Panel):
             self.panels.append(widget)
+            if widget is not getattr(self, "apply_panel", None):
+                widget.busy_changed.connect(lambda _busy: self._update_apply_blocked())
             self._add_output_of(name, widget)
             if name in self.nav.stages():
                 widget.busy_changed.connect(lambda busy, key=name: self._on_panel_busy(key, busy))
@@ -799,6 +831,14 @@ class MainWindow(QMainWindow):
             if not dialog.close():
                 event.ignore()
                 return
+        if self.apply_panel.is_writing() and dialogs.ask_yes_no(
+            self,
+            "Apply Suggestions",
+            "The sources are being changed. Closing now may leave them half-changed (restorable at the next start). "
+            "Wait for it to finish?",
+        ):
+            event.ignore()
+            return
         self._closing = True
         self._status_timer.stop()
         self.cancel_running_jobs()

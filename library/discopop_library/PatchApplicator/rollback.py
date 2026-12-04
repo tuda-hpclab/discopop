@@ -10,9 +10,10 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from discopop_library.LineMapping.diff_modifications import apply_line_mapping_modifications_from_files
+from discopop_library.PatchApplicator.PatchApplicationResult import PATCH_TIMEOUT_SECONDS
 from discopop_library.PatchApplicator.PatchApplicatorArguments import PatchApplicatorArguments
 
 
@@ -22,6 +23,7 @@ def rollback_patches(
     arguments: PatchApplicatorArguments,
     applied_suggestions_file: str,
     patch_generator_dir: str,
+    working_dir: Optional[str] = None,
 ) -> int:
     """Return values:"
     "0: Applied successfully"
@@ -29,6 +31,7 @@ def rollback_patches(
     "2: Some changes applied successfully"
     "3: Nothing to roll back, trivially successful"
     """
+    working_dir = working_dir or os.getcwd()
     retval = -1  # -1 -> nothing seen so far
     # get list of applicable suggestions
     applicable_suggestions = sorted(os.listdir(patch_generator_dir))
@@ -50,7 +53,9 @@ def rollback_patches(
         if suggestion_id in applicable_suggestions:
             if arguments.verbose:
                 print("Rollback suggestion ", suggestion_id)
-            successul = __rollback_file_patches(file_mapping, suggestion_id, patch_generator_dir, arguments)
+            successul = __rollback_file_patches(
+                file_mapping, suggestion_id, patch_generator_dir, arguments, working_dir
+            )
             if successul:
                 applied_suggestions["applied"].remove(suggestion_id)
                 # write updated applied suggestions to file
@@ -78,7 +83,11 @@ def rollback_patches(
 
 
 def __rollback_file_patches(
-    file_mapping: Dict[int, Path], suggestion_id: str, patch_generator_dir: str, arguments: PatchApplicatorArguments
+    file_mapping: Dict[int, Path],
+    suggestion_id: str,
+    patch_generator_dir: str,
+    arguments: PatchApplicatorArguments,
+    working_dir: str,
 ) -> bool:
     # get a list of patches for the given suggestion
     # only the patches: a suggestion directory may hold other files, e.g. the marker of an agent-approved suggestion
@@ -121,7 +130,8 @@ def __rollback_file_patches(
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             universal_newlines=True,
-            cwd=os.getcwd(),
+            cwd=working_dir,
+            timeout=PATCH_TIMEOUT_SECONDS,
         )
         if result.returncode != 0:
             if arguments.verbose:
@@ -138,7 +148,7 @@ def __rollback_file_patches(
             already_patched.append(patch_file_name)
             # apply modifications to line mapping
             apply_line_mapping_modifications_from_files(
-                patch_file_id, patch_target.as_posix() + ".line_mapping_tmp", patch_target.as_posix()
+                patch_file_id, patch_target.as_posix() + ".line_mapping_tmp", patch_target.as_posix(), working_dir
             )
             # delete temporary file
             os.remove(patch_target.as_posix() + ".line_mapping_tmp")
@@ -166,7 +176,8 @@ def __rollback_file_patches(
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
                 universal_newlines=True,
-                cwd=os.getcwd(),
+                cwd=working_dir,
+                timeout=PATCH_TIMEOUT_SECONDS,
             )
             if result.returncode != 0:
                 if arguments.verbose:
@@ -178,7 +189,7 @@ def __rollback_file_patches(
 
             # apply modifications to line mapping
             apply_line_mapping_modifications_from_files(
-                patch_file_id, patch_target.as_posix() + ".line_mapping_tmp", patch_target.as_posix()
+                patch_file_id, patch_target.as_posix() + ".line_mapping_tmp", patch_target.as_posix(), working_dir
             )
             # delete temporary file
             os.remove(patch_target.as_posix() + ".line_mapping_tmp")

@@ -33,6 +33,7 @@ from discopop_library.ProjectManager.qt_gui.main_window import (
     TAB_BUILD,
     TAB_PROFILING,
     TAB_REPORT,
+    TAB_APPLY,
     TAB_SETUP,
     TAB_BLOCKER_RESOLUTION,
     MainWindow,
@@ -67,6 +68,7 @@ def test_all_tabs_exist_in_order(qtbot: QtBot, tmp_path: Path) -> None:
         TAB_AUTOTUNING,
         TAB_EXECUTE,
         TAB_REPORT,
+        TAB_APPLY,
     ]
     assert window.tab_names() == list(TAB_ORDER)
     assert [window.stack.indexOf(window.tab(name)) for name in TAB_ORDER] == list(range(len(TAB_ORDER)))

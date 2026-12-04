@@ -36,6 +36,10 @@ RETVAL_NOTHING_APPLIED = 1  # nothing requested could be applied
 RETVAL_PARTIALLY_APPLIED = 2  # some requested suggestions applied, others failed
 
 
+# seconds a single call of ``patch`` may take before the application fails
+PATCH_TIMEOUT_SECONDS = 300
+
+
 @dataclass
 class PatchApplicationResult:
     """Which of the requested suggestions ended up in the code, and which did not."""
@@ -51,6 +55,8 @@ class PatchApplicationResult:
     refused: List[str] = field(default_factory=list)
     # requested and already present in applied_suggestions.json
     already_applied: List[str] = field(default_factory=list)
+    # what ``patch`` said about each failed suggestion (not persisted): the reason a patch was rejected
+    details: Dict[str, str] = field(default_factory=dict)
 
     @property
     def unapplied(self) -> List[str]:

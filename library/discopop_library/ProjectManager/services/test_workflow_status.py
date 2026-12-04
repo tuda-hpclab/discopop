@@ -27,6 +27,7 @@ from discopop_library.BlockerResolution.unsure import Fingerprint
 from discopop_library.ProjectManager.services.workflow_status import (
     OTHER_DIRECTORIES,
     forget_build_states,
+    STAGE_APPLY,
     STAGE_AUTOTUNING,
     STAGE_EDITOR,
     STAGE_EXECUTE,
@@ -315,6 +316,58 @@ def test_blocker_resolution(tmp_path: Path) -> None:
     # an unreadable results file counts as not run
     touch(results, "{broken")
     assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "1 blocked loop")
+
+
+# ---- the Apply Suggestions stage ----
+
+
+def test_apply_stage_states(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    dot_dp = arguments.dot_dp
+    assert statuses(arguments)[STAGE_APPLY] == StageStatus(StageState.LOCKED, "needs suggestions")
+    add_patches(dot_dp, 2)
+    assert statuses(arguments)[STAGE_APPLY] == StageStatus(StageState.NOT_RUN, "")
+    touch(os.path.join(dot_dp, "patch_applicator", "applied_suggestions.json"), json.dumps({"applied": ["0", "1"]}))
+    assert statuses(arguments)[STAGE_APPLY] == StageStatus(StageState.DONE, "2 suggestions applied")
+
+
+def test_stages_made_from_the_old_sources_are_stale_after_a_change(tmp_path: Path) -> None:
+    from discopop_library.ProjectManager.configurations.builds import BuildRecord, write_build
+    from discopop_library.ProjectManager.services.patches import EMPTY_STATE
+    from discopop_library.ProjectManager.services.source_changes import record_source_change
+
+    arguments = make_arguments(tmp_path)
+    dot_dp = arguments.dot_dp
+    profile(dot_dp, mtime=1000.0)
+    touch(os.path.join(dot_dp, "explorer", "patterns.json"), "{}", mtime=1100.0)
+    os.makedirs(arguments.project_config_dir + "/tiny", exist_ok=True)
+    write_build(
+        arguments.project_dir,
+        BuildRecord("tiny_seq", "tiny", "seq", [], "f", str(tmp_path / "tree"), 1200.0, 1.0, "compile.sh"),
+    )
+    before = statuses(arguments, "tiny")
+    assert before[STAGE_BUILD] == StageStatus(StageState.DONE, "built: seq")
+    assert before[STAGE_PROFILING] == StageStatus(StageState.DONE, "profiled")
+    assert before[STAGE_PATTERN_DETECTION].state == StageState.DONE
+
+    # suggestions were applied (or undone) after all of them were made
+    touch(os.path.join(dot_dp, "patch_applicator", "applied_suggestions.json"), json.dumps({"applied": ["1"]}), 2000.0)
+    record_source_change(dot_dp, "apply", ["1"], EMPTY_STATE, when=2000.0)
+    after = statuses(arguments, "tiny")
+    assert after[STAGE_BUILD] == StageStatus(StageState.STALE, "sources changed")
+    assert after[STAGE_PROFILING] == StageStatus(StageState.STALE, "sources changed")
+    assert after[STAGE_PATTERN_DETECTION] == StageStatus(StageState.STALE, "sources changed")
+
+    # a stage that ran again afterwards is current again
+    profile(dot_dp, mtime=3000.0)
+    touch(os.path.join(dot_dp, "explorer", "patterns.json"), "{}", mtime=3100.0)
+    write_build(
+        arguments.project_dir,
+        BuildRecord("tiny_seq", "tiny", "seq", [], "f", str(tmp_path / "tree"), 3200.0, 1.0, "compile.sh"),
+    )
+    again = statuses(arguments, "tiny")
+    assert again[STAGE_BUILD].state == again[STAGE_PROFILING].state == StageState.DONE
+    assert again[STAGE_PATTERN_DETECTION].state == StageState.DONE
 
 
 def test_blocked_loops_are_counted(tmp_path: Path) -> None:

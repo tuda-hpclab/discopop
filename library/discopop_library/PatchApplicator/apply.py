@@ -10,10 +10,10 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from discopop_library.LineMapping.diff_modifications import apply_line_mapping_modifications_from_files
-from discopop_library.PatchApplicator.PatchApplicationResult import PatchApplicationResult
+from discopop_library.PatchApplicator.PatchApplicationResult import PATCH_TIMEOUT_SECONDS, PatchApplicationResult
 from discopop_library.PatchApplicator.PatchApplicatorArguments import PatchApplicatorArguments
 from discopop_library.PatchApplicator.outside_project import describe_outside_targets, find_outside_project_targets
 
@@ -24,6 +24,7 @@ def apply_patches(
     arguments: PatchApplicatorArguments,
     applied_suggestions_file: str,
     patch_generator_dir: str,
+    working_dir: Optional[str] = None,
 ) -> PatchApplicationResult:
     """Apply the requested suggestions and report which of them reached the code.
 
@@ -34,6 +35,8 @@ def apply_patches(
     the whole applicator). All are recorded, so callers can tell an unmodified code base apart
     from a successful application -- see :class:`PatchApplicationResult`.
     """
+    # the .discopop directory; the current directory unless the caller names it (a thread must not change it)
+    working_dir = working_dir or os.getcwd()
     result = PatchApplicationResult(requested=list(apply))
     # get list of applicable suggestions
     applicable_suggestions = sorted(os.listdir(patch_generator_dir))
@@ -53,7 +56,7 @@ def apply_patches(
         if suggestion_id in applicable_suggestions:
             # the safety net for every caller: files outside the project are only patched on explicit request
             if not arguments.allow_outside_project:
-                outside = find_outside_project_targets(os.getcwd(), [suggestion_id])
+                outside = find_outside_project_targets(working_dir, [suggestion_id])
                 if outside:
                     print(
                         "Refusing to apply suggestion",
@@ -66,7 +69,10 @@ def apply_patches(
                     continue
             if arguments.verbose:
                 print("Applying suggestion ", suggestion_id)
-            successful = __apply_file_patches(file_mapping, suggestion_id, patch_generator_dir, arguments)
+            patch_output: List[str] = []
+            successful = __apply_file_patches(
+                file_mapping, suggestion_id, patch_generator_dir, arguments, working_dir, patch_output
+            )
             if successful:
                 applied_suggestions["applied"].append(suggestion_id)
                 # write updated applied suggestions to file
@@ -76,6 +82,7 @@ def apply_patches(
             else:
                 print("Applying suggestion", suggestion_id, "not successful.")
                 result.failed.append(suggestion_id)
+                result.details[suggestion_id] = "\n".join(patch_output).strip()
         else:
             # requested, but the patch generator produced nothing for this id. This
             # used to be reported as success, which silently measured unmodified code.
@@ -85,7 +92,12 @@ def apply_patches(
 
 
 def __apply_file_patches(
-    file_mapping: Dict[int, Path], suggestion_id: str, patch_generator_dir: str, arguments: PatchApplicatorArguments
+    file_mapping: Dict[int, Path],
+    suggestion_id: str,
+    patch_generator_dir: str,
+    arguments: PatchApplicatorArguments,
+    working_dir: str,
+    output: Optional[List[str]] = None,
 ) -> bool:
     # get a list of patches for the given suggestion
     # only the patches: a suggestion directory may hold other files, e.g. the marker of an agent-approved suggestion
@@ -126,7 +138,8 @@ def __apply_file_patches(
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             universal_newlines=True,
-            cwd=os.getcwd(),
+            cwd=working_dir,
+            timeout=PATCH_TIMEOUT_SECONDS,
         )
         if result.returncode != 0:
             if arguments.verbose:
@@ -135,6 +148,8 @@ def __apply_file_patches(
                 print(result.stderr)
             print("STDOUT: ")
             print(result.stdout)
+            if output is not None:
+                output.append(result.stdout + result.stderr)
             encountered_error = True
             # delete temporary file
             os.remove(patch_target.as_posix() + ".line_mapping_tmp")
@@ -143,7 +158,7 @@ def __apply_file_patches(
             already_patched.append(patch_file_name)
             # apply modifications to line mapping
             apply_line_mapping_modifications_from_files(
-                patch_file_id, patch_target.as_posix() + ".line_mapping_tmp", patch_target.as_posix()
+                patch_file_id, patch_target.as_posix() + ".line_mapping_tmp", patch_target.as_posix(), working_dir
             )
             # delete temporary file
             os.remove(patch_target.as_posix() + ".line_mapping_tmp")
@@ -172,7 +187,8 @@ def __apply_file_patches(
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
                 universal_newlines=True,
-                cwd=os.getcwd(),
+                cwd=working_dir,
+                timeout=PATCH_TIMEOUT_SECONDS,
             )
             if result.returncode != 0:
                 if arguments.verbose:
@@ -184,7 +200,7 @@ def __apply_file_patches(
 
             # apply modifications to line mapping
             apply_line_mapping_modifications_from_files(
-                patch_file_id, patch_target.as_posix() + ".line_mapping_tmp", patch_target.as_posix()
+                patch_file_id, patch_target.as_posix() + ".line_mapping_tmp", patch_target.as_posix(), working_dir
             )
             # delete temporary file
             os.remove(patch_target.as_posix() + ".line_mapping_tmp")

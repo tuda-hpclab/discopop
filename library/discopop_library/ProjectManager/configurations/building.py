@@ -528,7 +528,7 @@ def _prepare_kept_tree(
     overrides: Dict[str, PATH] = {}
     try:
         if key.suggestions:
-            overrides, application_result = _apply_in_scratch(arguments, key, scratch)
+            overrides, application_result = apply_in_scratch(arguments, key, scratch)
             if application_result is not None and application_result.failure:
                 logger.error("Suggestion application incomplete: " + application_result.summary())
                 if on_application_failure is not None:
@@ -629,12 +629,12 @@ def check_suggestions(arguments: ProjectManagerArguments, key: BuildKey) -> Opti
         return None
     scratch = tempfile.mkdtemp(prefix="dp_blocker_resolution_")
     try:
-        return _apply_in_scratch(arguments, key, os.path.join(scratch, "tree"))[1]
+        return apply_in_scratch(arguments, key, os.path.join(scratch, "tree"))[1]
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def _apply_in_scratch(
+def apply_in_scratch(
     arguments: ProjectManagerArguments, key: BuildKey, scratch: PATH
 ) -> Tuple[Dict[str, PATH], Optional[PatchApplicationResult]]:
     """Apply the suggestions of ``key`` to copies of the files they patch, in ``scratch`` (a ``.discopop`` of its own
@@ -687,12 +687,7 @@ def _apply_in_scratch(
         write_log=arguments.write_log,
         allow_outside_project=False,
     )
-    home_dir = os.getcwd()
-    os.chdir(scratch_dot)
-    try:
-        _retval, application_result = apply_suggestions(pa_args)
-    finally:
-        os.chdir(home_dir)
+    _retval, application_result = apply_suggestions(pa_args, scratch_dot)
     return overrides, application_result
 
 
@@ -722,6 +717,7 @@ def _age(record: BuildRecord) -> str:
 
 
 __all__ = [
+    "apply_in_scratch",
     "BuildOutcome",
     "BuildResult",
     "BuildLockAborted",

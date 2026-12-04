@@ -53,6 +53,7 @@ from discopop_library.ProjectManager.services.project_state import (
     ConfigurationsChanged,
     CallpathPruningChanged,
     ProjectDirectoriesChanged,
+    SourcesChanged,
     ProjectState,
     ResultsChanged,
 )
@@ -198,6 +199,7 @@ class ProfilingPanel(Panel):
         project_state.subscribe(ConfigurationsChanged, lambda _event: self.refresh())
         project_state.subscribe(ResultsChanged, lambda _event: self.refresh())
         project_state.subscribe(ProjectDirectoriesChanged, lambda _event: self.refresh())
+        project_state.subscribe(SourcesChanged, lambda _event: self.refresh())
         project_state.subscribe(CallpathPruningChanged, lambda _event: self.refresh())
         self.refresh()
 
