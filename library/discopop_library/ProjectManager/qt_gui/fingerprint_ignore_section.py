@@ -22,7 +22,8 @@ from discopop_library.ProjectManager.services.hotspot_session import forget_buil
 from discopop_library.ProjectManager.services.project_state import ProjectState, ResultsChanged
 
 TITLE = "Ignored in build fingerprints"
-HINT = (
+HINT = "Paths whose changes do not make a build stale, one pattern per line (dp_build/, *.log)."
+TOOLTIP = (
     "Paths whose changes do not make a build stale, one pattern per line, relative to the project directory: "
     "dp_build/ (a directory), *.log (a file name anywhere), docs/*.md. For a build directory inside the project "
     "that git does not ignore. The files are still compiled. Applies to the "
@@ -48,6 +49,7 @@ class FingerprintIgnoreSection(widgets.FormSection):
         self.editor = QPlainTextEdit()
         self.editor.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.editor.setPlaceholderText("dp_build/")
+        self.editor.setToolTip(TOOLTIP)
         self.add_widget(widgets.resizable(self.editor, 90, minimum=40, fixed=True), HINT)
         self.save_button = widgets.create_button("Save", self.save)
         self.add_widget(widgets.hbox(self.save_button, None, margins=0))

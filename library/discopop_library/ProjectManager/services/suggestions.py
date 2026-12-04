@@ -63,6 +63,8 @@ ORIGIN_ALL = "All origins"
 ORIGIN_DISCOPOP = "DiscoPoP"
 ORIGIN_AGENT = "Agent-approved"
 ORIGIN_AGENT_MODE = "Agent-approved: "
+# the blocked loops (services/blocked_loops.py) are no suggestions: only this choice shows them, "All origins" does not
+ORIGIN_BLOCKED = "Blocked"
 
 _HOTNESS_NAMES = {HotspotType.YES: "YES", HotspotType.MAYBE: "MAYBE", HotspotType.NO: "NO"}
 
@@ -464,16 +466,22 @@ def origin_of(info: SuggestionInfo) -> str:
     return ORIGIN_AGENT_MODE + info.agent_mode if info.agent_mode else ORIGIN_AGENT
 
 
-def origin_choices(infos: Sequence[SuggestionInfo]) -> List[str]:
-    """The choices of the origin filter for ``infos``: all, DiscoPoP's own, the approvals and each mode present.
-    Only all if every suggestion is DiscoPoP's: there is nothing to tell apart then."""
-    if not any(info.agent_approved for info in infos):
-        return [ORIGIN_ALL]
-    modes = {info.agent_mode for info in infos if info.agent_approved and info.agent_mode}
-    return [ORIGIN_ALL, ORIGIN_DISCOPOP, ORIGIN_AGENT] + [ORIGIN_AGENT_MODE + m for m in MODES if m in modes]
+def origin_choices(infos: Sequence[SuggestionInfo], blocked: bool = False) -> List[str]:
+    """The choices of the origin filter for ``infos``: all, DiscoPoP's own, the approvals and each mode present, and
+    with ``blocked`` loops the choice that shows them. Only all if every suggestion is DiscoPoP's and nothing is
+    blocked: there is nothing to tell apart then."""
+    choices = [ORIGIN_ALL]
+    if any(info.agent_approved for info in infos):
+        modes = {info.agent_mode for info in infos if info.agent_approved and info.agent_mode}
+        choices += [ORIGIN_DISCOPOP, ORIGIN_AGENT] + [ORIGIN_AGENT_MODE + m for m in MODES if m in modes]
+    if blocked:
+        choices.append(ORIGIN_BLOCKED)
+    return choices
 
 
 def matches_origin(info: SuggestionInfo, choice: str) -> bool:
+    if choice == ORIGIN_BLOCKED:  # a suggestion is never blocked
+        return False
     if choice in ("", ORIGIN_ALL):
         return True
     if choice == ORIGIN_AGENT:

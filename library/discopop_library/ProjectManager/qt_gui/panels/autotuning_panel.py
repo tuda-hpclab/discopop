@@ -241,10 +241,26 @@ class AutotuningPanel(Panel):
         section.add_row(
             "Build trees:",
             self.kept_build_trees_check,
-            "One candidate after the other in the build tree of its mode (seq, par), incrementally with a "
-            "compile_incremental.sh. Off: a copy of the project per candidate, deleted after its run.",
+            "One candidate after the other in the mode's build tree; off: a copy per candidate.",
         )
-        return widgets.CollapsibleSection("Advanced", section, summary="log level, build trees")
+        self.kept_build_trees_check.setToolTip(
+            "One candidate after the other in the build tree of its mode (seq, par), incrementally with a "
+            "compile_incremental.sh. Off: a copy of the project per candidate, deleted after its run."
+        )
+        advanced = widgets.CollapsibleSection("Advanced", section, summary="log level, build trees")
+
+        def summary() -> str:
+            parts = []
+            if self.log_level.currentText() != "WARNING":
+                parts.append("log level " + self.log_level.currentText())
+            if not self.kept_build_trees_check.isChecked():
+                parts.append("copies instead of build trees")
+            return ", ".join(parts) if parts else "log level, build trees (defaults)"
+
+        advanced.set_summary_provider(summary)
+        self.log_level.currentTextChanged.connect(lambda _text: advanced.refresh_summary())
+        self.kept_build_trees_check.toggled.connect(lambda _checked: advanced.refresh_summary())
+        return advanced
 
     def _build_selection(self) -> QWidget:
         # pick between searching for the best combination (algorithm + restricted search space) and evaluating one
@@ -668,6 +684,7 @@ class AutotuningPanel(Panel):
                 )
             else:
                 self.status.set("Autotuning completed successfully", widgets.STATUS_OK, reset_ms=6000)
+            self.run_succeeded.emit()
         else:
             self.status.set("Autotuning failed", widgets.STATUS_FAIL, reset_ms=3000)
             self.header.chip.set_status(
