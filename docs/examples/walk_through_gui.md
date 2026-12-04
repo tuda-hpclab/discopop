@@ -32,20 +32,16 @@ discopop_gui
 The stages that work on one configuration (Configuration Setup, Build, Profiling, Patch Repair, Autotuning, Execute) show the execution configurations as tabs at the top of their page; the selected one is highlighted, and a click on another tab switches to it. The path of the `.discopop` folder is at the right end of the status line at the bottom. The left column is the workflow sidebar with the stages, grouped into "Setup" (Project Setup, Configuration Setup), "Pipeline" (Build, Hotspots, Profiling, Pattern Detection, Patch Repair, Autotuning, Execute) and "Results" (Report). Each stage shows a badge (✓ done, ! stale, ○ not run yet, ⊘ locked) and a line of detail. The selected stage is shown on the right, and the output of all jobs is in the output pane at the bottom.
 
 ## Step 2: Create a configuration with the wizard
-If the project has no real configuration yet, the "Configuration Assistant" opens on its own. Its steps are:
+If the project has no real configuration yet, the "Configuration Assistant" opens on its own. It has four pages:
 
-1. **Welcome**: an overview of the steps.
-2. **Write Permissions Check**: tells whether DiscoPoP can copy the project into its parent folder. Without write access, executions are limited to the "in-place" mode.
-3. **Compilation Script**: edit `compile.sh`. It is executed from the project root and has to use `$CC`/`$CXX` and `$CFLAGS`/`$CXXFLAGS`. For the example, replace the placeholder with `$CXX $CXXFLAGS example.cpp -o prog`.
-4. **Compilation Settings**: the fields "C Compiler (CC)", "C++ Compiler (CXX)", "C Flags (CFLAGS)" and "C++ Flags (CXXFLAGS)". The defaults are `clang` and `clang++`.
-5. **Test Compilation**: click "Run Test Compilation"; the status shows "Success" or "Failed" and the output appears below.
-6. **Derived Settings**: review the settings DiscoPoP derives for the other modes, in the sub-tabs `dp_settings.json`, `hd_settings.json` and `par_settings.json`.
-7. **Execution Script**: enter a "Configuration Name" (default `default`) and the `execute.sh`. For the example: `./prog`.
-8. **Validation Script**: optional `validate.sh` (checks the program output; a run counts as correct only if `execute.sh` and `validate.sh` both succeed) and `compile_validate.sh` (only if validation needs another build). Leave both empty for the example.
+1. **Build**: edit `compile.sh`. It is executed from the project root and has to use `$CC`/`$CXX` and `$CFLAGS`/`$CXXFLAGS`. For the example, replace the placeholder with `$CXX $CXXFLAGS example.cpp -o prog`. Below it are the fields "C compiler (CC)", "C++ compiler (CXX)", "C flags (CFLAGS)" and "C++ flags (CXXFLAGS)"; the defaults are `clang` and `clang++`. A warning appears only if DiscoPoP cannot copy the project into its parent folder (executions are then limited to the "in-place" mode). The collapsed parts "Incremental build script" and "Project directories" are optional; leave them for the example.
+2. **Test Compilation**: click "Run Test Compilation"; the status shows "Success" or "Failed" and the output appears below. The settings for the other modes (`dp_settings.json`, `hd_settings.json`, `par_settings.json`) are derived and saved when you leave the page; "Advanced: derived settings" shows them for editing.
+3. **Run**: enter a "Configuration name" (default `default`) and the `execute.sh`. For the example: `./prog`. The collapsed "Validation" part is optional (`validate.sh` checks the program output; a run counts as correct only if `execute.sh` and `validate.sh` both succeed); leave it empty for the example.
+4. **Done**: a summary of what is written.
 
 "Next >" moves on, "< Back" goes back, "Cancel" asks for confirmation, "Finish" creates the configuration, selects it and opens the Profiling stage, the first one of the pipeline.
 
-![Configuration Assistant, first step (Welcome)](../assets/screenshots/gui_wizard.svg)
+![Configuration Assistant, first page (Build)](../assets/screenshots/gui_wizard.svg)
 
 You can edit the wizard's results later: the stage **Project Setup** at the top of the sidebar shows `compile.sh` and the settings files, with the buttons "Save (Ctrl+S)", "Test Compilation" (its output appears in the output pane) and "Derive" (derives the settings of the other modes from `seq_settings.json`). "+" next to the configuration tabs adds a further configuration; the "⋯" menu next to them offers "New with Wizard…" and "Copy", "Rename" and "Delete" of the selected one (right-clicking a tab offers them for its configuration).
 
