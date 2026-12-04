@@ -555,3 +555,27 @@ def test_a_worker_error_shows_the_marker_and_frees_the_panels(
     assert not panel.interrupted_banner.isHidden()
     assert not panel.is_writing() and window.pattern_detection_panel.isEnabled()
     assert window.hotspot_panel.isEnabled() and not window.build_panel._blocked
+
+
+def test_after_a_journal_failure_the_open_operation_can_be_restored_in_the_same_process(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dialog_answers: DialogRecorder
+) -> None:
+    panel = make_panel(qtbot, tmp_path)
+    panel.selector.set_selected_ids(["1"])
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:  # (undo() would also remove the dialog recorder)
+        patched.setattr(service, "uncommitted_changes_warning", lambda *_a, **_k: None)
+        patched.setattr(service, "record_source_change", broken)
+        panel.show()
+        panel.apply_button.click()
+        idle(qtbot, panel)
+    panel.refresh()
+    assert not panel.interrupted_banner.isHidden() and not panel.apply_button.isEnabled()
+    dialog_answers.answer("ask_yes_no", True)
+    panel.restore_button.click()
+    idle(qtbot, panel)
+    assert source_of(panel) == SOURCE and panel.interrupted_banner.isHidden()
+    assert applied_suggestions(panel.arguments.dot_dp) == []

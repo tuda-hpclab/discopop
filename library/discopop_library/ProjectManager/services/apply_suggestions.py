@@ -301,6 +301,8 @@ def _close(transaction: Transaction, unrestored: Sequence[str], warning: str) ->
     recorded: the next start then offers to restore."""
     if not unrestored and not warning:
         transaction.close()
+    else:
+        transaction.abandon()
 
 
 def _restore_note(problems: Sequence[str]) -> str:
@@ -383,11 +385,15 @@ def apply_selection(
         except OSError as error:
             return ApplyOutcome(None, error="Cannot save a backup of the sources: " + (error.strerror or str(error)))
         state_before, changed_before = applied_state(dot_dp), _applied_mtime(dot_dp)
-        result, run_error = _run(
-            arguments, _arguments(arguments, apply=wanted, allow_outside_project=allow_outside_project)
-        )
-        committed = not run_error and result is not None and result.complete and bool(result.applied)
-        unrestored = transaction.finish(committed)
+        try:
+            result, run_error = _run(
+                arguments, _arguments(arguments, apply=wanted, allow_outside_project=allow_outside_project)
+            )
+            committed = not run_error and result is not None and result.complete and bool(result.applied)
+            unrestored = transaction.finish(committed)
+        except BaseException:  # cut off (the process is ending): marker and backup stay for the next start
+            transaction.abandon()
+            raise
         warning = ""
         if committed and result is not None:
             warning = _journal(dot_dp, "apply", result.applied, state_before, changed_before, remember=result.applied)
@@ -464,11 +470,15 @@ def undo_applied(arguments: ProjectManagerArguments, suggestion_ids: Optional[Se
             applicator_arguments = _arguments(arguments, clear=True)
         else:
             applicator_arguments = _arguments(arguments, rollback=list(reversed(chosen)))
-        _result, run_error = _run(arguments, applicator_arguments)
-        after = applied_suggestions(dot_dp)
-        failed = tuple(sid for sid in chosen if sid in after)
-        committed = not run_error and not failed
-        unrestored = transaction.finish(committed)
+        try:
+            _result, run_error = _run(arguments, applicator_arguments)
+            after = applied_suggestions(dot_dp)
+            failed = tuple(sid for sid in chosen if sid in after)
+            committed = not run_error and not failed
+            unrestored = transaction.finish(committed)
+        except BaseException:  # cut off (the process is ending): marker and backup stay for the next start
+            transaction.abandon()
+            raise
         if not committed:
             _close(transaction, unrestored, "")
             return UndoOutcome((), tuple(applied_suggestions(dot_dp)), failed, {}, run_error, tuple(unrestored))

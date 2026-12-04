@@ -23,7 +23,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 MARKER_FILE = os.path.join("project", "apply_in_progress.json")
 BACKUP_DIRECTORY = os.path.join("project", "apply_backup")
@@ -35,6 +35,43 @@ PRE_RESTORE_DIRECTORY = os.path.join("project", "apply_backup.pre_restore")
 
 # one change of the sources at a time in this process (the GUI never starts two, but nothing else guarantees it)
 WRITE_LOCK = threading.Lock()
+# the directories (``.discopop``) in which this process holds an open transaction; guarded by ``_ACTIVE_LOCK``
+_ACTIVE: Set[str] = set()
+_ACTIVE_LOCK = threading.Lock()
+
+
+def _set_active(dot_dp: str, active: bool) -> None:
+    with _ACTIVE_LOCK:
+        if active:
+            _ACTIVE.add(os.path.realpath(dot_dp))
+        else:
+            _ACTIVE.discard(os.path.realpath(dot_dp))
+
+
+def _is_active(dot_dp: str) -> bool:
+    with _ACTIVE_LOCK:
+        return os.path.realpath(dot_dp) in _ACTIVE
+
+
+def boot_id() -> str:
+    """The id of the current boot of the machine ("" where it is not known)."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id", "r") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def process_start_time(pid: int) -> str:
+    """When process ``pid`` started, in clock ticks since boot (field 22 of ``/proc/<pid>/stat``); "" where that is
+    not available (other systems than Linux) or the process does not exist."""
+    try:
+        with open(f"/proc/{pid}/stat", "r") as f:
+            text = f.read()
+        # the command name (field 2) may contain spaces and parentheses: count the fields after the last ")"
+        return text[text.rindex(")") + 2 :].split()[19]
+    except (OSError, ValueError, IndexError):
+        return ""
 
 
 @dataclass(frozen=True)
@@ -122,7 +159,12 @@ class Transaction:
         self._sources = snapshot(targets)
         self._side = snapshot([t + suffix for t in targets for suffix in SIDE_SUFFIXES])
         self._records = snapshot(records)
-        self._persist(action, suggestion_ids, targets)
+        _set_active(dot_dp, True)
+        try:
+            self._persist(action, suggestion_ids, targets)
+        except BaseException:
+            _set_active(dot_dp, False)
+            raise
 
     def _persist(self, action: str, suggestion_ids: Sequence[str], targets: Sequence[str]) -> None:
         backup = _backup_path(self._dot_dp)
@@ -147,6 +189,8 @@ class Transaction:
                 "started_at": time.time(),
                 "pid": os.getpid(),
                 "host": socket.gethostname(),
+                "boot_id": boot_id(),
+                "start_time": process_start_time(os.getpid()),
             },
         )
 
@@ -161,6 +205,12 @@ class Transaction:
     def close(self) -> None:
         """End the transaction: remove marker and backup."""
         clear_marker(self._dot_dp)
+        _set_active(self._dot_dp, False)
+
+    def abandon(self) -> None:
+        """This process does no longer work on the transaction, but marker and backup stay: it counts as interrupted
+        (the files could not be restored, the result not be recorded, or the work was cut off)."""
+        _set_active(self._dot_dp, False)
 
 
 def clear_marker(dot_dp: str) -> None:
@@ -186,11 +236,20 @@ class Interrupted:
     unknown: bool = False
 
 
-def _alive(pid: int, host: str) -> bool:
+def _alive(dot_dp: str, pid: int, host: str, boot: str, start_time: str) -> bool:
+    """Does the process that wrote the marker still run its operation? This process only while it holds an open
+    transaction; another one if its pid exists and, where recorded, belongs to the same boot and start time (a pid
+    can be reused after a reboot or a long time)."""
     if host != socket.gethostname() or pid <= 0:
         return False
     if pid == os.getpid():
-        return True
+        return _is_active(dot_dp)
+    if boot and boot_id() and boot != boot_id():
+        return False
+    if start_time:
+        current = process_start_time(pid)
+        if current and current != start_time:
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -214,7 +273,7 @@ def _read_marker(dot_dp: str) -> Optional[Interrupted]:
             [str(s) for s in data.get("suggestions", [])],
             [str(t) for t in data.get("targets", [])],
             float(data.get("started_at", 0.0)),
-            live=_alive(pid, host),
+            live=_alive(dot_dp, pid, host, str(data.get("boot_id", "")), str(data.get("start_time", ""))),
         )
     except (OSError, ValueError, TypeError, AttributeError):
         # a marker that cannot be read, next to a backup: what it announced is unknown, the backup is kept

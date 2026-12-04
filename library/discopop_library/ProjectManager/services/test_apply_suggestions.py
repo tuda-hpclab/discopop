@@ -228,24 +228,27 @@ BIG = "".join(f"line{i}\n" for i in range(1, 61))
 
 
 def killed_transaction(dot_dp: str, action: str, ids: List[str], targets: List[str]) -> object:
-    """Start a transaction and make its marker the one of a process that is gone (what a kill leaves behind)."""
+    """Start a transaction that this process does not continue: its marker stays (what a kill leaves behind)."""
     from discopop_library.ProjectManager.services.apply_transaction import Transaction
 
     transaction = Transaction(dot_dp, action, ids, targets)
-    make_marker_dead(dot_dp)
+    transaction.abandon()
     return transaction
 
 
-def make_marker_dead(dot_dp: str) -> None:
+def marker_of(dot_dp: str) -> Dict[str, Any]:
     from discopop_library.ProjectManager.services.apply_transaction import MARKER_FILE
 
-    gone = subprocess.Popen(["true"])
-    gone.wait()
-    path = os.path.join(dot_dp, MARKER_FILE)
-    with open(path) as f:
-        marker = json.load(f)
-    marker["pid"] = gone.pid
-    with open(path, "w") as f:
+    with open(os.path.join(dot_dp, MARKER_FILE)) as f:
+        return dict(json.load(f))
+
+
+def write_marker(dot_dp: str, **changes: Any) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import MARKER_FILE
+
+    marker = marker_of(dot_dp)
+    marker.update(changes)
+    with open(os.path.join(dot_dp, MARKER_FILE), "w") as f:
         json.dump(marker, f)
 
 
@@ -620,8 +623,6 @@ def test_a_failing_journal_keeps_the_marker(project: ProjectManagerArguments, mo
     outcome = service.apply_selection(project, ["1"])
     assert outcome.committed and "could not be recorded" in outcome.warning
     monkeypatch.undo()
-    assert running_operation(project.dot_dp) is not None  # this process: still open
-    make_marker_dead(project.dot_dp)
     assert interrupted_operation(project.dot_dp) is not None
     # the user can put the files back from the marker's backup
     assert recover_interrupted(project.dot_dp, True) == []
@@ -706,7 +707,98 @@ def test_a_kill_between_two_patches_is_recoverable(
     with pytest.raises(_Kill):
         service.apply_selection(project, ["1", "2"])
     monkeypatch.undo()
-    make_marker_dead(project.dot_dp)
     assert interrupted_operation(project.dot_dp) is not None and source_of_project(project) != SOURCE
     assert recover_interrupted(project.dot_dp, True) == []
     assert source_of_project(project) == SOURCE and applied_suggestions(project.dot_dp) == []
+
+
+def test_a_marker_this_process_left_behind_is_interrupted(
+    project: ProjectManagerArguments, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A journal failure leaves the marker of this very process: it must be recoverable without a restart."""
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(service, "record_source_change", broken)
+    assert service.apply_selection(project, ["1"]).committed
+    monkeypatch.undo()
+    assert running_operation(project.dot_dp) is None
+    assert interrupted_operation(project.dot_dp) is not None
+    assert service.apply_selection(project, ["2"]).error == service.INTERRUPTED
+    assert recover_interrupted(project.dot_dp, True) == []
+    assert source_of_project(project) == SOURCE and interrupted_operation(project.dot_dp) is None
+    assert service.apply_selection(project, ["1"]).ok
+
+
+def test_a_live_process_with_another_start_time_is_no_owner_of_the_marker(project: ProjectManagerArguments) -> None:
+    from discopop_library.ProjectManager.services.apply_transaction import process_start_time
+
+    source = Path(project.project_root) / "main.c"
+    killed_transaction(project.dot_dp, "apply", ["1"], [str(source)])
+    parent = os.getppid()  # alive, and not this process
+    start = process_start_time(parent)
+    write_marker(project.dot_dp, pid=parent, start_time=start)
+    if start:  # Linux: the same pid and start time is a live owner
+        assert running_operation(project.dot_dp) is not None
+    write_marker(project.dot_dp, pid=parent, start_time="1")  # the pid was reused by another process
+    if start:
+        assert running_operation(project.dot_dp) is None and interrupted_operation(project.dot_dp) is not None
+    write_marker(project.dot_dp, pid=parent, start_time=start, boot_id="another-boot")
+    if os.path.exists("/proc/sys/kernel/random/boot_id"):
+        assert running_operation(project.dot_dp) is None and interrupted_operation(project.dot_dp) is not None
+
+
+def test_a_marker_of_a_gone_process_is_interrupted(project: ProjectManagerArguments) -> None:
+    source = Path(project.project_root) / "main.c"
+    killed_transaction(project.dot_dp, "apply", ["1"], [str(source)])
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    write_marker(project.dot_dp, pid=gone.pid, start_time="")
+    assert interrupted_operation(project.dot_dp) is not None and running_operation(project.dot_dp) is None
+
+
+def test_a_kill_in_the_middle_of_an_undo_is_recoverable(
+    project: ProjectManagerArguments, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert service.apply_selection(project, ["1", "2"]).ok
+    applied_source = source_of_project(project)
+    real = subprocess.run
+    seen = {"n": 0}
+
+    def run(command: List[str], *args: Any, **kwargs: Any) -> Any:
+        if command[0] == "patch":
+            seen["n"] += 1
+            if seen["n"] == 2:
+                raise _Kill()
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(_Kill):
+        service.undo_applied(project)
+    monkeypatch.undo()
+    assert interrupted_operation(project.dot_dp) is not None
+    assert recover_interrupted(project.dot_dp, True) == []
+    assert source_of_project(project) == applied_source and applied_suggestions(project.dot_dp) == ["1", "2"]
+
+
+def test_a_discarded_interruption_keeps_the_files_and_frees_the_stage(
+    project: ProjectManagerArguments, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = subprocess.run
+    seen = {"n": 0}
+
+    def run(command: List[str], *args: Any, **kwargs: Any) -> Any:
+        if command[0] == "patch":
+            seen["n"] += 1
+            if seen["n"] == 2:
+                raise _Kill()
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(_Kill):
+        service.apply_selection(project, ["1", "2"])
+    monkeypatch.undo()
+    half = source_of_project(project)
+    assert recover_interrupted(project.dot_dp, False) == []
+    assert source_of_project(project) == half and interrupted_operation(project.dot_dp) is None
