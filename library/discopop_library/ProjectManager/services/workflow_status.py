@@ -17,7 +17,7 @@ import os
 import time
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Set, Tuple
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.configurations.build_sharing import build_owner_of
@@ -25,6 +25,7 @@ from discopop_library.ProjectManager.configurations.builds import ROLE_VALIDATE,
 from discopop_library.ProjectManager.configurations.project_environment import stale_directories_message
 from discopop_library.ProjectManager.plots import hotspot_data
 from discopop_library.ProjectManager.services import callpath_pruning, openmp_handling
+from discopop_library.ProjectManager.services.source_changes import changed_after
 from discopop_library.ProjectManager.services.autotuner_results import autotuner_results_exist
 from discopop_library.ProjectManager.services.explorer_state import (
     explorer_prerequisites_met,
@@ -35,7 +36,7 @@ from discopop_library.ProjectManager.services.hotspot_build import BUILD_MISMATC
 from discopop_library.ProjectManager.services.hotspot_session import HotspotSession
 from discopop_library.ProjectManager.services.hotspot_session import forget_build_states as forget_hotspot_build_states
 from discopop_library.ProjectManager.services.patch_repair_view import load_results as load_patch_repair_results
-from discopop_library.ProjectManager.services.patches import count_patches, has_patches
+from discopop_library.ProjectManager.services.patches import applied_suggestions, count_patches, has_patches
 from discopop_library.ProjectManager.services import blocker_resolution_view
 
 # The keys of the stages; they equal the names of the tabs of the main window (qt_gui/tabs.py re-exports them).
@@ -50,6 +51,7 @@ STAGE_PATTERN_DETECTION = "Pattern Detection"
 STAGE_BLOCKER_RESOLUTION = "Blocker Resolution"
 STAGE_PATCH_REPAIR = "Patch Repair"
 STAGE_AUTOTUNING = "Autotuning"
+STAGE_APPLY = "Apply Suggestions"
 
 
 class StageState(Enum):
@@ -63,6 +65,10 @@ class StageState(Enum):
 class StageStatus:
     state: StageState
     detail: str  # one short line, e.g. "2 suggestions", "sources changed", "needs profiling data"
+
+
+# the detail of a stage whose results were made from the sources before suggestions were applied or undone
+SOURCES_CHANGED = "sources changed"
 
 
 # what the autotuner is missing (autotuning_missing)
@@ -176,15 +182,18 @@ def _build_status(arguments: ProjectManagerArguments, config: Optional[str]) -> 
     if not config:
         return StageStatus(StageState.NOT_RUN, "no configuration selected")
     owner = build_owner_of(arguments.project_config_dir, config)
-    modes = sorted(
-        {
-            build.mode
-            for build in list_builds(arguments.project_dir)
-            if build.configuration == owner and build.role != ROLE_VALIDATE
-        }
-    )
+    builds = [
+        build
+        for build in list_builds(arguments.project_dir)
+        if build.configuration == owner and build.role != ROLE_VALIDATE
+    ]
+    modes = sorted({build.mode for build in builds})
     if not modes:
         return StageStatus(StageState.NOT_RUN, "no build")
+    # the Build stage compares the sources with the fingerprint of each build itself (it reads the whole project); the
+    # sidebar only knows that the applied suggestions are not those the newest build was made with
+    if changed_after(arguments.dot_dp, max(build.built_at for build in builds)):
+        return StageStatus(StageState.STALE, SOURCES_CHANGED)
     return StageStatus(StageState.DONE, "built: " + ", ".join(modes))
 
 
@@ -197,6 +206,9 @@ def _profiling_status(arguments: ProjectManagerArguments, config: Optional[str])
         return StageStatus(StageState.STALE, "call path pruning changed")
     if openmp_handling.stale_message(arguments) is not None:
         return StageStatus(StageState.STALE, "OpenMP flag handling changed")
+    profiled = [mtime for mtime in map(_mtime, required_explorer_files(arguments.dot_dp)) if mtime is not None]
+    if changed_after(arguments.dot_dp, max(profiled, default=None)):
+        return StageStatus(StageState.STALE, SOURCES_CHANGED)
     return StageStatus(StageState.DONE, "profiled")
 
 
@@ -251,22 +263,67 @@ def _pattern_detection_status(arguments: ProjectManagerArguments) -> StageStatus
     suggestions = _plural(count_patches(dot_dp), "suggestion")
     if detection_is_stale(dot_dp):
         return StageStatus(StageState.STALE, "profiling data newer than the results")
+    if changed_after(dot_dp, _mtime(os.path.join(dot_dp, "explorer", "patterns.json"))):
+        return StageStatus(StageState.STALE, SOURCES_CHANGED)
     return StageStatus(StageState.DONE, suggestions)
 
 
 # the detail of the locked Blocker Resolution stage
 NEEDS_UNSURE_SUGGESTIONS = "needs unsure suggestions"
+NO_BLOCKED_LOOPS = "no blocked loops"
+
+# the entry count of the last unsure_suggestions.json read, by (path, size, mtime_ns)
+_blocked_loop_counts: Dict[Tuple[str, int, int], int] = {}
+
+
+def unsure_suggestions_are_current(dot_dp: str) -> bool:
+    """Whether ``explorer/unsure_suggestions.json`` belongs to the last detection: it is not older than
+    ``explorer/patterns.json``. The explorer never deletes the file, so a run without ``--unsure-suggestions`` leaves
+    the one of an earlier run behind, which must not count. (The same rule as the blocker resolution branch.)"""
+    unsure = _mtime(blocker_resolution_view.unsure_path(dot_dp))
+    detected = _mtime(os.path.join(dot_dp, "explorer", "patterns.json"))
+    return unsure is not None and (detected is None or unsure >= detected)
+
+
+def count_blocked_loops(dot_dp: str) -> int:
+    """The number of loops in ``explorer/unsure_suggestions.json`` (rejected only for a few dependencies between
+    iterations; the input of the blocker resolution); 0 without a readable file or with a leftover of an earlier run
+    (``unsure_suggestions_are_current``)."""
+    if not unsure_suggestions_are_current(dot_dp):
+        return 0
+    path = blocker_resolution_view.unsure_path(dot_dp)
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return 0
+    key = (path, stat.st_size, stat.st_mtime_ns)
+    if key not in _blocked_loop_counts:
+        _blocked_loop_counts.clear()
+        count = 0
+        try:
+            with open(path, "r") as f:
+                document: Any = json.load(f)
+            if isinstance(document, dict) and isinstance(document.get("suggestions"), list):
+                count = len(document["suggestions"])
+        except (OSError, ValueError):
+            pass
+        _blocked_loop_counts[key] = count
+    return _blocked_loop_counts[key]
 
 
 def _blocker_resolution_status(arguments: ProjectManagerArguments) -> StageStatus:
-    """Locked without ``explorer/unsure_suggestions.json``; stale if the check belongs to another explorer run."""
+    """Locked without ``explorer/unsure_suggestions.json`` or blocked loops in it (and without results); stale if the
+    check belongs to another explorer run."""
     dot_dp = arguments.dot_dp
     if not blocker_resolution_view.has_unsure_suggestions(dot_dp):
         return StageStatus(StageState.LOCKED, NEEDS_UNSURE_SUGGESTIONS)
     document = blocker_resolution_view.load_document(dot_dp)
     records = blocker_resolution_view.records_of(document)
     if records is None:
-        return StageStatus(StageState.NOT_RUN, "optional")
+        blocked = count_blocked_loops(dot_dp)
+        if not blocked:
+            return StageStatus(StageState.LOCKED, NO_BLOCKED_LOOPS)
+        return StageStatus(StageState.NOT_RUN, _plural(blocked, "blocked loop"))
     if blocker_resolution_view.results_are_stale(dot_dp, document):
         return StageStatus(StageState.STALE, "the explorer ran again")
     approved = len(blocker_resolution_view.approved_ids(records))
@@ -294,6 +351,16 @@ def _autotuning_status(arguments: ProjectManagerArguments) -> StageStatus:
     return StageStatus(StageState.NOT_RUN, "")
 
 
+def _apply_status(arguments: ProjectManagerArguments) -> StageStatus:
+    dot_dp = arguments.dot_dp
+    applied = applied_suggestions(dot_dp)
+    if applied:
+        return StageStatus(StageState.DONE, _plural(len(applied), "suggestion") + " applied")
+    if not has_patches(dot_dp):
+        return StageStatus(StageState.LOCKED, "needs suggestions")
+    return StageStatus(StageState.NOT_RUN, "")
+
+
 def stage_statuses(arguments: ProjectManagerArguments, config: Optional[str]) -> Dict[str, StageStatus]:
     """The status of every stage of the workflow, by stage key; cheap enough to call after every project event."""
     runs = count_execution_results(arguments.project_dir)
@@ -308,5 +375,69 @@ def stage_statuses(arguments: ProjectManagerArguments, config: Optional[str]) ->
         STAGE_BLOCKER_RESOLUTION: _blocker_resolution_status(arguments),
         STAGE_PATCH_REPAIR: _patch_repair_status(arguments),
         STAGE_AUTOTUNING: _autotuning_status(arguments),
+        STAGE_APPLY: _apply_status(arguments),
         STAGE_REPORT: StageStatus(StageState.DONE if runs else StageState.NOT_RUN, _plural(runs, "execution result")),
     }
+
+
+# the stages of the standard path that only experts need (they need an LLM connection): hidden in the sidebar unless
+# the user asks for them or the project gives a reason (expert_stages_to_show)
+EXPERT_STAGES = (STAGE_BLOCKER_RESOLUTION, STAGE_PATCH_REPAIR)
+
+
+def recommended_next_stage(statuses: Mapping[str, StageStatus]) -> Optional[str]:
+    """The stage the user should open next on the standard path, or None if nothing is left to do.
+
+    Decided from the stage states alone (``stage_statuses``), first match wins:
+
+    1. *Project Setup* is not done (compile.sh / settings missing) -> Project Setup.
+    2. *Configuration Setup* is not done (no configuration with an execute.sh) -> Configuration Setup.
+    3. The profiling data is not done (not run, or stale because the instrumentation settings changed): *Hotspots*
+       if there are no hotspot results at all (never because they are stale: they are optional and only sharpen the
+       hotness of the suggestions), else *Profiling*.
+    4. *Pattern Detection* is not run or stale (its input is newer) -> Pattern Detection.
+    5. *Autotuning* is not run -> Autotuning; it records its measurements as execution results.
+    6. *Autotuning* is locked (no suggestions to tune) and nothing was measured yet (*Execute* not run) -> Execute.
+    7. nothing: the standard path is complete (*Build*, which every run does on demand, and the expert stages
+       *Blocker Resolution* and *Patch Repair* are never recommended; the sidebar marks blocked loops separately).
+
+    A locked stage is never recommended (a stage of rules 3-4 is locked only if the one before it is not done).
+    """
+
+    def state(stage: str) -> Optional[StageState]:
+        status = statuses.get(stage)
+        return status.state if status is not None else None
+
+    def open_(stage: str) -> bool:
+        return state(stage) in (StageState.NOT_RUN, StageState.STALE)
+
+    if state(STAGE_SETUP) is not None and state(STAGE_SETUP) != StageState.DONE:
+        return STAGE_SETUP
+    if state(STAGE_EDITOR) is not None and state(STAGE_EDITOR) != StageState.DONE:
+        return STAGE_EDITOR
+    if state(STAGE_PROFILING) is not None and state(STAGE_PROFILING) != StageState.DONE:
+        return STAGE_HOTSPOT if state(STAGE_HOTSPOT) == StageState.NOT_RUN else STAGE_PROFILING
+    if open_(STAGE_PATTERN_DETECTION):
+        return STAGE_PATTERN_DETECTION
+    if state(STAGE_AUTOTUNING) == StageState.NOT_RUN:
+        return STAGE_AUTOTUNING
+    if state(STAGE_AUTOTUNING) == StageState.LOCKED and state(STAGE_EXECUTE) == StageState.NOT_RUN:
+        return STAGE_EXECUTE
+    return None
+
+
+def expert_stages_to_show(statuses: Mapping[str, StageStatus], show_all: bool) -> Set[str]:
+    """The expert stages (``EXPERT_STAGES``) the sidebar shows: all of them if ``show_all`` (the user's switch),
+    else those that are not locked and have a reason: *Blocker Resolution* when the pattern detection found blocked
+    loops (it is then not locked) or it has results; *Patch Repair* when it has results. A stage with data is never
+    hidden."""
+    if show_all:
+        return set(EXPERT_STAGES)
+    shown: Set[str] = set()
+    blocker = statuses.get(STAGE_BLOCKER_RESOLUTION)
+    if blocker is not None and blocker.state != StageState.LOCKED:
+        shown.add(STAGE_BLOCKER_RESOLUTION)
+    patch_repair = statuses.get(STAGE_PATCH_REPAIR)
+    if patch_repair is not None and patch_repair.state in (StageState.DONE, StageState.STALE):
+        shown.add(STAGE_PATCH_REPAIR)
+    return shown

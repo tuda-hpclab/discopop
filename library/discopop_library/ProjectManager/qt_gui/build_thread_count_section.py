@@ -19,7 +19,8 @@ from discopop_library.ProjectManager.services import build_thread_count
 
 TITLE = "Thread count in builds"
 TEXT = "Pass the thread count to compile scripts (OMP_NUM_THREADS)"
-HINT = (
+HINT = "Off: $(nproc) in a compile script returns the number of CPUs. Saved at once."
+TOOLTIP = (
     "Off by default: compile scripts do not get OMP_NUM_THREADS from the project manager, so that $(nproc) in a"
     " script like make -j $(nproc) returns the number of CPUs. When on, $(nproc) returns the thread count of the"
     " run (e.g. 8 for a par run with 8 threads). execute.sh and validate.sh always get it. Saved at once; no"
@@ -46,6 +47,7 @@ class BuildThreadCountSection(widgets.FormSection):
         self.status = status
         self.checkbox = QCheckBox(TEXT)
         self.checkbox.setChecked(build_thread_count.load_build_thread_count(arguments.project_dir).pass_to_builds)
+        self.checkbox.setToolTip(TOOLTIP)
         self.add_widget(self.checkbox, HINT)
         self.notice = widgets.WarningBanner()
         self.add_widget(self.notice)

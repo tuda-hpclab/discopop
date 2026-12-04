@@ -577,3 +577,10 @@ def test_the_build_options_reach_the_execution_request(qtbot: QtBot, panel: Exec
         panel.run_button.click()
         qtbot.waitUntil(lambda: not panel.is_running(), timeout=20000)
     assert (seen[0].build_policy, seen[0].build_only) == ("reuse", True)
+
+
+def test_the_advanced_summary_names_the_settings_that_are_not_the_defaults(panel: ExecutePanel) -> None:
+    assert "(defaults)" in panel.advanced_section._summary
+    panel.timeout_execution_spin.setValue(0)
+    panel.inplace_check.setChecked(True)
+    assert panel.advanced_section._summary == "execution timeout off, in-place"

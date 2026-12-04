@@ -51,6 +51,7 @@ from discopop_library.ProjectManager.plots.hotspot_data import (
 )
 from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, widgets
 from discopop_library.ProjectManager.qt_gui.detail_bar import DetailBar
+from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
 from discopop_library.ProjectManager.qt_gui.panel import Panel
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
@@ -133,6 +134,23 @@ class PlotTab:
     top_n: Optional[QComboBox] = None
     region_combo: Optional[QComboBox] = None
     controls: Dict[str, QWidget] = field(default_factory=dict)
+
+
+CONFIGS_TOOLTIP = (
+    "Run Measurements measures the checked configurations one after another and analyzes all runs at the end. "
+    "Configurations with different inputs make the hotness meaningful."
+)
+REPETITIONS_TOOLTIP = (
+    "Runs per configuration. Hotness weighs the average runtime and how much it varies between runs; repeating one "
+    "configuration only reduces noise, so use configurations with different inputs for the hotness. Timeouts come "
+    "from the Execute stage."
+)
+HOTSPOT_HELP = (
+    "Measures which code regions take the time; pattern detection, patch repair and the autotuner use the result.\n\n"
+    + CONFIGS_TOOLTIP
+    + "\n\n"
+    + REPETITIONS_TOOLTIP
+)
 
 
 class HotspotPanel(Panel):
@@ -243,9 +261,8 @@ class HotspotPanel(Panel):
             button.setEnabled(False)
         return widgets.PanelHeader(
             "Hotspot Detection",
-            "Measures which code regions take the time; pattern detection, patch repair and the autotuner use the "
-            "result.",
-            [self.run_button],
+            "Measures which code regions take the time.",
+            [text_help_button(self, "Hotspot Detection", HOTSPOT_HELP), self.run_button],
         )
 
     def _build_settings(self) -> QWidget:
@@ -264,23 +281,24 @@ class HotspotPanel(Panel):
             button.setObjectName(widgets.COMPACT_NAME)
         configs = widgets.FormSection("Execution configurations")
         configs.add_widget(
-            self.config_list,
-            "Run Measurements measures the checked configurations one after another and analyzes all runs at the "
-            "end. Configurations with different inputs make the hotness meaningful.",
+            self.config_list, "Measured one after another; different inputs make the hotness meaningful."
         )
+        self.config_list.setToolTip(CONFIGS_TOOLTIP)
         configs.add_widget(widgets.hbox(self.select_all_button, self.select_none_button, None, margins=0))
 
         self.repetitions = QSpinBox()
         self.repetitions.setRange(1, 20)
         self.repetitions.setValue(1)
         section = widgets.FormSection("Measurement")
+        self.repetitions.setToolTip(REPETITIONS_TOOLTIP)
         section.add_row(
-            "Repetitions:",
-            self.repetitions,
-            "Runs per configuration. Hotness weighs the average runtime and how much it varies between runs; "
-            "repeating one configuration only reduces noise. Timeouts come from the Execute stage.",
+            "Repetitions:", self.repetitions, "Runs per configuration; timeouts come from the Execute stage."
         )
-        section.add_widget(widgets.hbox(self.reinstrument_button, None, margins=0))
+        # rarely needed: behind a toggle
+        advanced_row = QWidget()
+        advanced_row.setLayout(widgets.hbox(self.reinstrument_button, None))
+        self.measurement_advanced = widgets.CollapsibleSection("Advanced", advanced_row, summary="re-instrument")
+        section.add_widget(self.measurement_advanced)
         self.facts_label = widgets.caption_label("")
         self.facts_label.setWordWrap(True)
         results = widgets.FormSection("Measurements so far")
@@ -853,6 +871,7 @@ class HotspotPanel(Panel):
             self.status.set("Hotspot measurement stopped" + tally, widgets.STATUS_STOP, reset_ms=_RESET_MS)
         elif success:
             self.status.set("Hotspot measurement completed" + tally, widgets.STATUS_OK, reset_ms=_RESET_MS)
+            self.run_succeeded.emit()
         else:
             self.status.set("Hotspot measurement failed" + tally, widgets.STATUS_FAIL, reset_ms=_RESET_MS)
 

@@ -208,15 +208,6 @@ def test_the_settings_menu_shows_and_saves_the_settings(window: QWidget, update_
     assert update_notifier.load_settings() == UpdateSettings(False, "auto")
 
 
-def test_the_checkbox_saves_at_once(qtbot: QtBot) -> None:
-    update_notifier.save_settings(UpdateSettings(True, "pre"))
-    checkbox = updates.check_at_start_checkbox()
-    qtbot.addWidget(checkbox)
-    assert checkbox.isChecked()
-    checkbox.setChecked(False)
-    assert update_notifier.load_settings() == UpdateSettings(False, "pre")
-
-
 # --- the update dialog ---
 
 

@@ -16,7 +16,7 @@ responsive and Stop works.
 import importlib.util
 import os
 import queue
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSplitter,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -37,10 +39,16 @@ from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManag
 from discopop_library.ProjectManager.plots import hotspot_data
 
 from discopop_library.ProjectManager.qt_gui import dialogs, suggestion_browser, widgets
+from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.widgets import CodeView
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
 from discopop_library.ProjectManager.qt_gui.suggestion_table import NO_SUGGESTIONS_TEXT, SuggestionTable
-from discopop_library.ProjectManager.qt_gui.tabs import TAB_HOTSPOT, TAB_PATTERN_DETECTION, TAB_PROFILING
+from discopop_library.ProjectManager.qt_gui.tabs import (
+    TAB_BLOCKER_RESOLUTION,
+    TAB_HOTSPOT,
+    TAB_PATTERN_DETECTION,
+    TAB_PROFILING,
+)
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.build_controls import BuildsAndRuns
@@ -66,12 +74,21 @@ from discopop_library.ProjectManager.services.project_state import (
     PatternsChanged,
     CallpathPruningChanged,
     ProjectDirectoriesChanged,
+    SourcesChanged,
     ProjectState,
     ResultsChanged,
 )
 from discopop_library.ProjectManager.services.requests import ExplorerRequest
 from discopop_library.ProjectManager.services.patches import discover_patches
+from discopop_library.ProjectManager.services.blocked_loops import (
+    UNSURE_FILE,
+    BlockedLoop,
+    blocked_detail_fields,
+    load_blocked_loops,
+    max_blockers_note,
+)
 from discopop_library.ProjectManager.services.suggestions import (
+    ORIGIN_BLOCKED,
     SuggestionInfo,
     load_suggestions,
     suggestion_detail_fields,
@@ -92,10 +109,26 @@ _NONE_FOUND_TEXT = "No patterns found."
 # the width of the settings column
 _SETTINGS_WIDTH = 340
 _SELECT_HINT = "Select a suggestion to see its details and patch."
+BLOCKER_COLUMNS = ("Type", "Source", "Sink", "Variable", "Origin")
 # the suggestions the blocker resolution added: marked in the table (suggestion_table.AGENT_APPROVED_COLOR)
-AGENT_APPROVED_HINT = (
+AGENT_APPROVED_HINT = "Marked (agent-approved): added by the Blocker Resolution, resting on an LLM agent's assumption."
+AGENT_APPROVED_TOOLTIP = (
     "Marked (agent-approved): added by the Blocker Resolution. They rest on an LLM agent's assumption, not on "
     "DiscoPoP's analysis; Autotuning and Execute use them like the others until you withdraw them there."
+)
+NO_STATES_TOOLTIP = (
+    "'no_states' ignores the profiler's callpath state markers, which also reclassifies the affected "
+    "dependencies from dynamic to static. Re-running detection in either mode replaces the existing "
+    "suggestions."
+)
+PATTERN_DETECTION_HELP = (
+    "Finds parallelization suggestions in the profiling data. Measuring hotspots first restricts the analysis to the "
+    "hot parts of the program and speeds it up significantly.\n\n"
+    "Unsure suggestions: loops that only a dependency between iterations keeps from being suggested are written to "
+    "explorer/unsure_suggestions.json; the Blocker Resolution stage hands them to an LLM agent.\n\n"
+    + NO_STATES_TOOLTIP
+    + "\n\n"
+    + AGENT_APPROVED_TOOLTIP
 )
 AGENT_APPROVED_DETAIL = (
     "Suggestions marked agent-approved were added by the Blocker Resolution: an LLM agent resolved the blockers that "
@@ -139,6 +172,7 @@ class PatternDetectionPanel(Panel):
         self._explorer_job: Optional[JobRunner] = None
         self.browser: Optional[QWidget] = None
         self._selected: Optional[SuggestionInfo] = None
+        self._selected_blocked: Optional[BlockedLoop] = None
 
         self.hotspot_hint = self._build_hotspot_hint()
         self.basis_card = self._build_basis_card()
@@ -148,7 +182,7 @@ class PatternDetectionPanel(Panel):
         self.header = widgets.PanelHeader(
             "Pattern Detection",
             "Finds parallelization suggestions in the profiling data.",
-            [self.run_button],
+            [text_help_button(self, "Pattern Detection", PATTERN_DETECTION_HELP), self.run_button],
         )
 
         self.console = self.make_console()
@@ -164,7 +198,9 @@ class PatternDetectionPanel(Panel):
             button.setObjectName(widgets.COMPACT_NAME)
             button.setEnabled(False)
             self.table.footer_layout.addWidget(button)
-        self.table.current_changed.connect(self._on_suggestion_selected)
+        # fires once per change of the row, after blocked_changed: the table's state is up to date
+        self.table.current_changed.connect(lambda _info: self._on_row_selected())
+        self.table.filters_changed.connect(self._update_blocked_hint)
         self.results_stack = QStackedWidget()
         self.results_stack.addWidget(self._build_results())
         self.results_stack.addWidget(self._build_locked_view())
@@ -184,6 +220,7 @@ class PatternDetectionPanel(Panel):
             PatternsChanged,
             ProjectDirectoriesChanged,
             CallpathPruningChanged,
+            SourcesChanged,
         ):
             project_state.subscribe(event_type, lambda _event: self.refresh())
         self.refresh()
@@ -197,8 +234,7 @@ class PatternDetectionPanel(Panel):
         card = widgets.FormSection("Hotspots")
         card.add_widget(
             widgets.error_label("No hotspot detection results available."),
-            "Pattern detection restricts its analysis to the hot parts of the program when hotspot information is "
-            "available; measuring hotspots first can speed this step up significantly.",
+            "Measuring hotspots first restricts the analysis to the hot parts: much faster.",
         )
         self.goto_hotspot_button = widgets.create_button("Go to Hotspots", lambda: self.tabs.show_tab(TAB_HOTSPOT))
         card.add_widget(widgets.hbox(self.goto_hotspot_button, None))
@@ -241,12 +277,6 @@ class PatternDetectionPanel(Panel):
 
         detection = widgets.FormSection("Detection")
         detection.add_row("Pattern types:", widgets.hbox(*pattern_row, None))
-        detection.add_row(
-            "Blocker resolution:",
-            self.unsure_check,
-            "Needed by the Blocker Resolution tab; adds the unsure suggestions to the result of this run.",
-        )
-        detection.add_row("Threads:", self.jobs_selector, "auto = unlimited; custom counts can be typed.")
 
         self.mode_buttons: Dict[str, QRadioButton] = {}
         mode_group = QButtonGroup(self)
@@ -263,15 +293,25 @@ class PatternDetectionPanel(Panel):
             "The explorer opens the graphs in a window of its own; this window stays responsive while it runs."
         )
         advanced = widgets.FormSection()
+        advanced.add_row("Threads:", self.jobs_selector, "auto = unlimited; custom counts can be typed.")
         advanced.add_row(
-            "Dependency data:",
-            mode_column,
-            "'no_states' ignores the profiler's callpath state markers, which also reclassifies the affected "
-            "dependencies from dynamic to static. Re-running detection in either mode replaces the existing "
-            "suggestions.",
+            "Blocker resolution:",
+            self.unsure_check,
+            "Needed by the Blocker Resolution tab.",
         )
-        advanced.add_widget(self.visualize_check, "The graphs open in a window of their own.")
-        self.advanced = widgets.CollapsibleSection("Advanced", advanced, summary="dependency data, graph visualization")
+        advanced.add_row("Dependency data:", mode_column, "no_states ignores the callpath state markers.")
+        for button in self.mode_buttons.values():
+            button.setToolTip(NO_STATES_TOOLTIP)
+        advanced.add_widget(self.visualize_check)
+        self.advanced = widgets.CollapsibleSection(
+            "Advanced", advanced, summary="threads, unsure suggestions, dependency data"
+        )
+        self.advanced.set_summary_provider(self._advanced_summary)
+        self.jobs_selector.editTextChanged.connect(lambda _text: self.advanced.refresh_summary())
+        self.unsure_check.toggled.connect(lambda _checked: self.advanced.refresh_summary())
+        self.visualize_check.toggled.connect(lambda _checked: self.advanced.refresh_summary())
+        for button in self.mode_buttons.values():
+            button.toggled.connect(lambda _checked: self.advanced.refresh_summary())
 
         column = QWidget()
         column_layout = QVBoxLayout(column)
@@ -282,6 +322,19 @@ class PatternDetectionPanel(Panel):
         column_layout.addWidget(self.advanced)
         return column
 
+    def _advanced_summary(self) -> str:
+        """The settings inside the collapsed section that differ from their defaults."""
+        parts = []
+        if self.jobs_selector.value() != widgets.THREAD_AUTO:
+            parts.append(f"{self.jobs_selector.value()} threads")
+        if not self.unsure_check.isChecked():
+            parts.append("unsure suggestions off")
+        if self.mode_buttons[NO_STATES_DETECTION_MODE].isChecked():
+            parts.append("no_states")
+        if self.visualize_check.isChecked():
+            parts.append("graph visualization")
+        return ", ".join(parts) if parts else "all defaults"
+
     def _build_results(self) -> QWidget:
         self.detail_title = widgets.heading_label("")
         self.open_vscode_button = widgets.create_button(
@@ -290,6 +343,12 @@ class PatternDetectionPanel(Panel):
             tooltip="Open the source file at the code of the selected suggestion",
         )
         self.open_vscode_button.setEnabled(False)
+        self.resolve_button = widgets.create_button(
+            "Open Blocker Resolution",
+            lambda: self.tabs.show_tab(TAB_BLOCKER_RESOLUTION),
+            tooltip="Let an LLM agent check whether the blockers of this loop can be resolved",
+        )
+        self.resolve_button.hide()
         self.detail_form = QFormLayout()
         self.detail_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         self.detail_form.setContentsMargins(0, 0, 8, 0)
@@ -305,9 +364,21 @@ class PatternDetectionPanel(Panel):
         fields_area.setMinimumWidth(240)
         self.patch_view = CodeView()
         self.patch_view.setPlaceholderText("The patch of the suggestion appears here.")
+        # a blocked loop has no patch: its blockers instead
+        self.blockers_table = QTableWidget(0, len(BLOCKER_COLUMNS))
+        self.blockers_table.setHorizontalHeaderLabels(list(BLOCKER_COLUMNS))
+        self.blockers_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.blockers_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.blockers_table.verticalHeader().hide()
+        self.blockers_table.horizontalHeader().setStretchLastSection(True)
+        self.blockers_table.setShowGrid(False)
+        self.blockers_table.setAlternatingRowColors(True)
+        self.patch_stack = QStackedWidget()
+        self.patch_stack.addWidget(self.patch_view)
+        self.patch_stack.addWidget(self.blockers_table)
         self.detail_body = QSplitter(Qt.Orientation.Horizontal)
         self.detail_body.addWidget(fields_area)
-        self.detail_body.addWidget(self.patch_view)
+        self.detail_body.addWidget(self.patch_stack)
         self.detail_body.setStretchFactor(1, 1)
         self.detail_body.setSizes([300, 700])
         self.detail_placeholder = widgets.empty_state_label(_SELECT_HINT)
@@ -317,17 +388,30 @@ class PatternDetectionPanel(Panel):
         detail = self.detail_area = QWidget()
         detail_layout = QVBoxLayout(detail)
         detail_layout.setContentsMargins(0, 4, 0, 0)
-        detail_layout.addLayout(widgets.hbox(self.detail_title, None, self.open_vscode_button))
+        detail_layout.addLayout(widgets.hbox(self.detail_title, None, self.resolve_button, self.open_vscode_button))
         detail_layout.addWidget(self.detail_stack, 1)
 
         # the suggestions the blocker resolution added are marked in the table; the line says what the marker means
         self.agent_approved_hint = widgets.caption_label(AGENT_APPROVED_HINT)
+        self.agent_approved_hint.setToolTip(AGENT_APPROVED_TOOLTIP)
         self.agent_approved_hint.setVisible(False)
         listing = QWidget()
         listing_layout = QVBoxLayout(listing)
         listing_layout.setContentsMargins(0, 0, 0, 0)
         listing_layout.addWidget(self.table, 1)
         listing_layout.addWidget(self.agent_approved_hint)
+        # what the "Blocked" origin shows, and what it does not
+        self.blocked_hint = widgets.caption_label("")
+        self.blocked_hint.setVisible(False)
+        listing_layout.addWidget(self.blocked_hint)
+        # blocked loops are not in "All origins": a link to the choice that shows them
+        self.show_blocked_button = widgets.create_button(
+            "", lambda: self.table.origin_combo.setCurrentText(ORIGIN_BLOCKED), tooltip="Show the blocked loops"
+        )
+        self.show_blocked_button.setObjectName(widgets.COMPACT_NAME)
+        self.show_blocked_button.setFlat(True)
+        self.show_blocked_button.hide()
+        listing_layout.addLayout(widgets.hbox(self.show_blocked_button, None, margins=0))
 
         results = QSplitter(Qt.Orientation.Vertical)
         results.addWidget(listing)
@@ -366,16 +450,17 @@ class PatternDetectionPanel(Panel):
         self.runs.set_blocked(self.explorer_running)
 
         infos = load_suggestions(dot_dp)
-        if infos != self.table.suggestions():
-            self.table.set_suggestions(infos)
+        blocked = load_blocked_loops(dot_dp)
+        if infos != self.table.suggestions() or blocked != self.table.blocked():
+            self.table.set_suggestions(infos, blocked=blocked)
         none_found = explorer_state.pattern_detection_executed(dot_dp) and not explorer_state.patterns_found(dot_dp)
         self.table.set_empty_text(_NONE_FOUND_TEXT if none_found else NO_SUGGESTIONS_TEXT)
         self.vscode_button.setEnabled(bool(infos))
         self.browse_button.setEnabled(bool(infos))
-        self.detail_area.setVisible(bool(infos))
+        self.detail_area.setVisible(bool(infos or blocked))
         agent_approved = sum(1 for info in infos if info.agent_approved)
-        self.agent_approved_hint.setVisible(agent_approved > 0)
-        self._update_chip(ready, len(infos), none_found, agent_approved)
+        self._update_blocked_hint()
+        self._update_chip(ready, len(infos), none_found, agent_approved, len(blocked))
 
         if ready:
             self.results_stack.setCurrentIndex(0)
@@ -391,7 +476,24 @@ class PatternDetectionPanel(Panel):
         # the tab stays reachable: without profiling data it explains what to do instead of being grayed out
         self.tabs.set_tab_enabled(TAB_PATTERN_DETECTION, True, "")
 
-    def _update_chip(self, ready: bool, count: int, none_found: bool, agent_approved: int = 0) -> None:
+    def _update_blocked_hint(self) -> None:
+        blocked = self.table.blocked()
+        shown = bool(blocked) and self.table.origin_combo.currentText() == ORIGIN_BLOCKED
+        self.blocked_hint.setVisible(shown)
+        link = bool(blocked) and not shown
+        self.show_blocked_button.setVisible(link)
+        if link:
+            count = len(blocked)
+            self.show_blocked_button.setText(f"{count} blocked loop{'' if count == 1 else 's'} \u2013 show")
+        # one line below the table at a time: the one about the rows that are shown
+        approved = any(info.agent_approved for info in self.table.suggestions())
+        self.agent_approved_hint.setVisible(approved and not shown)
+        if shown:
+            self.blocked_hint.setText(max_blockers_note(blocked[0].max_blockers))
+
+    def _update_chip(
+        self, ready: bool, count: int, none_found: bool, agent_approved: int = 0, blocked: int = 0
+    ) -> None:
         chip = self.header.chip
         dot_dp = self.arguments.dot_dp
         if self.explorer_running:
@@ -409,13 +511,14 @@ class PatternDetectionPanel(Panel):
                 "The profiling data changed after the last detection. Run it again to update the suggestions.",
             )
         elif none_found:
-            chip.set_status(widgets.CHIP_WARN, "No suggestions found")
+            chip.set_status(widgets.CHIP_WARN, "No suggestions found" + (f", {blocked} blocked" if blocked else ""))
         elif count:
             text = f"{count} suggestion{'' if count == 1 else 's'}"
             if agent_approved:
-                chip.set_status(widgets.CHIP_OK, text + f" ({agent_approved} agent-approved)", AGENT_APPROVED_DETAIL)
-            else:
-                chip.set_status(widgets.CHIP_OK, text)
+                text += f" ({agent_approved} agent-approved)"
+            if blocked:
+                text += f", {blocked} blocked"
+            chip.set_status(widgets.CHIP_OK, text, AGENT_APPROVED_DETAIL if agent_approved else "")
         else:
             chip.set_status(widgets.CHIP_IDLE, "Not run yet")
 
@@ -449,6 +552,13 @@ class PatternDetectionPanel(Panel):
             dialogs.show_warning(self, "Graph Visualization Not Available", _VISUALIZER_MISSING)
             return
 
+        if not request.unsure_suggestions:
+            # the explorer writes the file only on request and never removes it: a leftover would be taken for the
+            # result of this run (the Blocker Resolution stage then sees its results as stale, as after any new run)
+            try:
+                os.remove(os.path.join(self.arguments.dot_dp, *UNSURE_FILE))
+            except OSError:
+                pass
         self.explorer_running = True
         self._explorer_stopped = False
         self.run_button.set_running(True)
@@ -534,6 +644,7 @@ class PatternDetectionPanel(Panel):
             self.status.set("Pattern detection failed", widgets.STATUS_FAIL, reset_ms=3000)
         else:
             self.status.set("Pattern detection completed successfully", widgets.STATUS_OK, reset_ms=3000)
+            self.run_succeeded.emit()
 
     def stop_pattern_detection(self) -> None:
         self._explorer_stopped = True
@@ -550,9 +661,48 @@ class PatternDetectionPanel(Panel):
 
     # ── the suggestions ─────────────────────────────────────────────────────
 
+    def _on_row_selected(self) -> None:
+        """Show the details of the current row of the table: a suggestion with its patch, or a blocked loop with its
+        blockers (it has no patch)."""
+        loop = self.table.current_blocked()
+        self._selected_blocked = loop
+        self.resolve_button.setVisible(loop is not None)
+        if loop is not None:
+            self._selected = None
+            self._show_blocked(loop)
+            return
+        self._on_suggestion_selected(self.table.current_suggestion())
+
+    def _show_blocked(self, loop: BlockedLoop) -> None:
+        self.open_vscode_button.setEnabled(bool(loop.file_path) and loop.start_line > 0)
+        self.detail_title.setText(f"Blocked loop {loop.id}")
+        while self.detail_form.rowCount():
+            self.detail_form.removeRow(0)
+        for label, value in blocked_detail_fields(loop):
+            if label == "Blocked loop":
+                continue
+            value_label = QLabel(value)
+            value_label.setWordWrap(True)
+            value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.detail_form.addRow(label + ":", value_label)
+        note = QLabel(max_blockers_note(loop.max_blockers))
+        note.setWordWrap(True)
+        self.detail_form.addRow("Note:", note)
+        self.blockers_table.setRowCount(len(loop.blockers))
+        for row, blocker in enumerate(loop.blockers):
+            for column, text in enumerate(
+                (blocker.type, blocker.source, blocker.sink, ", ".join(blocker.variables), blocker.origin)
+            ):
+                item = QTableWidgetItem(text or "—")
+                self.blockers_table.setItem(row, column, item)
+        self.blockers_table.resizeColumnsToContents()
+        self.patch_stack.setCurrentWidget(self.blockers_table)
+        self.detail_stack.setCurrentWidget(self.detail_body)
+
     def _on_suggestion_selected(self, info: Optional[SuggestionInfo]) -> None:
         self._selected = info
         self.open_vscode_button.setEnabled(info is not None)
+        self.patch_stack.setCurrentWidget(self.patch_view)
         if info is None:
             self.detail_title.setText("")
             self.detail_stack.setCurrentWidget(self.detail_placeholder)
@@ -572,7 +722,7 @@ class PatternDetectionPanel(Panel):
         self.detail_stack.setCurrentWidget(self.detail_body)
 
     def open_selected_in_vscode(self) -> None:
-        info = self._selected
+        info: Optional[Union[SuggestionInfo, BlockedLoop]] = self._selected or self._selected_blocked
         if info is None or not info.file_path or info.start_line <= 0:
             self.open_in_vscode()
             return
