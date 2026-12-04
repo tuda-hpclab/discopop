@@ -22,7 +22,6 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QDialog,
     QHeaderView,
     QLabel,
@@ -79,7 +78,6 @@ BUILD_NOTE = (
 RESTART_NOTE = "Restart the Project Manager to use the new version."
 
 SETTINGS_MENU_TEXT = "Settings → Updates"
-CHECK_AT_START_CHECKBOX_TEXT = "Check for DiscoPoP updates when the Project Manager starts (applies to all projects)"
 
 
 def versions_text(packages: Sequence[InstalledPackage], python: str = sys.executable) -> str:
@@ -456,7 +454,7 @@ class UpdateController(QObject):
             action.toggled.connect(lambda checked: self._save_from_menu() if checked else None)
             group.addAction(action)
             self.channel_actions[channel] = action
-        # the wizard and other tools change the settings too
+        # other tools change the settings too
         menu.aboutToShow.connect(self.refresh_settings_menu)
         self.refresh_settings_menu()
         return menu
@@ -479,17 +477,3 @@ class UpdateController(QObject):
         check = self.check_at_start_action is not None and self.check_at_start_action.isChecked()
         channel = next((key for key, action in self.channel_actions.items() if action.isChecked()), CHANNEL_AUTO)
         update_notifier.save_settings(UpdateSettings(check_at_start=check, channel=channel))
-
-
-def check_at_start_checkbox() -> QCheckBox:
-    """The setting "check at the start" as a check box (the welcome step of the wizard), saved when toggled."""
-    checkbox = QCheckBox(CHECK_AT_START_CHECKBOX_TEXT)
-    checkbox.setChecked(update_notifier.load_settings().check_at_start)
-    checkbox.setToolTip(f"Ask PyPI for newer DiscoPoP versions; also in {SETTINGS_MENU_TEXT}")
-
-    def save(checked: bool) -> None:
-        settings = update_notifier.load_settings()
-        update_notifier.save_settings(UpdateSettings(check_at_start=checked, channel=settings.channel))
-
-    checkbox.toggled.connect(save)
-    return checkbox
