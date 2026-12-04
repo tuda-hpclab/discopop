@@ -421,9 +421,10 @@ Gates, cheapest first; a failed gate is fed back as the next turn:
 1. the answer parses, and the verdict is one of the three;
 2. an approval has a justification with `path:line` evidence of a project file for
    every blocker, an assumption, and declares `result_differences`;
-3. only files with a file id changed, and in the changed code the loop's header line
-   is directly preceded by a `parallel for` directive (not a comment, not another
-   loop);
+3. only files with a file id changed, and in the changed code the loop's header (all
+   its lines from the one holding `for`: the explorer's start line of a header
+   spanning several lines can be a later one) is directly preceded by a `parallel for`
+   directive (not a comment, not another loop);
 4. every changed file that holds neither the loop nor a blocker's line is cited in
    the evidence of some justification: changes outside the loop body belong to the
    blocker they resolve (the prompt asks for only what the parallel loop needs, the
