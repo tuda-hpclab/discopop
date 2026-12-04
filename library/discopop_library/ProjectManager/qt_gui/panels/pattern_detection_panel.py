@@ -642,6 +642,7 @@ class PatternDetectionPanel(Panel):
             self.status.set("Pattern detection failed", widgets.STATUS_FAIL, reset_ms=3000)
         else:
             self.status.set("Pattern detection completed successfully", widgets.STATUS_OK, reset_ms=3000)
+            self.run_succeeded.emit()
 
     def stop_pattern_detection(self) -> None:
         self._explorer_stopped = True

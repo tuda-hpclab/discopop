@@ -684,6 +684,7 @@ class AutotuningPanel(Panel):
                 )
             else:
                 self.status.set("Autotuning completed successfully", widgets.STATUS_OK, reset_ms=6000)
+            self.run_succeeded.emit()
         else:
             self.status.set("Autotuning failed", widgets.STATUS_FAIL, reset_ms=3000)
             self.header.chip.set_status(

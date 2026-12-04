@@ -374,6 +374,8 @@ class BuildPanel(Panel):
             self.header.chip.set_status(widgets.CHIP_OK, "Built")
         self.refresh()
         self.set_busy(False)
+        if not stopped and not self._failed:
+            self.run_succeeded.emit()
         if self._run_state_changed is not None:
             self._run_state_changed(False)
 

@@ -302,7 +302,9 @@ def test_blocker_resolution(tmp_path: Path) -> None:
     results = os.path.join(dot_dp, "blocker_resolution", "results.json")
     assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.LOCKED, "needs unsure suggestions")
     touch(unsure, json.dumps({"format_version": 1, "suggestions": []}), mtime=1000.0)
-    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "optional")
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.LOCKED, "no blocked loops")
+    touch(unsure, json.dumps({"format_version": 1, "suggestions": [1]}), mtime=1000.0)
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "1 blocked loop")
     fingerprint = Fingerprint.of(unsure).to_dict()
     entries = [{"pattern_id": 1, "state": "approved"}, {"pattern_id": 2, "state": "rejected"}]
     touch(results, json.dumps({"explorer_output": fingerprint, "suggestions": entries}))
@@ -312,4 +314,124 @@ def test_blocker_resolution(tmp_path: Path) -> None:
     assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.STALE, "the explorer ran again")
     # an unreadable results file counts as not run
     touch(results, "{broken")
-    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "optional")
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "1 blocked loop")
+
+
+def test_blocked_loops_are_counted(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    unsure = os.path.join(arguments.dot_dp, "explorer", "unsure_suggestions.json")
+    assert workflow_status.count_blocked_loops(arguments.dot_dp) == 0
+    touch(unsure, json.dumps({"format_version": 1, "suggestions": [{"pattern_id": 3}, {"pattern_id": 4}]}))
+    assert workflow_status.count_blocked_loops(arguments.dot_dp) == 2
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.NOT_RUN, "2 blocked loops")
+    # the cache follows the file
+    touch(unsure, json.dumps({"suggestions": [{"pattern_id": 3}]}), mtime=6000.0)
+    assert workflow_status.count_blocked_loops(arguments.dot_dp) == 1
+    for broken in ("{broken", "[1, 2]", json.dumps({"suggestions": "x"})):
+        touch(unsure, broken, mtime=5000.0 + len(broken))
+        assert workflow_status.count_blocked_loops(arguments.dot_dp) == 0
+
+
+ALL_STAGES = (
+    STAGE_SETUP,
+    STAGE_EDITOR,
+    STAGE_BUILD,
+    STAGE_PROFILING,
+    STAGE_EXECUTE,
+    STAGE_REPORT,
+    STAGE_HOTSPOT,
+    STAGE_PATTERN_DETECTION,
+    STAGE_BLOCKER_RESOLUTION,
+    STAGE_PATCH_REPAIR,
+    STAGE_AUTOTUNING,
+)
+
+
+def _states(**states: StageState) -> Dict[str, StageStatus]:
+    """All stages done except the given ones (keys are the stage keys with spaces as underscores)."""
+    keys = {key.replace(" ", "_"): key for key in ALL_STAGES}
+    result = {key: StageStatus(StageState.DONE, "") for key in keys.values()}
+    for name, state in states.items():
+        result[keys[name]] = StageStatus(state, "")
+    return result
+
+
+@pytest.mark.parametrize(
+    "overrides, expected",
+    [
+        ({}, None),
+        ({"Setup": StageState.NOT_RUN}, STAGE_SETUP),
+        ({"Setup": StageState.NOT_RUN, "Editor": StageState.NOT_RUN}, STAGE_SETUP),
+        ({"Editor": StageState.NOT_RUN}, STAGE_EDITOR),
+        ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.NOT_RUN}, STAGE_HOTSPOT),
+        # stale hotspots are optional: not worth a detour
+        ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.STALE}, STAGE_PROFILING),
+        ({"Profiling": StageState.NOT_RUN, "Hotspot_Detection": StageState.DONE}, STAGE_PROFILING),
+        ({"Profiling": StageState.STALE, "Hotspot_Detection": StageState.DONE}, STAGE_PROFILING),
+        # a finished profiling is not sent back to the hotspots
+        ({"Hotspot_Detection": StageState.NOT_RUN, "Pattern_Detection": StageState.NOT_RUN}, STAGE_PATTERN_DETECTION),
+        ({"Pattern_Detection": StageState.STALE}, STAGE_PATTERN_DETECTION),
+        ({"Autotuning": StageState.NOT_RUN}, STAGE_AUTOTUNING),
+        # the autotuner needs suggestions; without them the program is only measured
+        ({"Autotuning": StageState.LOCKED, "Execute": StageState.NOT_RUN}, STAGE_EXECUTE),
+        ({"Autotuning": StageState.LOCKED}, None),
+        # the autotuner records measurements itself
+        ({"Execute": StageState.NOT_RUN}, None),
+        # the expert stages and Build are never recommended
+        (
+            {"Blocker_Resolution": StageState.NOT_RUN, "Patch_Repair": StageState.NOT_RUN, "Build": StageState.NOT_RUN},
+            None,
+        ),
+    ],
+)
+def test_recommended_next_stage(overrides: Dict[str, StageState], expected: Optional[str]) -> None:
+    assert workflow_status.recommended_next_stage(_states(**overrides)) == expected
+
+
+def test_recommended_next_stage_of_an_empty_project(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    assert workflow_status.recommended_next_stage(statuses(arguments)) == STAGE_SETUP
+
+
+def test_recommended_next_stage_follows_a_real_project(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    configs = arguments.project_config_dir
+    for name in ("compile.sh", "seq_settings.json", "dp_settings.json"):
+        touch(os.path.join(configs, name))
+    assert workflow_status.recommended_next_stage(statuses(arguments, "c")) == STAGE_EDITOR
+    touch(os.path.join(configs, "c", "execute.sh"))
+    assert workflow_status.recommended_next_stage(statuses(arguments, "c")) == STAGE_HOTSPOT
+    profile(arguments.dot_dp)
+    assert workflow_status.recommended_next_stage(statuses(arguments, "c")) == STAGE_PATTERN_DETECTION
+
+
+def test_expert_stages_are_hidden_without_a_reason() -> None:
+    everything = _states(Blocker_Resolution=StageState.LOCKED, Patch_Repair=StageState.LOCKED)
+    assert workflow_status.expert_stages_to_show(everything, False) == set()
+    assert workflow_status.expert_stages_to_show(everything, True) == set(workflow_status.EXPERT_STAGES)
+
+
+def test_blocked_loops_show_the_blocker_resolution() -> None:
+    unlocked = _states(Blocker_Resolution=StageState.NOT_RUN, Patch_Repair=StageState.LOCKED)
+    assert workflow_status.expert_stages_to_show(unlocked, False) == {STAGE_BLOCKER_RESOLUTION}
+
+
+def test_expert_stages_with_results_are_not_hidden() -> None:
+    results = _states(Blocker_Resolution=StageState.STALE, Patch_Repair=StageState.DONE)
+    assert workflow_status.expert_stages_to_show(results, False) == set(workflow_status.EXPERT_STAGES)
+
+
+def test_a_leftover_unsure_file_counts_no_blocked_loops(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    dot_dp = arguments.dot_dp
+    unsure = os.path.join(dot_dp, "explorer", "unsure_suggestions.json")
+    touch(unsure, json.dumps({"suggestions": [{"pattern_id": 1}]}), mtime=1000.0)
+    # no patterns.json: nothing to compare with
+    assert workflow_status.count_blocked_loops(dot_dp) == 1
+    # a later detection (without --unsure-suggestions) left the file behind
+    touch(os.path.join(dot_dp, "explorer", "patterns.json"), "[]", mtime=2000.0)
+    assert workflow_status.count_blocked_loops(dot_dp) == 0
+    assert statuses(arguments)[STAGE_BLOCKER_RESOLUTION] == StageStatus(StageState.LOCKED, "no blocked loops")
+    # the detection that wrote it is the last one
+    os.utime(unsure, (2000.0, 2000.0))
+    assert workflow_status.count_blocked_loops(dot_dp) == 1

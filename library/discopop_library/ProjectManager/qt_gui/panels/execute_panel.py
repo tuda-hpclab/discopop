@@ -592,6 +592,8 @@ class ExecutePanel(Panel):
             self.header.chip.set_status(widgets.CHIP_OK, "Finished")
         self._update_modes()
         self.set_busy(False)
+        if not stopped and not self._run_failed:
+            self.run_succeeded.emit()
         if self._run_state_changed is not None:
             self._run_state_changed(False)
 
