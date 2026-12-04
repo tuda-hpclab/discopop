@@ -140,13 +140,12 @@ class ConfigListPanel(Panel):
         self.new_button = widgets.create_button("+", self.new_config, tooltip="New configuration")
         self.new_button.setObjectName(widgets.COMPACT_NAME)
         self.new_button.setFixedWidth(_NEW_BUTTON_WIDTH)
-        self.menu_button = QToolButton()
-        self.menu_button.setObjectName(widgets.FLAT_NAME)
-        self.menu_button.setText("⋯")
-        self.menu_button.setToolTip("New with the wizard, copy, rename or delete the configuration; the color theme")
-        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._menu = QMenu(self.menu_button)
-        self.menu_button.setMenu(self._menu)
+        self.menu_button = widgets.OverflowButton(
+            "New with the wizard, copy, rename or delete the configuration; the color theme"
+        )
+        menu = self.menu_button.menu()
+        assert menu is not None
+        self._menu = menu
         self._fill_menu()
         # as wide as its content (as a card of a page), up to the width of the page, where the tabs scroll
         layout = widgets.hbox(

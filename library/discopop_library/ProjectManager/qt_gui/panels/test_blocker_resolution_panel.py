@@ -16,6 +16,7 @@ from unittest import mock
 
 import pytest
 from PySide6.QtCore import QItemSelectionModel
+from PySide6.QtWidgets import QPushButton
 from pytestqt.qtbot import QtBot
 
 from discopop_library.PatchRepair import llm_backends
@@ -233,7 +234,10 @@ def test_defaults(panel: BlockerResolutionPanel) -> None:
     assert panel.scope_caption.text().startswith("No unsure suggestions")
     assert not panel.publish_button.isEnabled() and not panel.withdraw_button.isEnabled()
     # the panel says what an approval is
-    assert "rests on the agent's assumption, not on DiscoPoP's analysis" in panel.header.description_label.text()
+    assert "approvals rest on its assumptions" in panel.header.description_label.text()
+    assert any(b.text() == "Help" for b in panel.header.findChildren(QPushButton))
+    # the options the standard path leaves alone are behind a toggle
+    assert not panel.check_options.is_expanded()
     assert panel.patch_view.toPlainText() == "(no results yet: run the blocker resolution)"
 
 
@@ -1009,3 +1013,12 @@ def test_a_run_needs_a_mode(panel: BlockerResolutionPanel, dialog_answers: Dialo
     panel._run()
     assert not panel.running
     assert dialog_answers.titles("show_error") == ["No Mode Selected"]
+
+
+def test_the_collapsed_sections_name_the_options_that_are_not_the_defaults(panel: BlockerResolutionPanel) -> None:
+    assert "(defaults)" in panel.check_options._summary and "(defaults)" in panel._advanced._summary
+    panel.review_check.setChecked(False)
+    panel.use_check.setChecked(False)
+    panel.retries_spin.setValue(4)
+    assert panel.check_options._summary == "review off, approvals not used right away"
+    assert panel._advanced._summary == "4 retries"

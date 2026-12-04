@@ -538,6 +538,14 @@ def test_a_run_is_chosen_here_and_not_in_the_profiling_stage(qtbot: QtBot, panel
     assert not profiling.builds_and_runs.delete_runs_button.isHidden()
 
 
+def test_the_advanced_summary_names_the_settings_that_are_not_the_defaults(panel: PatternDetectionPanel) -> None:
+    assert not panel.advanced.is_expanded() and panel.advanced._summary == "all defaults"
+    panel.unsure_check.setChecked(False)
+    panel.jobs_selector.setCurrentText("4")
+    panel.mode_buttons["no_states"].setChecked(True)
+    assert panel.advanced._summary == "4 threads, unsure suggestions off, no_states"
+
+
 def write_blocked(panel: PatternDetectionPanel, ids: List[str], max_blockers: int = 4) -> Path:
     """Unsure suggestions: loops with blockers, no patch."""
     dot_dp = Path(panel.arguments.dot_dp)

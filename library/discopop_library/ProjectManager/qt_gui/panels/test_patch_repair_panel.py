@@ -685,3 +685,10 @@ def test_a_run_opens_the_output_pane(qtbot: QtBot, panel: PatchRepairPanel) -> N
         run_with(panel, "print('x')")
     qtbot.waitUntil(lambda: not panel.running, timeout=20000)
     assert panel.header.chip.level == widgets.CHIP_OK and panel.header.chip.text() == "Completed"
+
+
+def test_the_advanced_summary_names_the_settings_that_are_not_the_defaults(panel: PatchRepairPanel) -> None:
+    assert "(defaults)" in panel._advanced._summary
+    panel.retries_spin.setValue(0)
+    panel.timeout_spin.setValue(120)
+    assert panel._advanced._summary == "timeout 120 s, 0 retries"

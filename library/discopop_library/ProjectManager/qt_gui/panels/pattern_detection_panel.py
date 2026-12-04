@@ -39,6 +39,7 @@ from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManag
 from discopop_library.ProjectManager.plots import hotspot_data
 
 from discopop_library.ProjectManager.qt_gui import dialogs, suggestion_browser, widgets
+from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.widgets import CodeView
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
 from discopop_library.ProjectManager.qt_gui.suggestion_table import NO_SUGGESTIONS_TEXT, SuggestionTable
@@ -109,9 +110,24 @@ _SETTINGS_WIDTH = 340
 _SELECT_HINT = "Select a suggestion to see its details and patch."
 BLOCKER_COLUMNS = ("Type", "Source", "Sink", "Variable", "Origin")
 # the suggestions the blocker resolution added: marked in the table (suggestion_table.AGENT_APPROVED_COLOR)
-AGENT_APPROVED_HINT = (
+AGENT_APPROVED_HINT = "Marked (agent-approved): added by the Blocker Resolution, resting on an LLM agent's assumption."
+AGENT_APPROVED_TOOLTIP = (
     "Marked (agent-approved): added by the Blocker Resolution. They rest on an LLM agent's assumption, not on "
     "DiscoPoP's analysis; Autotuning and Execute use them like the others until you withdraw them there."
+)
+NO_STATES_TOOLTIP = (
+    "'no_states' ignores the profiler's callpath state markers, which also reclassifies the affected "
+    "dependencies from dynamic to static. Re-running detection in either mode replaces the existing "
+    "suggestions."
+)
+PATTERN_DETECTION_HELP = (
+    "Finds parallelization suggestions in the profiling data. Measuring hotspots first restricts the analysis to the "
+    "hot parts of the program and speeds it up significantly.\n\n"
+    "Unsure suggestions: loops that only a dependency between iterations keeps from being suggested are written to "
+    "explorer/unsure_suggestions.json; the Blocker Resolution stage hands them to an LLM agent.\n\n"
+    + NO_STATES_TOOLTIP
+    + "\n\n"
+    + AGENT_APPROVED_TOOLTIP
 )
 AGENT_APPROVED_DETAIL = (
     "Suggestions marked agent-approved were added by the Blocker Resolution: an LLM agent resolved the blockers that "
@@ -165,7 +181,7 @@ class PatternDetectionPanel(Panel):
         self.header = widgets.PanelHeader(
             "Pattern Detection",
             "Finds parallelization suggestions in the profiling data.",
-            [self.run_button],
+            [text_help_button(self, "Pattern Detection", PATTERN_DETECTION_HELP), self.run_button],
         )
 
         self.console = self.make_console()
@@ -216,8 +232,7 @@ class PatternDetectionPanel(Panel):
         card = widgets.FormSection("Hotspots")
         card.add_widget(
             widgets.error_label("No hotspot detection results available."),
-            "Pattern detection restricts its analysis to the hot parts of the program when hotspot information is "
-            "available; measuring hotspots first can speed this step up significantly.",
+            "Measuring hotspots first restricts the analysis to the hot parts: much faster.",
         )
         self.goto_hotspot_button = widgets.create_button("Go to Hotspots", lambda: self.tabs.show_tab(TAB_HOTSPOT))
         card.add_widget(widgets.hbox(self.goto_hotspot_button, None))
@@ -260,12 +275,6 @@ class PatternDetectionPanel(Panel):
 
         detection = widgets.FormSection("Detection")
         detection.add_row("Pattern types:", widgets.hbox(*pattern_row, None))
-        detection.add_row(
-            "Blocker resolution:",
-            self.unsure_check,
-            "Needed by the Blocker Resolution tab; adds the unsure suggestions to the result of this run.",
-        )
-        detection.add_row("Threads:", self.jobs_selector, "auto = unlimited; custom counts can be typed.")
 
         self.mode_buttons: Dict[str, QRadioButton] = {}
         mode_group = QButtonGroup(self)
@@ -282,15 +291,25 @@ class PatternDetectionPanel(Panel):
             "The explorer opens the graphs in a window of its own; this window stays responsive while it runs."
         )
         advanced = widgets.FormSection()
+        advanced.add_row("Threads:", self.jobs_selector, "auto = unlimited; custom counts can be typed.")
         advanced.add_row(
-            "Dependency data:",
-            mode_column,
-            "'no_states' ignores the profiler's callpath state markers, which also reclassifies the affected "
-            "dependencies from dynamic to static. Re-running detection in either mode replaces the existing "
-            "suggestions.",
+            "Blocker resolution:",
+            self.unsure_check,
+            "Needed by the Blocker Resolution tab.",
         )
-        advanced.add_widget(self.visualize_check, "The graphs open in a window of their own.")
-        self.advanced = widgets.CollapsibleSection("Advanced", advanced, summary="dependency data, graph visualization")
+        advanced.add_row("Dependency data:", mode_column, "no_states ignores the callpath state markers.")
+        for button in self.mode_buttons.values():
+            button.setToolTip(NO_STATES_TOOLTIP)
+        advanced.add_widget(self.visualize_check)
+        self.advanced = widgets.CollapsibleSection(
+            "Advanced", advanced, summary="threads, unsure suggestions, dependency data"
+        )
+        self.advanced.set_summary_provider(self._advanced_summary)
+        self.jobs_selector.editTextChanged.connect(lambda _text: self.advanced.refresh_summary())
+        self.unsure_check.toggled.connect(lambda _checked: self.advanced.refresh_summary())
+        self.visualize_check.toggled.connect(lambda _checked: self.advanced.refresh_summary())
+        for button in self.mode_buttons.values():
+            button.toggled.connect(lambda _checked: self.advanced.refresh_summary())
 
         column = QWidget()
         column_layout = QVBoxLayout(column)
@@ -300,6 +319,19 @@ class PatternDetectionPanel(Panel):
         column_layout.addWidget(self.hotspot_hint)
         column_layout.addWidget(self.advanced)
         return column
+
+    def _advanced_summary(self) -> str:
+        """The settings inside the collapsed section that differ from their defaults."""
+        parts = []
+        if self.jobs_selector.value() != widgets.THREAD_AUTO:
+            parts.append(f"{self.jobs_selector.value()} threads")
+        if not self.unsure_check.isChecked():
+            parts.append("unsure suggestions off")
+        if self.mode_buttons[NO_STATES_DETECTION_MODE].isChecked():
+            parts.append("no_states")
+        if self.visualize_check.isChecked():
+            parts.append("graph visualization")
+        return ", ".join(parts) if parts else "all defaults"
 
     def _build_results(self) -> QWidget:
         self.detail_title = widgets.heading_label("")
@@ -359,6 +391,7 @@ class PatternDetectionPanel(Panel):
 
         # the suggestions the blocker resolution added are marked in the table; the line says what the marker means
         self.agent_approved_hint = widgets.caption_label(AGENT_APPROVED_HINT)
+        self.agent_approved_hint.setToolTip(AGENT_APPROVED_TOOLTIP)
         self.agent_approved_hint.setVisible(False)
         listing = QWidget()
         listing_layout = QVBoxLayout(listing)
