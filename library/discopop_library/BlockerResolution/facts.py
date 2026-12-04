@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Union
 
-from discopop_library.BlockerResolution.unsure import Blocker, Location, UnsureSuggestion
+from discopop_library.BlockerResolution.unsure import Blocker, CallChain, Location, UnsureSuggestion
 
 # lines shown around a blocker's statement outside the loop
 CONTEXT_LINES = 6
@@ -132,6 +132,58 @@ def numbered(lines: List[str], first: int, last: int) -> str:
     return "\n".join(str(n).rjust(width) + " | " + lines[n - 1] for n in range(first, last + 1))
 
 
+# a longer function name is shown with its parameter lists left out
+MAX_FUNCTION_NAME = 100
+
+
+def function_name(name: str) -> str:
+    """the name of a function as the prompt shows it: a demangled name longer than MAX_FUNCTION_NAME with its
+    parameter lists as "(...)", e.g. ``A<B<int> >::f(...) const`` (template signatures run to hundreds of
+    characters). get_side_effects also finds a function by its name without the parameters."""
+    if len(name) <= MAX_FUNCTION_NAME or name.startswith("_Z"):
+        return name
+    shortened: List[str] = []
+    depth = 0
+    empty = True
+    for character in name:
+        if character == "(":
+            if depth == 0:
+                empty = True
+            else:
+                empty = False
+            depth += 1
+        elif character == ")" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                # an empty list stays, e.g. that of operator()
+                shortened.append("()" if empty else "(...)")
+        elif depth == 0:
+            shortened.append(character)
+        else:
+            empty = False
+    return "".join(shortened)
+
+
+def describe_calls(ends: List[str], chain: CallChain, files: SourceFiles) -> List[str]:
+    """how the loop reaches the statements at ends outside it, as list items; none for ends inside the loop"""
+    if chain is None:
+        return []
+    named = " and ".join("`" + end + "`" for end in ends)
+    if not chain:
+        return ["- DiscoPoP knows no chain of calls from the loop to " + named + "."]
+    lines = ["- The loop reaches " + named + " through these calls:"]
+    for call in chain:
+        lines.append(
+            "  - `"
+            + files.where(call.line)
+            + "` calls `"
+            + function_name(call.function)
+            + "`"
+            + (" (defined at `" + files.where(call.definition) + "`)" if call.definition is not None else "")
+        )
+    return lines
+
+
 def describe_blocker(index: int, blocker: Blocker, files: SourceFiles) -> str:
     source = files.where(blocker.source)
     sink = files.where(blocker.sink)
@@ -150,6 +202,11 @@ def describe_blocker(index: int, blocker: Blocker, files: SourceFiles) -> str:
     ]
     if blocker.sink != blocker.source:
         lines.append("- `" + sink + "`: `" + files.line_text(blocker.sink) + "`")
+    if blocker.sink_calls == blocker.source_calls:
+        lines += describe_calls([source] if source == sink else [source, sink], blocker.source_calls, files)
+    else:
+        lines += describe_calls([source], blocker.source_calls, files)
+        lines += describe_calls([sink], blocker.sink_calls, files)
     lines.append(
         "- " + _ORIGIN_WORDS.get(blocker.origin, blocker.origin).capitalize() + ". If such a line calls a function, "
         "the access may happen inside the called function."

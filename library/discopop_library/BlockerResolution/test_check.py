@@ -19,7 +19,7 @@ from typing import Any, Optional
 import pytest
 
 from discopop_library.BlockerResolution.answers import AnswerError, Justification, parse_check_answer
-from discopop_library.BlockerResolution.facts import SourceFiles, header_start
+from discopop_library.BlockerResolution.facts import SourceFiles, describe_blocker, function_name, header_start
 from discopop_library.BlockerResolution.modes import ladder, mode_of_approval, mode_of_record, review_proof_rule_text
 from discopop_library.BlockerResolution.check import (
     STATE_APPROVED,
@@ -47,7 +47,7 @@ from discopop_library.BlockerResolution.conftest import (
     json_answer,
     with_line_before,
 )
-from discopop_library.BlockerResolution.unsure import Location
+from discopop_library.BlockerResolution.unsure import Blocker, Call, Location
 from discopop_library.BlockerResolution.workspace import ProjectChanged, ProjectGuard
 
 
@@ -335,6 +335,76 @@ def test_the_prompt_states_facts_and_proposes_no_fix(project: Project) -> None:
     assert "private(state" not in prompt
     # correctness only: profitability is measured later, with production inputs
     assert "Speedup is not your question" in prompt
+
+
+def _blocker(source: Location, sink: Location, **chains: Any) -> Blocker:
+    return Blocker("RAW", source, sink, "dynamic", (), **chains)
+
+
+def test_a_blocker_shows_how_the_loop_reaches_its_statements(project: Project) -> None:
+    """two calls: the loop's line 9 calls draw (code.cpp:2), which calls next at line 3 (code.cpp:4)"""
+    chain = (
+        Call(Location(1, 9), "draw(unsigned int)", Location(1, 2)),
+        Call(Location(1, 3), "next()", Location(1, 4)),
+    )
+    text = describe_blocker(
+        1, _blocker(Location(1, 4), Location(1, 4), source_calls=chain, sink_calls=chain), project.files
+    )
+    assert (
+        "- The loop reaches `code.cpp:4` through these calls:\n"
+        "  - `code.cpp:9` calls `draw(unsigned int)` (defined at `code.cpp:2`)\n"
+        "  - `code.cpp:3` calls `next()` (defined at `code.cpp:4`)\n"
+    ) in text
+
+
+def test_ends_with_the_same_chain_share_it_and_others_get_their_own(project: Project) -> None:
+    chain = (Call(Location(1, 9), "draw()", Location(1, 2)),)
+    both = describe_blocker(
+        1, _blocker(Location(1, 3), Location(1, 4), source_calls=chain, sink_calls=chain), project.files
+    )
+    assert both.count("through these calls") == 1
+    assert "The loop reaches `code.cpp:3` and `code.cpp:4` through these calls" in both
+    # the sink inside the loop: no chain; the source without a known one
+    apart = describe_blocker(1, _blocker(Location(1, 3), Location(1, 8), source_calls=()), project.files)
+    assert "- DiscoPoP knows no chain of calls from the loop to `code.cpp:3`." in apart
+    assert "through these calls" not in apart
+    # without chains (ends inside the loop, or an older explorer): nothing is said about calls
+    assert (
+        "calls"
+        not in describe_blocker(1, _blocker(Location(1, 8), Location(1, 8)), project.files).split(
+            "If such a line calls"
+        )[0]
+    )
+
+
+NODE = "OctreeNode<BaseCell<true, true, false, false> >"
+
+
+@pytest.mark.parametrize(
+    "name, shown",
+    [
+        ("draw(unsigned int)", "draw(unsigned int)"),
+        (
+            "BarnesHutBase<BaseCell<true, true, false, false> >::find_target_neuron(KernelBase const&, " + NODE + "*)",
+            "BarnesHutBase<BaseCell<true, true, false, false> >::find_target_neuron(...)",
+        ),
+        (
+            "B<int>::get_nodes("
+            + NODE
+            + "*, double, bool)::{lambda("
+            + NODE
+            + "*)#1}::operator()("
+            + NODE
+            + "*) const",
+            "B<int>::get_nodes(...)::{lambda(...)#1}::operator()(...) const",
+        ),
+        # a mangled name cannot be shortened
+        ("_ZN17ProbabilityPicker11pick_target" + "I" * 100, "_ZN17ProbabilityPicker11pick_target" + "I" * 100),
+    ],
+    ids=["short", "method", "lambda", "mangled"],
+)
+def test_long_function_names_are_shown_without_their_parameters(name: str, shown: str) -> None:
+    assert function_name(name) == shown
 
 
 ROUNDING_APPROVAL = json_answer(**approval(result_differences="rounding"))

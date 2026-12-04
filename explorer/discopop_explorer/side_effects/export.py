@@ -188,7 +188,7 @@ def build_export(
     with stage("Collecting facts of the functions", 6, total=6):
         ast_facts = _AstFacts(ast_helper, files, pet_functions)
         ast_facts.file_ids_of_functions = file_ids
-        display_names = _demangle([str(f.name) for f in pet_functions])
+        display_names = demangle([str(f.name) for f in pet_functions])
         functions: List[Function] = []
         for function in progress(pet_functions, desc="Functions"):
             facts = ast_facts.function_facts(function)
@@ -489,7 +489,7 @@ def _static_callees(pet: PEGraphX, function: FunctionNode) -> List[str]:
     return sorted(callees)
 
 
-def _demangle(names: Iterable[str]) -> Dict[str, str]:
+def demangle(names: Iterable[str]) -> Dict[str, str]:
     """Demangled names, as far as a c++filt is available; one call for all."""
     mangled = sorted({name for name in names if name.startswith("_Z")})
     tool = shutil.which("llvm-cxxfilt") or shutil.which("c++filt")
@@ -637,7 +637,7 @@ class _AstFacts:
         # base names of the profiled functions, e.g. "operator[]" of std::vector in a system header
         for f in pet_functions:
             self.defined_function_names.add(_base_name(str(f.name)))
-        for readable in _demangle([str(f.name) for f in pet_functions]).values():
+        for readable in demangle([str(f.name) for f in pet_functions]).values():
             self.defined_function_names.add(_base_name(readable))
         graph = ast_helper.get_ast_graph() if ast_helper is not None else None
         if graph is None:

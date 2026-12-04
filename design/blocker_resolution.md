@@ -311,6 +311,19 @@ Each blocker is described as: "RAW dependency: in one iteration, the statement a
 lines, the data involved and its origin (observed during profiling, or reported by
 the static analysis). If a line calls a function, the access may happen inside it.
 
+A blocker statement outside the loop comes with the **chain of calls** through which
+the loop reaches it: the shortest one in the static call graph of the PET, of at
+most 8 calls, each with the line of the call and the called function (where its
+definition starts), or the note that DiscoPoP knows none. The explorer writes it
+(`classes/patterns/blocker_call_paths.py`, `source_calls` / `sink_calls`), as only
+it has the call graph with the lines of the calls; an output of an older explorer
+has none, and the prompt then says nothing about calls. Only the chains to the
+blockers are given, not the functions the loop calls: the profile found no
+dependency between iterations in the others. Their size does not grow with the
+project (relearn: 1 to 5 calls), unlike the side effects of everything the loop
+reaches (up to 160k tokens on relearn); those stay behind `get_side_effects`, which
+the prompt points to for the functions on the chains.
+
 ### 5.3 Prompt rules
 
 **What counts as correct.** The same results as the sequential program in exact

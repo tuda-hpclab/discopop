@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from discopop_library.BlockerResolution.unsure import Location, group_duplicates, load_unsure_suggestions
+from discopop_library.BlockerResolution.unsure import Call, Location, group_duplicates, load_unsure_suggestions
 
 
 def _load_end(tmp_path: Path, region: Optional[Dict[str, Any]]) -> Location:
@@ -120,8 +120,49 @@ def test_instances_of_a_loop_are_one_group(tmp_path: Path) -> None:
                 }
             ]
         },
+        {
+            "blockers": [
+                {
+                    "type": "RAW",
+                    "source_line": "1:76",
+                    "sink_line": "1:75",
+                    "origin": "static",
+                    "accesses": [{"variable": "sum_probabilities", "memory_region": "S1"}],
+                    "source_calls": [],
+                }
+            ]
+        },
     ],
-    ids=["location", "end", "pattern", "clauses", "notes", "blocker_origin", "blocker_variable"],
+    ids=["location", "end", "pattern", "clauses", "notes", "blocker_origin", "blocker_variable", "blocker_calls"],
 )
 def test_suggestions_whose_prompts_differ_are_checked_apart(tmp_path: Path, changes: Dict[str, Any]) -> None:
     assert _groups(tmp_path, _instance(261), _instance(262, **changes), _instance(263)) == [[261, 263], [262]]
+
+
+def test_the_chains_of_calls_are_read(tmp_path: Path) -> None:
+    blocker = {
+        "type": "RAW",
+        "source_line": "2:7",
+        "sink_line": "1:76",
+        "origin": "dynamic",
+        "accesses": [],
+        "source_calls": [
+            {"line": "1:76", "function": "draw(unsigned int)", "definition": "2:11"},
+            {"line": "2:11", "function": "next_random()", "definition": "2:7"},
+        ],
+    }
+    unknown = dict(blocker, source_calls=None)
+    (tmp_path / "explorer").mkdir()
+    (tmp_path / "explorer" / "unsure_suggestions.json").write_text(
+        json.dumps({"format_version": 1, "suggestions": [_instance(1, blockers=[blocker, unknown])]})
+    )
+    [suggestion] = load_unsure_suggestions(str(tmp_path))
+    known, without = suggestion.blockers
+    assert known.source_calls == (
+        Call(Location(1, 76), "draw(unsigned int)", Location(2, 11)),
+        Call(Location(2, 11), "next_random()", Location(2, 7)),
+    )
+    # the sink inside the loop has no entry
+    assert known.sink_calls is None
+    # an end outside the loop without a known chain
+    assert without.source_calls == ()

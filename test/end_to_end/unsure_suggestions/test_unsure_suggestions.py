@@ -19,10 +19,14 @@ from test.end_to_end.pipeline import _environment, _run, build_and_profile
 
 HERE = Path(__file__).parent
 
-APPEND_LOOP = 17
-RANDOM_LOOP = 21
-INDEPENDENT_LOOP = 25
-REDUCTION_LOOP = 29
+APPEND_LOOP = 19
+RANDOM_LOOP = 23
+INDEPENDENT_LOOP = 27
+REDUCTION_LOOP = 31
+# draw (line 11) calls next_random (lines 6-9), which advances the generator's state; the PET starts a function at
+# the first line of its body
+DRAW_LINE = 11
+NEXT_RANDOM_BODY = 7
 
 
 def _line(location: str) -> int:
@@ -88,8 +92,27 @@ class TestUnsureSuggestions(unittest.TestCase):
     def test_the_region_covers_the_whole_loop(self) -> None:
         [append_loop] = self._unsure_at(APPEND_LOOP)
         [random_loop] = self._unsure_at(RANDOM_LOOP)
-        self.assertEqual((append_loop["region"]["start_line"], append_loop["region"]["end_line"]), (17, 19))
-        self.assertEqual((random_loop["region"]["start_line"], random_loop["region"]["end_line"]), (21, 23))
+        self.assertEqual((append_loop["region"]["start_line"], append_loop["region"]["end_line"]), (19, 21))
+        self.assertEqual((random_loop["region"]["start_line"], random_loop["region"]["end_line"]), (23, 25))
+
+    def test_the_calls_to_a_blocker_outside_the_loop_are_given(self) -> None:
+        """the loop calls draw, which calls next_random, whose statements are the blocker"""
+        [random_loop] = self._unsure_at(RANDOM_LOOP)
+        outside = [b for b in random_loop["blockers"] if "source_calls" in b or "sink_calls" in b]
+        self.assertTrue(outside, random_loop["blockers"])
+        for blocker in outside:
+            for role in ("source", "sink"):
+                calls = blocker.get(role + "_calls")
+                if calls is None:
+                    continue
+                self.assertEqual([_line(c["line"]) for c in calls], [RANDOM_LOOP + 1, DRAW_LINE], calls)
+                self.assertEqual([c["function"].split("(")[0] for c in calls], ["draw", "next_random"], calls)
+                self.assertEqual(_line(calls[-1]["definition"]), NEXT_RANDOM_BODY, calls)
+        # the ends inside a loop have no chain
+        [append_loop] = self._unsure_at(APPEND_LOOP)
+        for blocker in append_loop["blockers"]:
+            self.assertNotIn("source_calls", blocker)
+            self.assertNotIn("sink_calls", blocker)
 
     def test_parallelizable_loops_are_suggestions_not_unsure(self) -> None:
         do_all_lines = {_line(p["start_line"]) for p in self.with_unsure["patterns"]["do_all"]}

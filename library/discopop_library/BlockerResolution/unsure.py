@@ -49,6 +49,31 @@ class Access:
 
 
 @dataclass(frozen=True)
+class Call:
+    """a step of the chain of calls from a loop to a blocker statement outside it: the call at ``line`` of
+    ``function``, whose definition starts at ``definition`` (the first line of its body)"""
+
+    line: Optional[Location]
+    function: str
+    definition: Optional[Location]
+
+
+# the chain of calls to a blocker end: None for an end inside the loop (or an explorer which wrote no chains), () for
+# an end outside the loop which DiscoPoP knows no chain to
+CallChain = Optional[Tuple[Call, ...]]
+
+
+def _chain(data: Dict[str, Any], key: str) -> CallChain:
+    if key not in data:
+        return None
+    return tuple(
+        Call(Location.parse(c.get("line")), str(c.get("function") or "?"), Location.parse(c.get("definition")))
+        for c in data.get(key) or []
+        if isinstance(c, dict)
+    )
+
+
+@dataclass(frozen=True)
 class Blocker:
     """dependencies between iterations of the loop with the same type, ends and origin"""
 
@@ -57,6 +82,9 @@ class Blocker:
     sink: Optional[Location]
     origin: str
     accesses: Tuple[Access, ...]
+    # how the loop reaches its ends outside it (explorer: blocker_call_paths)
+    source_calls: CallChain = None
+    sink_calls: CallChain = None
 
     @staticmethod
     def from_dict(data: Dict[str, Any]) -> "Blocker":
@@ -69,6 +97,8 @@ class Blocker:
                 Access(a.get("variable"), a.get("memory_region"), bool(a.get("element_access", False)))
                 for a in data.get("accesses", [])
             ),
+            source_calls=_chain(data, "source_calls"),
+            sink_calls=_chain(data, "sink_calls"),
         )
 
 
@@ -99,7 +129,15 @@ def shown_facts(suggestion: UnsureSuggestion) -> Tuple[Any, ...]:
         suggestion.end,
         suggestion.pragma,
         tuple(
-            (b.type, b.source, b.sink, b.origin, tuple((a.variable, a.element_access) for a in b.accesses))
+            (
+                b.type,
+                b.source,
+                b.sink,
+                b.origin,
+                tuple((a.variable, a.element_access) for a in b.accesses),
+                b.source_calls,
+                b.sink_calls,
+            )
             for b in suggestion.blockers
         ),
         json.dumps([suggestion.data.get(key) for key in _SHOWN_DATA], sort_keys=True, default=str),
