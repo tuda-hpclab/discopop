@@ -268,7 +268,15 @@ class CeilingSearch:
         if b in self.exclusions.get(a, ()) or a in self.exclusions.get(b, ()):
             return False
         ra, rb = self._region(a), self._region(b)
-        if ra is None or rb is None or ra.file_id != rb.file_id:
+        if ra is None or rb is None:
+            return True
+        # nested through calls: one region runs inside a function only the other one calls (LULESH: 781 and 795 run
+        # inside 776's loop), the same nested parallel region as an inner loop, just in another function
+        if (rb.function is not None and rb.function in ra.exclusive_callees) or (
+            ra.function is not None and ra.function in rb.exclusive_callees
+        ):
+            return False
+        if ra.file_id != rb.file_id:
             return True
         if ra.start_line == rb.start_line:
             return False

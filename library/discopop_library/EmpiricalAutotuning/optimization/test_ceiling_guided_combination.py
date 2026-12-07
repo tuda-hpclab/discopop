@@ -218,6 +218,19 @@ def test_compatibility_exclusion_nesting_and_same_start_line() -> None:
     assert compatible(4, [1])
 
 
+def test_regions_nested_through_calls_are_not_combined() -> None:
+    import dataclasses
+
+    outer = dataclasses.replace(_region(1, 0.3, 10, 50), function="1:5", exclusive_callees=frozenset({"2:100"}))
+    inner = dataclasses.replace(_region(2, 0.2, 110, 120, file_id=2), function="2:100")
+    other = dataclasses.replace(_region(3, 0.1, 200, 210, file_id=2), function="2:190")
+    world = _World({}, regions={1: outer, 2: inner, 3: other}, candidates=[1, 2, 3])
+    compatible = world.search._compatible
+    assert not compatible(2, [1])
+    assert not compatible(1, [2])
+    assert compatible(3, [1])
+
+
 def test_pool_never_contains_regions_nested_in_the_accepted_set() -> None:
     regions = {1: _region(1, 0.4, 10, 50), 2: _region(2, 0.2, 20, 30), 3: _region(3, 0.1, 100, 120)}
     world = _World({}, regions=regions, candidates=[1, 2, 3])
