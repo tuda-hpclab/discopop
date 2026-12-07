@@ -62,7 +62,8 @@ read, and always work on this project:
   pick one of several): the data the function was observed to read and write
   outside of itself, including through the functions it calls, with the kind of
   each (global, parameter, other) and the lines of the accesses. Use it for the
-  functions called on the blocker lines.
+  functions on the chains of calls given with the blockers and for those called on
+  the blocker lines.
 - `explain_parallelization` (a file and lines): why DiscoPoP did or did not
   suggest a parallelization for these lines, with the dependencies.
 

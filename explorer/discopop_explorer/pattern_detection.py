@@ -265,7 +265,7 @@ class PatternDetectorX(object):
 
         # last: building them allocates their pattern ids, which therefore follow those of all suggestions
         if self.unsure_suggestions is not None:
-            self.unsure_suggestions.build()
+            self.unsure_suggestions.build(self.pet)
 
         return res
 

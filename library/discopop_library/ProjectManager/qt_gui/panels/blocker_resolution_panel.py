@@ -932,7 +932,9 @@ class BlockerResolutionPanel(LlmAgentPanel):
             self.patch_combo.addItems(
                 ["file " + f for f in view.approved_patch_files(self.arguments.dot_dp, suggestion_id)]
             )
-            self.transcript_combo.addItems(view.transcript_files(self.arguments.dot_dp, suggestion_id))
+            self.transcript_combo.addItems(
+                view.transcript_files(self.arguments.dot_dp, view.transcript_id(suggestion_id, record) or "")
+            )
         self._show_patch()
         self._show_transcript()
         self._update_publish_buttons()
@@ -951,6 +953,9 @@ class BlockerResolutionPanel(LlmAgentPanel):
         if suggestion_id is None and not self._records:
             self.transcript_view.set_code("(no results yet: run the blocker resolution)")
             return
+        record = self._records.get(suggestion_id) if suggestion_id is not None else None
         self.transcript_view.set_code(
-            view.transcript_text(self.arguments.dot_dp, suggestion_id, self.transcript_combo.currentText())
+            view.transcript_text(
+                self.arguments.dot_dp, view.transcript_id(suggestion_id, record), self.transcript_combo.currentText()
+            )
         )

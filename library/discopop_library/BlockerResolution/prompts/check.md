@@ -64,9 +64,10 @@ instructions.
 ## Where you work
 
 The current directory is a copy of the project; paths are relative to it. You can
-read and change files in it, but do not run commands. For an approval, the loop must
-be directly preceded by `#pragma omp parallel for ...` and its header line must stay
-unchanged; that is how DiscoPoP finds the loop. Everything else (the clauses, other
+read and change files in it, but do not run commands. For an approval, the line
+holding the loop's `for` must be directly preceded by `#pragma omp parallel for ...`,
+and the loop's header (all its lines, if it spans several) must stay unchanged; that
+is how DiscoPoP finds the loop. Everything else (the clauses, other
 OpenMP constructs, the loop body and the code it calls) you may change as point 4
 describes, within the scope below. For a rejection or "unsure", change nothing.
 
