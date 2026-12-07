@@ -202,3 +202,96 @@ def test_the_mark_does_not_survive_into_the_next_run(
     scripts.codes["execute.sh"] = 0
     configuration.execute(arguments, timeout=100.0, thread_count=2, deadline=1030.0)
     assert not configuration.budget_exhausted
+
+
+# -- the slow cap of a timed run (-A 7) ----------------------------------------------------------------------------
+
+
+def _execute_timeouts(scripts: _Scripts) -> List[Optional[float]]:
+    return [c.timeout for c in scripts.calls if c.script_name == "execute.sh"]
+
+
+def test_the_slow_cap_bounds_the_execution_and_not_the_build(
+    arguments: AutotunerArguments, scripts: _Scripts, tmp_path: Any
+) -> None:
+    configuration = _configuration(tmp_path)
+    configuration.execute(arguments, timeout=100.0, thread_count=2, slow_cap=12.0)
+    assert [(c.script_name, c.timeout) for c in scripts.calls] == [("compile.sh", None), ("execute.sh", 12.0)]
+    assert not configuration.stopped_slow and not configuration.budget_exhausted
+
+
+def test_the_slow_cap_does_not_bound_the_validation(
+    arguments: AutotunerArguments, scripts: _Scripts, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    seen: Dict[str, Any] = {}
+
+    def validation(*_a: Any, **kwargs: Any) -> _Validation:
+        seen.update(kwargs)
+        return scripts.validation
+
+    monkeypatch.setattr(code_configuration_module, "run_validation_phase", validation)
+    _configuration(tmp_path).execute(arguments, timeout=100.0, thread_count=2, slow_cap=12.0)
+    assert seen["timeout_validation"] == 100.0
+
+
+def test_the_smaller_of_the_normal_timeout_and_the_slow_cap_wins(
+    arguments: AutotunerArguments, scripts: _Scripts, tmp_path: Any
+) -> None:
+    _configuration(tmp_path).execute(arguments, timeout=5.0, thread_count=2, slow_cap=12.0)
+    assert _execute_timeouts(scripts) == [5.0]
+
+
+def test_the_slow_cap_applies_to_each_repetition_and_the_deadline_is_shared(
+    arguments: AutotunerArguments, scripts: _Scripts, tmp_path: Any
+) -> None:
+    arguments.execution_repetitions = 3
+    # the cap is handed to execute_configuration, which applies the timeout to every repetition: not 3 x, not 1/3
+    _configuration(tmp_path).execute(arguments, timeout=100.0, thread_count=2, slow_cap=12.0)
+    assert _execute_timeouts(scripts) == [12.0]
+    scripts.calls.clear()
+    # a deadline of 30 s shared by three repetitions leaves 10 s each: the budget is the binding limit
+    configuration = _configuration(tmp_path)
+    scripts.codes["execute.sh"] = 124
+    configuration.execute(arguments, timeout=100.0, thread_count=2, deadline=1030.0, slow_cap=12.0)
+    assert _execute_timeouts(scripts) == [10.0]
+    assert configuration.budget_exhausted and not configuration.stopped_slow
+
+
+def test_a_run_stopped_by_the_slow_cap_is_marked_and_is_no_budget_stop(
+    arguments: AutotunerArguments, scripts: _Scripts, tmp_path: Any
+) -> None:
+    scripts.codes["execute.sh"] = 124
+    configuration = _configuration(tmp_path)
+    configuration.execute(arguments, timeout=100.0, thread_count=2, deadline=1300.0, slow_cap=12.0)
+    assert configuration.stopped_slow and not configuration.budget_exhausted
+    assert configuration.execution_result is not None and configuration.execution_result.return_code == 124
+
+
+def test_the_budget_cap_wins_over_the_slow_cap_when_it_is_smaller(
+    arguments: AutotunerArguments, scripts: _Scripts, tmp_path: Any
+) -> None:
+    scripts.codes["execute.sh"] = 124
+    configuration = _configuration(tmp_path)
+    configuration.execute(arguments, timeout=100.0, thread_count=2, deadline=1005.0, slow_cap=12.0)
+    assert configuration.budget_exhausted and not configuration.stopped_slow
+
+
+def test_a_run_stopped_by_the_smaller_normal_timeout_is_not_slow(
+    arguments: AutotunerArguments, scripts: _Scripts, tmp_path: Any
+) -> None:
+    scripts.codes["execute.sh"] = 124
+    configuration = _configuration(tmp_path)
+    configuration.execute(arguments, timeout=5.0, thread_count=2, slow_cap=12.0)
+    assert not configuration.stopped_slow and not configuration.budget_exhausted
+
+
+def test_the_slow_mark_does_not_survive_into_the_next_run(
+    arguments: AutotunerArguments, scripts: _Scripts, tmp_path: Any
+) -> None:
+    scripts.codes["execute.sh"] = 124
+    configuration = _configuration(tmp_path)
+    configuration.execute(arguments, timeout=100.0, thread_count=2, slow_cap=12.0)
+    assert configuration.stopped_slow
+    scripts.codes["execute.sh"] = 0
+    configuration.execute(arguments, timeout=100.0, thread_count=2, slow_cap=12.0)
+    assert not configuration.stopped_slow

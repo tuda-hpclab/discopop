@@ -40,6 +40,9 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from discopop_library.ProjectManager.plots import mode_style
 from discopop_library.ProjectManager.plots.data import best_so_far
 
+# status of a measurement the -A 7 search stopped for being slower than the accepted set (event key ``stopped_slow``)
+STOPPED_SLOW_STATUS = "stopped_slow"
+
 
 @dataclass
 class Measurement:
@@ -47,7 +50,7 @@ class Measurement:
     suggestions: List[int]
     speedup: Optional[float]
     runtime: Optional[float]
-    status: str  # "valid" | "invalid" | "failed" | "not_applied"
+    status: str  # "valid" | "invalid" | "failed" | "not_applied" | "stopped_slow"
     generation: Optional[int]
     # Requested suggestions that never reached the code. When non-empty the search
     # step carries no measurement at all: the configuration was skipped because its
@@ -57,6 +60,12 @@ class Measurement:
     # at the search's thread count, and for unlimited threads.
     amdahl_ceiling: Optional[float] = None
     amdahl_limit: Optional[float] = None
+
+    @property
+    def stopped_slow(self) -> bool:
+        """Stopped by the -A 7 slow cap: slower than the accepted set. ``runtime`` is a lower bound and ``speedup``
+        an upper bound; not a failure (``status`` is ``stopped_slow``, never ``invalid``)."""
+        return self.status == STOPPED_SLOW_STATUS
 
     @property
     def application_failed(self) -> bool:
@@ -104,6 +113,8 @@ class CeilingBatch:
     checks_before: int = 0
     # the runtime came from the earlier timed run of the same suggestions (``index`` names that run's measurement)
     cached: bool = False
+    # the run was stopped for being slower than the accepted set: no measured speedup, the batch did not improve
+    stopped_slow: bool = False
 
 
 # decision of a timed batch -> (label, colour, marker); colours are the state colours of the other charts plus
@@ -167,11 +178,15 @@ class ProgressModel:
                     suggestions=[int(s) for s in event.get("suggestions", [])],
                     speedup=event.get("speedup"),
                     runtime=event.get("runtime"),
-                    status=mode_style.autotuner_status(
-                        int(event.get("return_code", 0)),
-                        bool(event.get("valid", False)),
-                        bool(event.get("tsan", False)),
-                        application_failed=application_failed,
+                    status=(
+                        STOPPED_SLOW_STATUS
+                        if event.get("stopped_slow") and not application_failed
+                        else mode_style.autotuner_status(
+                            int(event.get("return_code", 0)),
+                            bool(event.get("valid", False)),
+                            bool(event.get("tsan", False)),
+                            application_failed=application_failed,
+                        )
                     ),
                     generation=event.get("generation"),
                     failed_suggestions=failed_suggestions,
@@ -236,6 +251,7 @@ class ProgressModel:
                     suspects=[int(s) for s in event.get("suspects") or []],
                     checks_before=len(self.checks),
                     cached=bool(event.get("cached", False)),
+                    stopped_slow=bool(event.get("stopped_slow", False)),
                 )
             )
         elif kind == "ceiling_suspects":
@@ -370,6 +386,7 @@ class ProgressModel:
         compiles = [c for c in self.checks if c.kind == "compile"]
         excluded = self._excluded_by_reason()
         reused = sum(1 for b in self.batches if b.cached)
+        stopped = sum(1 for m in self.measurements if m.stopped_slow)
         excluded_text = (
             f"{sum(excluded.values())} ("
             + ", ".join(f"{n} {reason.replace('_', ' ')}" for reason, n in excluded.items())
@@ -387,7 +404,12 @@ class ProgressModel:
         return [
             self._ceiling_speedup_tile(),
             ("Budget used", self._budget_text()),
-            ("Timed runs", str(self._timed_runs()) + (f" (+{reused} reused)" if reused else "")),
+            (
+                "Timed runs",
+                str(self._timed_runs())
+                + (f" (+{reused} reused)" if reused else "")
+                + (f" ({stopped} stopped: too slow)" if stopped else ""),
+            ),
             ("Correctness runs (failed)", f"{len(correctness)} ({self.failed_checks('correctness')})"),
             ("Compile checks (failed)", f"{len(compiles)} ({self.failed_checks('compile')})"),
             ("Excluded", excluded_text),
@@ -559,7 +581,13 @@ def _render_ceiling(ax: Any, strip: Any, model: ProgressModel) -> None:
     # measurements no batch explains (the reference, the final re-run) keep their validity encoding
     xy_by_status: Dict[str, List[Tuple[float, float]]] = {}
     batch_measurement: Dict[int, Measurement] = {}
+    # runs stopped for being slower than the accepted set: (index, speedup at most, runtime at least)
+    stopped: List[Tuple[int, float, Optional[float]]] = []
     for m in model.measurements:
+        if m.stopped_slow:
+            if m.speedup is not None:
+                stopped.append((m.index, float(m.speedup), m.runtime))
+            continue
         if m.index in by_index:
             batch_measurement[m.index] = m
             continue
@@ -598,7 +626,10 @@ def _render_ceiling(ax: Any, strip: Any, model: ProgressModel) -> None:
         measured = batch.measured_speedup
         if measured is None and measurement is not None and measurement.status == "valid":
             measured = measurement.speedup
-        if measured is None:
+        if batch.stopped_slow:
+            # drawn as a stopped run (above), not as a batch without a measurement: it is not invalid
+            y = 0.0
+        elif measured is None:
             # no measurement (invalid run): drawn at the bottom edge once the axis is known, never as 0x
             invalid.append(batch)
             y = 0.0
@@ -632,6 +663,9 @@ def _render_ceiling(ax: Any, strip: Any, model: ProgressModel) -> None:
             zorder=3,
             label="predicted (Amdahl ceiling)",
         )
+    if stopped:
+        _mark_stopped_slow(ax, stopped)
+        heights += [y for _i, y, _r in stopped]
     labelled: Set[str] = set()
     for decision in DECISION_ORDER + tuple(d for d in points if d not in DECISION_ORDER):
         pts = points.get(decision)
@@ -695,6 +729,36 @@ def _render_ceiling(ax: Any, strip: Any, model: ProgressModel) -> None:
     mode_style.style_axes(ax)
     _render_check_strip(strip, model)
     _note_suspects(strip, model)
+
+
+def _mark_stopped_slow(ax: Any, stopped: List[Tuple[int, float, Optional[float]]]) -> None:
+    """Runs the search stopped for being slower than the accepted set: an open down triangle at the speedup the stop
+    time allows at most ("at most", the real run would be slower), labelled with the time they ran for."""
+    colour = mode_style.REFERENCE_COLOR
+    ax.scatter(
+        [i for i, _y, _r in stopped],
+        [y for _i, y, _r in stopped],
+        s=mode_style.AUTOTUNER_SCATTER_SIZE * 1.3,
+        marker="v",
+        facecolors="none",
+        edgecolors=colour,
+        linewidths=1.6,
+        zorder=5,
+        label="stopped: slower than accepted (at most)",
+    )
+    compact = ax.figure.get_figheight() < 5.0
+    for index, y, runtime in stopped:
+        if runtime is None:
+            continue
+        ax.annotate(
+            f"> {runtime:.0f}s" if compact else f"stopped: slower than accepted (> {runtime:.0f} s)",
+            xy=(index, y),
+            xytext=(0, -16),
+            textcoords="offset points",
+            ha="center",
+            fontsize=mode_style.ANNOTATION_SIZE - 3,
+            color=colour,
+        )
 
 
 def _mark_invalid_and_reused(

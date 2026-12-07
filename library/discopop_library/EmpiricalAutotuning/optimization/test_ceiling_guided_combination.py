@@ -31,11 +31,13 @@ from discopop_library.EmpiricalAutotuning.optimization.ceiling_guided_combinatio
     CeilingOutcome,
     CeilingSearch,
     CheckResult,
+    StoppedSlow,
 )
 from discopop_library.EmpiricalAutotuning.output.progress import (
     DebugStatEntry,
     ProgressList,
     ProgressReporter,
+    StoppedSlowEntry,
     set_active_reporter,
 )
 from discopop_library.HostpotLoader.HotspotType import HotspotType
@@ -97,6 +99,7 @@ class _World:
         compile_cost: float = 0.0,
         check_cost: float = 0.0,
         correctness_reference_s: float = 0.0,
+        slow_stops: bool = True,
     ) -> None:
         self.reporter = _Recorder()
         self.reporter.baseline(reference_runtime, True, THREADS)
@@ -105,6 +108,10 @@ class _World:
         self.compiled: List[List[int]] = []
         self.checked: List[List[int]] = []
         self.timed: List[List[int]] = []
+        # the slow cap every timed run was given, and the wall clock the world knows of each timed set
+        self.slow_caps: List[Optional[float]] = []
+        self._wall_clock: Dict[Tuple[int, ...], float] = {(): reference_runtime}
+        self._slow_stops = slow_stops
         self.timed_cost = timed_cost
         self.compile_cost = compile_cost
         self.check_cost = check_cost
@@ -120,6 +127,7 @@ class _World:
             compile_fn=self._compile,
             check_fn=self._check,
             measure_fn=self._measure,
+            wall_clock_fn=lambda ids: self._wall_clock.get(tuple(ids)),
             reference_runtime=reference_runtime,
             budget=budget,
             clock=self.clock,
@@ -143,10 +151,19 @@ class _World:
         ok = self._check_ok(ids)
         return CheckResult(ok, 0 if ok else 1)
 
-    def _measure(self, ids: Sequence[int]) -> Tuple[float, bool]:
+    def _measure(self, ids: Sequence[int], slow_cap: Optional[float] = None) -> Tuple[float, bool]:
         self.timed.append(list(ids))
-        self.clock.now += self.timed_cost
+        self.slow_caps.append(slow_cap)
         runtime, valid = self._runtime(ids)
+        if self._slow_stops and slow_cap is not None and runtime > slow_cap:
+            # what the wrapper does for a run the slow cap stopped: it ran for the cap, one marked entry
+            self.clock.now += min(self.timed_cost, slow_cap)
+            entry = StoppedSlowEntry((list(ids), slow_cap, 0, True, True, "", []))  # type: ignore[arg-type]
+            self.debug_stats.append(entry)
+            self.reporter.measurement(list(ids), slow_cap, 0, True, True, stopped_slow=True)
+            raise StoppedSlow(slow_cap)
+        self.clock.now += self.timed_cost
+        self._wall_clock[tuple(ids)] = runtime
         # what the wrapper does: one debug_stats entry, which is the measurement event
         self.debug_stats.append((list(ids), runtime, 0 if valid else 1, valid, True, "", []))
         self.reporter.measurement(list(ids), runtime, 0 if valid else 1, valid, True)
@@ -581,11 +598,11 @@ def test_keyboard_interrupt_ends_the_search_and_keeps_the_result() -> None:
     original = world._measure
     calls: List[int] = []
 
-    def interrupting(ids: Sequence[int]) -> Tuple[float, bool]:
+    def interrupting(ids: Sequence[int], slow_cap: Optional[float]) -> Tuple[float, bool]:
         calls.append(1)
         if len(calls) == 2:
             raise KeyboardInterrupt
-        return original(ids)
+        return original(ids, slow_cap)
 
     world.search.measure_fn = interrupting
     search = world.run()
@@ -729,10 +746,10 @@ def test_a_timed_run_stopped_by_the_budget_is_no_verdict_and_keeps_the_accepted_
     world = _World({1: 0.9, 2: 0.05})
     original = world.search.measure_fn
 
-    def measure(ids: Sequence[int]) -> Tuple[float, bool]:
+    def measure(ids: Sequence[int], slow_cap: Optional[float]) -> Tuple[float, bool]:
         if world.timed:
             raise BudgetExhausted()
-        return original(ids)
+        return original(ids, slow_cap)
 
     world.search.measure_fn = measure
     search = world.run()
@@ -780,6 +797,8 @@ class _FakeConfiguration:
     log: List[Tuple[str, str, str, int]] = []
     broken_configurations: Set[str] = set()
     deadlines: List[Optional[float]] = []
+    # (configuration, timeout, slow cap) of every execution
+    limits: List[Tuple[str, Optional[float], Optional[float]]] = []
 
     # what a run of the tuning configuration costs the runtime of: replaces the default 10 * 0.9 ** n
     runtime_of: Optional[Callable[[List[int]], float]] = None
@@ -791,6 +810,7 @@ class _FakeConfiguration:
         self.applied: List[int] = applied or []
         self.root_path = "/fake/" + owner
         self.execution_result: Optional[ExecutionResult] = None
+        self.stopped_slow = False
 
     @classmethod
     def reference(cls, arguments: AutotunerArguments, get_id: Callable[[], int]) -> "_FakeConfiguration":
@@ -833,9 +853,12 @@ class _FakeConfiguration:
         thread_count: int,
         is_initial: bool = False,
         deadline: Optional[float] = None,
+        slow_cap: Optional[float] = None,
     ) -> None:
         self._record("execute", arguments)
         self.deadlines.append(deadline)
+        self.limits.append((arguments.configuration, timeout, slow_cap))
+        self.stopped_slow = False
         if arguments.configuration in self.broken_configurations:
             self.execution_result = ExecutionResult(0.0, 1, False, False)
             return
@@ -849,6 +872,15 @@ class _FakeConfiguration:
             runtime = type(self).runtime_of(self.applied)  # type: ignore[misc]
         if arguments.configuration == "tiny":
             runtime /= 100
+        if arguments.configuration == "large":
+            # what CodeConfiguration does with the limits: the smaller one stops the run (the slow cap on a tie)
+            if slow_cap is not None and runtime > slow_cap and (timeout is None or slow_cap <= timeout):
+                self.stopped_slow = True
+                self.execution_result = ExecutionResult(slow_cap, 124, False, False, wall_clock_runtime=slow_cap)
+                return
+            if timeout is not None and runtime > timeout:
+                self.execution_result = ExecutionResult(timeout, 124, False, False, wall_clock_runtime=timeout)
+                return
         self.execution_result = ExecutionResult(runtime, 0, True, True, wall_clock_runtime=runtime)
 
     def deleteFolder(self) -> None:
@@ -862,6 +894,7 @@ def binding(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Dict[st
     _FakeConfiguration.exhausted_for = set()
     _FakeConfiguration.runtime_of = None
     _FakeConfiguration.deadlines = []
+    _FakeConfiguration.limits = []
     monkeypatch.chdir(tmp_path)
     # the arguments check for the files of a real project
     monkeypatch.setattr(AutotunerArguments, "_AutotunerArguments__validate", lambda self: None)
@@ -1095,7 +1128,7 @@ def test_cached_batch_does_not_count_towards_max_measurements() -> None:
 def test_suspect_run_uses_the_cache() -> None:
     world = _World(_WARNING_SHARES, runtime=_only_member_one_helps(85.0))
     search = world.search
-    search._timed_cache[frozenset([1])] = (85.0, True, 7)
+    search._timed_cache[frozenset([1])] = (85.0, True, 7, False)
     search.accepted = [1, 2, 3]
     search.base_runtime = 100.0 / 1.03
     search.suspects = {2, 3}
@@ -1239,3 +1272,189 @@ def test_the_fallback_gets_the_budget_deadline(binding: Dict[str, Any], monkeypa
     seen.clear()
     _run_binding(binding)
     assert seen[0]["deadline"] is None
+
+
+# -- the slow cap -------------------------------------------------------------------------------------------------
+
+
+def test_the_slow_cap_is_derived_from_the_wall_clock_of_the_accepted_set() -> None:
+    assert cgc.slow_cap(10.0) == pytest.approx(10.0 * (1 + cgc.SLOW_MARGIN) + cgc.SLOW_SLACK_S)
+    world = _World({1: 0.9, 2: 0.05}, max_measurements=2)
+    world.run()
+    # before anything is accepted: the reference's wall clock (100 s); then the accepted set's (90 s)
+    assert world.slow_caps[0] == pytest.approx(cgc.slow_cap(100.0))
+    assert world.slow_caps[1] == pytest.approx(cgc.slow_cap(90.0))
+
+
+def test_without_a_known_wall_clock_there_is_no_slow_cap() -> None:
+    world = _World({1: 0.9}, max_measurements=1)
+    world.search.wall_clock_fn = None
+    world.run()
+    assert world.slow_caps == [None]
+
+
+def test_the_suspect_run_gets_the_slow_cap_of_the_accepted_set() -> None:
+    world = _World(_WARNING_SHARES, runtime=_only_member_one_helps(85.0))
+    world.run()
+    assert world.search.suspect_outcome is not None
+    # the suspect run is the last timed run; the accepted set at that point took 100 / 1.03 s
+    assert world.slow_caps[-1] == pytest.approx(cgc.slow_cap(100.0 / 1.03))
+
+
+def _slow_unless_member_one() -> Callable[[Sequence[int]], Tuple[float, bool]]:
+    """Suggestion 1 alone takes 50 s (faster than the 100 s reference); every other set 500 s: far over the cap."""
+
+    def runtime(ids: Sequence[int]) -> Tuple[float, bool]:
+        return (50.0 if list(ids) == [1] else 500.0), True
+
+    return runtime
+
+
+def test_a_single_candidate_stopped_by_the_slow_cap_is_ineffective_not_incorrect() -> None:
+    world = _World({1: 0.6, 2: 0.3}, runtime=_slow_unless_member_one(), max_measurements=0)
+    # [1, 2] together is stopped (split); 1 is accepted (50 s); 2 on top of it is the union that was stopped: too slow
+    world.search.candidates = [1, 2]
+    search = world.run()
+    assert search.accepted == [1]
+    assert search.excluded["ineffective"] == [2]
+    assert search.excluded["incorrect_on_target"] == []
+    slow = [b for b in search.batches if b.stopped_slow]
+    assert [b.decision for b in slow] == ["split", "rejected"]
+    assert all(b.measured_gain is None for b in slow) and slow[1].batch == [2]
+    events = [e for e in world.reporter.of("ceiling_batch") if e.get("stopped_slow")]
+    assert len(events) == 2 and all(e["measured_speedup"] is None for e in events)
+    assert all("stopped_slow" not in e for e in world.reporter.of("ceiling_batch") if e not in events)
+
+
+def test_a_batch_stopped_by_the_slow_cap_is_split_like_one_that_did_not_improve() -> None:
+    def runtime(ids: Sequence[int]) -> Tuple[float, bool]:
+        return (100.0 / 1.2 if ids == [1] else 900.0 if len(ids) > 1 else 100.0), True
+
+    world = _World({i: 0.05 for i in range(1, 5)}, runtime=runtime, max_measurements=3)
+    search = world.run()
+    first = search.batches[0]
+    assert first.stopped_slow and first.decision == "split" and len(first.batch) > 1
+    assert world.timed[1] != world.timed[0]  # the halves come next
+    assert search.excluded["incorrect_on_target"] == []
+
+
+def test_a_run_stopped_by_the_slow_cap_is_cached_as_too_slow_and_never_counted_as_a_failure() -> None:
+    world = _World({1: 0.6, 2: 0.3}, runtime=_slow_unless_member_one())
+    world.search.candidates = [1, 2]
+    search = world.run()
+    cached = search._timed_cache[frozenset([1, 2])]
+    # the lower bound (the cap of the reference, 100 s), valid, and marked
+    assert cached[3] is True and cached[1] is True
+    assert cached[0] == pytest.approx(cgc.slow_cap(100.0))
+    # the union was requested a second time (as [2] on top of the accepted [1]) and reused without a run
+    assert search.batches[-1].cached and search.batches[-1].stopped_slow
+    assert world.timed.count([1, 2]) == 1
+    # not a failure in any statistic
+    assert progress_count(world.debug_stats) == (1, 0, 0, 0)
+    stopped = [e for e in world.debug_stats if isinstance(e, StoppedSlowEntry)]
+    assert len(stopped) == 1 and stopped[0][2] == 0
+    measurement = [m for m in world.reporter.of("measurement") if m.get("stopped_slow")]
+    assert len(measurement) == 1 and measurement[0]["valid"] is True and measurement[0]["return_code"] == 0
+    assert len(world.debug_stats) == len(world.reporter.of("measurement"))
+
+
+def test_a_suspect_run_stopped_by_the_slow_cap_keeps_the_suspects() -> None:
+    def runtime(ids: Sequence[int]) -> Tuple[float, bool]:
+        if list(ids) == [1]:
+            return 900.0, True  # the run without the suspects is far slower than the accepted set
+        return (100.0 / 1.03 if 1 in ids else 100.0), True
+
+    world = _World(_WARNING_SHARES, runtime=runtime)
+    world.run()
+    outcome = world.search.suspect_outcome
+    assert outcome is not None and not outcome.kept_removal and outcome.measured_speedup is None
+    assert world.search.accepted != [1]
+
+
+def test_the_budget_cap_still_wins_over_the_slow_cap() -> None:
+    world = _World({1: 0.9, 2: 0.05})
+    original = world.search.measure_fn
+    seen: List[Optional[float]] = []
+
+    def measure(ids: Sequence[int], slow_cap: Optional[float]) -> Tuple[float, bool]:
+        seen.append(slow_cap)
+        if len(seen) == 2:
+            raise BudgetExhausted()  # the budget cap was the binding one
+        return original(ids, slow_cap)
+
+    world.search.measure_fn = measure
+    search = world.run()
+    assert search.stop_reason == "budget" and len(seen) == 2
+    assert search.excluded["ineffective"] == [] and all(not b.stopped_slow for b in search.batches)
+    _nothing_decided(search)
+
+
+def progress_count(entries: List[DebugStatEntry]) -> Tuple[int, int, int, int]:
+    from discopop_library.EmpiricalAutotuning.output.progress import count_outcomes
+
+    return count_outcomes(entries)
+
+
+# the binding: the limits of the execution
+
+
+def test_the_binding_hands_the_slow_cap_of_the_accepted_set_to_every_timed_run(binding: Dict[str, Any]) -> None:
+    _run_binding(binding, correctness_config="tiny")
+    large = [(timeout, cap) for configuration, timeout, cap in _FakeConfiguration.limits if configuration == "large"]
+    assert large and all(timeout == 30.0 for timeout, _cap in large)  # the normal timeout is untouched
+    # reference wall clock 10 s: the first run is capped from it, later ones from the accepted set (10 * 0.9 ** n)
+    assert large[0][1] == pytest.approx(cgc.slow_cap(10.0))
+    assert all(cap is not None for _t, cap in large)
+    # correctness runs have no slow cap
+    assert all(cap is None for configuration, _t, cap in _FakeConfiguration.limits if configuration == "tiny")
+
+
+def test_the_binding_marks_a_run_stopped_by_the_slow_cap(binding: Dict[str, Any]) -> None:
+    # every set but the empty one takes 40 s: slower than the 10 s reference, capped after 12 s
+    _FakeConfiguration.runtime_of = lambda applied: 40.0
+    debug_stats = _run_binding(binding, correctness_config="tiny")
+    outcome = binding["outcome"]
+    assert outcome.accepted == [] and outcome.configuration is binding["reference"]
+    summary = json.loads((binding["tmp"] / "auto_tuner" / "ceiling_search.json").read_text())
+    assert summary["excluded"]["incorrect_on_target"] == []
+    assert summary["excluded"]["ineffective"] or any(b["stopped_slow"] for b in summary["batches"])
+    assert debug_stats and all(isinstance(e, StoppedSlowEntry) for e in debug_stats)
+    assert all(e[2] == 0 and e[1] == pytest.approx(cgc.slow_cap(10.0)) for e in debug_stats)
+    events = binding["reporter"].of("measurement")
+    assert len(events) == len(debug_stats) and all(e["stopped_slow"] for e in events)
+    assert progress_count(debug_stats) == (0, 0, 0, 0)
+
+
+def test_the_normal_timeout_keeps_its_meaning_when_it_is_the_smaller_limit(binding: Dict[str, Any]) -> None:
+    # the reference takes 10 s (slow cap 12 s) but the normal timeout is 5 s: a run of 40 s ends by the timeout
+    _FakeConfiguration.runtime_of = lambda applied: 40.0
+    arguments = _arguments(binding["tmp"], correctness_config="tiny")
+    debug_stats: List[DebugStatEntry] = ProgressList()
+    ids = iter(range(1, 10_000))
+    binding["outcome"] = cgc.execute_ceiling_guided_combination(
+        object(),  # type: ignore[arg-type]
+        {},
+        logging.getLogger("test_ceiling"),
+        3600,
+        binding["reference"],
+        arguments,
+        5.0,
+        debug_stats,
+        lambda: next(ids),
+    )
+    assert debug_stats and not any(isinstance(e, StoppedSlowEntry) for e in debug_stats)
+    assert all(e[2] == 124 and not e[3] for e in debug_stats)  # a failure, as before
+    summary = json.loads((binding["tmp"] / "auto_tuner" / "ceiling_search.json").read_text())
+    assert summary["excluded"]["incorrect_on_target"] and not any(b["stopped_slow"] for b in summary["batches"])
+
+
+def test_measurements_json_marks_a_stopped_run(tmp_path: Path) -> None:
+    from discopop_library.EmpiricalAutotuning.Autotuner import write_measurements
+
+    entries: List[DebugStatEntry] = [
+        ([1], 5.0, 0, True, True, "", []),
+        StoppedSlowEntry(([2], 12.0, 0, True, True, "", [])),  # type: ignore[arg-type]
+    ]
+    write_measurements(str(tmp_path), entries)
+    written = json.loads((tmp_path / "measurements.json").read_text())
+    assert "stopped_slow" not in written[0] and written[1]["stopped_slow"] is True and written[1]["runtime"] == 12.0

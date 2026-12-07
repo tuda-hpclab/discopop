@@ -66,6 +66,23 @@ Limitations, on purpose:
   level: the ``excluded`` list of its ``correctness_check`` events stays empty, a candidate excluded by it because it
   failed a second time appears in ``ceiling_stop`` and ``ceiling_search.json``.
 
+Slow cap. A batch is accepted only if it is faster than the accepted set by the noise threshold, so a timed run that
+takes longer than the accepted set's run can never be accepted, and letting it run to the normal timeout
+(``2 x`` the reference) wastes budget: on miniFE (large input, 8 threads, 15 min) an accepted set ran 17 s while later
+batches ran 67-79 s, about 6 of the 15 minutes. Every timed run (and the suspect run) therefore gets, in addition to
+its normal timeout and the budget cap, the limit ``SLOW_MARGIN``: ``wall clock of the accepted set's run (the
+reference's for the empty set) * (1 + SLOW_MARGIN) + SLOW_SLACK_S``. It bounds each execution of execute.sh (with
+``--execution-repetitions N`` every repetition has this limit, and the accepted set's wall clock is that of one
+execution), not the build and not the validation. The wall clock is used, not the runtime of the decision: the
+runtime may be read from the program's output (``--execution-time-regex``) and is at most the wall clock, which also
+holds start-up and I/O. A run stopped by this cap (and not by the budget cap or the normal timeout) is *too slow*: a
+valid run that did not improve. A batch of several is split, a single candidate is excluded as ``ineffective``, never
+as ``incorrect_on_target``; the batch record and the ``ceiling_batch`` event carry ``stopped_slow``. Its runtime is
+only a lower bound (the elapsed time), so it is cached as such, appended to ``debug_stats`` as a
+:class:`~discopop_library.EmpiricalAutotuning.output.progress.StoppedSlowEntry` (return code 0, not counted as valid,
+invalid or failed; the ``measurement`` event and ``measurements.json`` carry ``stopped_slow``) and is never a
+measurement of the set. The correctness runs are not affected.
+
 Two configurations, one machinery: ``CodeConfiguration`` reads ``arguments.configuration`` everywhere (copies, builds,
 kept build trees, the execute script). Compile checks and correctness runs therefore use
 ``dataclasses.replace(arguments, configuration=<correctness configuration>, execution_repetitions=1)`` and a copy made
@@ -96,7 +113,12 @@ from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combin
 )
 from discopop_library.EmpiricalAutotuning.optimization.hotspot_guided_combination import build_exclusion_map
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
-from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry, ProgressReporter, get_active_reporter
+from discopop_library.EmpiricalAutotuning.output.progress import (
+    DebugStatEntry,
+    ProgressReporter,
+    StoppedSlowEntry,
+    get_active_reporter,
+)
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
 from discopop_library.HostpotLoader.HotspotType import HotspotType, parse_hotspot_types
 from discopop_library.HostpotLoader.detailed_hotspot_loader import load_detailed_hotspots
@@ -114,6 +136,19 @@ EXCLUSION_REASONS = (
     "negligible",
 )
 
+# A timed run is stopped once it runs longer than ``wall clock of the accepted set * (1 + SLOW_MARGIN) + SLOW_SLACK_S``.
+# The margin and the slack keep a run that is as fast as the accepted set (a set can only be accepted if it is faster
+# by the noise threshold) from being stopped by the noise of its wall clock, which includes start-up and I/O; the
+# runtime the decision uses may be read from the program's output and is at most the wall clock.
+SLOW_MARGIN = 0.1
+SLOW_SLACK_S = 1.0
+
+
+def slow_cap(accepted_wall_clock_s: float) -> float:
+    """The limit of one execution of a timed run, from the wall clock of one execution of the accepted set."""
+    return accepted_wall_clock_s * (1.0 + SLOW_MARGIN) + SLOW_SLACK_S
+
+
 STOP_REASONS = ("headroom", "budget", "pool_empty", "max_measurements", "interrupted")
 
 # the stop reasons of a search that did not look at everything it could have
@@ -126,6 +161,18 @@ class BudgetExhausted(Exception):
     Raised by the callbacks when the cap the budget put on a subprocess was what ended it. The step has no outcome:
     :class:`CeilingSearch` ends the search without excluding, caching or recording anything for it.
     """
+
+
+class StoppedSlow(Exception):
+    """A timed run was stopped by the slow cap: it is slower than the accepted set (too slow, not incorrect).
+
+    Raised by ``measure_fn`` *after* it appended its one ``debug_stats`` entry. ``lower_bound_s`` is the elapsed time
+    when the run was stopped: the run's runtime is at least that.
+    """
+
+    def __init__(self, lower_bound_s: float) -> None:
+        super().__init__("stopped after " + str(lower_bound_s) + " s: slower than the accepted set")
+        self.lower_bound_s = lower_bound_s
 
 
 @dataclass(frozen=True)
@@ -152,6 +199,8 @@ class BatchRecord:
     suspects: List[int]
     # the runtime was taken from an earlier timed run of the same set, not measured again
     cached: bool = False
+    # the run was stopped by the slow cap: slower than the accepted set, runtime only a lower bound (no measured gain)
+    stopped_slow: bool = False
 
 
 @dataclass
@@ -171,9 +220,13 @@ class CeilingSearch:
     * ``compile_fn(ids) -> bool``: does the set compile on the correctness configuration?
     * ``check_fn(ids) -> CheckResult``: is it correct there? Must not append to ``debug_stats``: a correctness run's
       runtime on a small input is no measurement.
-    * ``measure_fn(ids) -> (runtime, valid)``: time it on the tuning configuration. Must append exactly one entry
-      to ``debug_stats``, which emits the ``measurement`` event whose index the ``ceiling_batch`` event reports
-      (read from ``reporter.measurement_count`` right after the call).
+    * ``measure_fn(ids, slow_cap) -> (runtime, valid)``: time it on the tuning configuration, stopping the execution
+      after ``slow_cap`` seconds (None: no such limit). Must append exactly one entry to ``debug_stats``, which emits
+      the ``measurement`` event whose index the ``ceiling_batch`` event reports (read from
+      ``reporter.measurement_count`` right after the call). A run stopped by ``slow_cap`` raises
+      :class:`StoppedSlow` (after appending its entry) instead of returning.
+    * ``wall_clock_fn(ids) -> seconds | None``: the wall clock of one execution of the timed set ``ids`` (the
+      reference for the empty set), None if unknown; the slow cap derives from it.
     * ``cost_estimate_fn() -> seconds``: the expected cost of one timed run (compile and execute).
 
     A callback whose step was stopped by the time budget raises :class:`BudgetExhausted` (and records nothing).
@@ -190,7 +243,7 @@ class CeilingSearch:
     exclusions: Dict[int, Set[int]]
     compile_fn: Callable[[Sequence[int]], bool]
     check_fn: Callable[[Sequence[int]], CheckResult]
-    measure_fn: Callable[[Sequence[int]], Tuple[float, bool]]
+    measure_fn: Callable[[Sequence[int], Optional[float]], Tuple[float, bool]]
     reference_runtime: float
     budget: Optional[float]
     clock: Callable[[], float]
@@ -200,6 +253,7 @@ class CeilingSearch:
     cost_estimate_fn: Callable[[], float]
     reporter: ProgressReporter
     correctness_config: str = ""
+    wall_clock_fn: Optional[Callable[[Sequence[int]], Optional[float]]] = None
     start: Optional[float] = None
     correctness_reference_s: float = 0.0
     budget_spent_before: bool = False
@@ -234,8 +288,9 @@ class CeilingSearch:
         # no run, emits no check event and costs no budget.
         self._compile_cache: Dict[FrozenSet[int], bool] = {}
         self._check_cache: Dict[FrozenSet[int], CheckResult] = {}
-        # runtime, valid, index of the measurement event that produced it
-        self._timed_cache: Dict[FrozenSet[int], Tuple[float, bool, int]] = {}
+        # runtime, valid, index of the measurement event that produced it, stopped by the slow cap (the runtime is
+        # then a lower bound)
+        self._timed_cache: Dict[FrozenSet[int], Tuple[float, bool, int, bool]] = {}
         # what each candidate promises against the empty set; the ranking of the plan and of phase 0
         self.individual_gain = {c: self._gain_over([], [c]) for c in self.candidates}
 
@@ -349,6 +404,25 @@ class CeilingSearch:
     def complete(self) -> bool:
         """Whether the search ended because there was nothing left to look at (not by a limit or an interrupt)."""
         return (self.stop_reason or "pool_empty") not in INCOMPLETE_STOP_REASONS
+
+    def _slow_cap(self) -> Optional[float]:
+        """The limit of one execution of a timed run: from the wall clock of the accepted set (see :func:`slow_cap`)."""
+        if self.wall_clock_fn is None:
+            return None
+        wall_clock = self.wall_clock_fn(list(self.accepted))
+        if wall_clock is None or wall_clock <= 0:
+            return None
+        return slow_cap(wall_clock)
+
+    def _measure(self, applied: Sequence[int]) -> Tuple[float, bool, int, bool]:
+        """Run ``measure_fn``: (runtime, valid, index of the measurement event, stopped by the slow cap)."""
+        try:
+            runtime, valid = self.measure_fn(applied, self._slow_cap())
+            slow = False
+        except StoppedSlow as stopped:
+            runtime, valid, slow = stopped.lower_bound_s, True, True
+        self.timed_runs += 1
+        return runtime, valid, self.reporter.measurement_count, slow
 
     def _runtime_improves(self, runtime: float, base_runtime: float) -> bool:
         return runtime > 0 and base_runtime > 0 and base_runtime / runtime >= 1.0 + self.noise_threshold
@@ -589,16 +663,15 @@ class CeilingSearch:
         expected = self._gain(batch)
         speedup_before = self._speedup(self.base_runtime)
         if cached_run is not None:
-            runtime, valid, index = cached_run
+            runtime, valid, index, slow = cached_run
         else:
-            runtime, valid = self.measure_fn(applied)
-            self.timed_runs += 1
-            index = self.reporter.measurement_count
-            self._timed_cache[frozenset(applied)] = (runtime, valid, index)
+            runtime, valid, index, slow = self._measure(applied)
+            self._timed_cache[frozenset(applied)] = (runtime, valid, index, slow)
 
         measured_gain: Optional[float] = None
         measured_speedup: Optional[float] = None
-        if valid and runtime > 0 and self.base_runtime > 0:
+        # a run stopped by the slow cap has only a lower bound of its runtime: no measured gain
+        if valid and not slow and runtime > 0 and self.base_runtime > 0:
             measured_gain = self.base_runtime / runtime
             measured_speedup = self._speedup(runtime)
         gain_share: Optional[float] = None
@@ -612,7 +685,7 @@ class CeilingSearch:
             else:
                 self._split(batch)
                 decision = "split"
-        elif self._runtime_improves(runtime, self.base_runtime):
+        elif not slow and self._runtime_improves(runtime, self.base_runtime):
             assert measured_gain is not None
             if expected > 1.0:
                 gain_share = (measured_gain - 1.0) / (expected - 1.0)
@@ -658,6 +731,7 @@ class CeilingSearch:
             warning,
             suspects,
             cached=cached_run is not None,
+            stopped_slow=slow,
         )
         self.batches.append(
             BatchRecord(
@@ -671,6 +745,7 @@ class CeilingSearch:
                 warning,
                 suspects,
                 cached_run is not None,
+                slow,
             )
         )
 
@@ -699,17 +774,17 @@ class CeilingSearch:
             return
         cached_run = self._timed_cache.get(frozenset(rest))
         if cached_run is not None:
-            runtime, valid = cached_run[0], cached_run[1]
+            runtime, valid, _index, slow = cached_run
         else:
             if self._max_reached() or not self._can_afford_timed_run():
                 return
             if not self._compile(sorted(rest)):
                 return  # a set that does not compile is not run; the suspects stay
-            runtime, valid = self.measure_fn(sorted(rest))
-            self.timed_runs += 1
-            self._timed_cache[frozenset(rest)] = (runtime, valid, self.reporter.measurement_count)
-        removed = valid and self._runtime_improves(runtime, self.base_runtime)
-        speedup = self._speedup(runtime) if valid else None
+            runtime, valid, index, slow = self._measure(sorted(rest))
+            self._timed_cache[frozenset(rest)] = (runtime, valid, index, slow)
+        # too slow: the suspects stay, and the runtime is only a lower bound, so no speedup is reported
+        removed = valid and not slow and self._runtime_improves(runtime, self.base_runtime)
+        speedup = self._speedup(runtime) if valid and not slow else None
         self.suspect_outcome = SuspectOutcome(suspects, removed, runtime, speedup)
         self.reporter.ceiling_suspects(suspects, removed, runtime, speedup)
         if removed:
@@ -930,6 +1005,13 @@ def execute_ceiling_guided_combination(
 
     reference_result = cast(ExecutionResult, reference_configuration.execution_result)
     repetitions = max(1, arguments.execution_repetitions)
+
+    def wall_clock_of(ids: Sequence[int]) -> Optional[float]:
+        """Wall clock of one execution of the timed set (the reference for the empty set): the slow cap's basis."""
+        timed = timed_configurations.get(frozenset(ids)) if ids else reference_configuration
+        result = None if timed is None else timed.execution_result
+        return None if result is None else result.wall_clock_runtime
+
     # what a timed run costs beyond its executions, from the last one (compile, validation). Before the first one the
     # last compile check stands in: counting the build as free let a run start that the budget then had to kill (adi,
     # 30 s budget: 4.5 s left for a 4.4 s run plus its build).
@@ -942,7 +1024,7 @@ def execute_ceiling_guided_combination(
             beyond_executions = compile_durations[-1] if compile_durations else 0.0
         return reference_result.wall_clock_runtime * repetitions + beyond_executions
 
-    def measure_fn(ids: Sequence[int]) -> Tuple[float, bool]:
+    def measure_fn(ids: Sequence[int], slow_cap_s: Optional[float]) -> Tuple[float, bool]:
         started = time.time()
         copy = reference_configuration.create_copy(arguments, "par_settings.json", get_unique_configuration_id)
         application = copy.apply_suggestions(arguments, list(ids))
@@ -952,13 +1034,30 @@ def execute_ceiling_guided_combination(
             if not arguments.skip_cleanup:
                 copy.deleteFolder()
             return 0.0, False
-        copy.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count, deadline=deadline)
+        copy.execute(
+            arguments,
+            timeout=timeout_after,
+            thread_count=arguments.thread_count,
+            deadline=deadline,
+            slow_cap=slow_cap_s,
+        )
         if not arguments.skip_cleanup:
             copy.deleteFolder()
         if copy.budget_exhausted:
             # stopped by the budget: not a measurement, so nothing is appended to debug_stats
             raise BudgetExhausted()
         result = cast(ExecutionResult, copy.execution_result)
+        if copy.stopped_slow:
+            # slower than the accepted set: no measurement of the set (so not kept as a timed configuration), but the
+            # one entry every timed run appends, marked so that nothing counts it as valid, invalid or failed
+            elapsed = max(result.wall_clock_runtime, slow_cap_s or 0.0)
+            debug_stats.append(
+                StoppedSlowEntry(
+                    (list(ids), elapsed, 0, True, True, copy.root_path, result.failed_suggestions)  # type: ignore[arg-type]
+                )
+            )
+            overhead.append(max(0.0, time.time() - started - elapsed))
+            raise StoppedSlow(elapsed)
         timed_configurations[frozenset(ids)] = copy
         debug_stats.append(
             (
@@ -982,6 +1081,7 @@ def execute_ceiling_guided_combination(
         compile_fn=compile_fn,
         check_fn=check_fn,
         measure_fn=measure_fn,
+        wall_clock_fn=wall_clock_of,
         reference_runtime=reference_result.runtime,
         budget=budget,
         clock=time.time,

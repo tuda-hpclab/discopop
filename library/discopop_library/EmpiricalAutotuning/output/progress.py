@@ -79,6 +79,19 @@ PROGRESS_PREFIX = "@@AT_PROGRESS "
 DebugStatEntry = Tuple[List[SUGGESTION_ID], float, int, bool, bool, str, List[SUGGESTION_ID]]
 
 
+class StoppedSlowEntry(DebugStatEntry):  # type: ignore[misc,valid-type]
+    """A ``debug_stats`` entry of a timed run that the ``-A 7`` search stopped because it was slower than the accepted
+    set (the slow cap, see ``ceiling_guided_combination``).
+
+    Still the ordinary 7-tuple, so everything that reads entries keeps working: ``runtime`` is the elapsed time when
+    the run was stopped (a lower bound of its runtime), the return code is 0 and the run counts as valid in the
+    tuple. The *type* is the marker: the ``measurement`` event carries ``stopped_slow``, ``measurements.json`` writes
+    ``"stopped_slow": true``, and ``count_outcomes`` leaves it out (it is neither valid, invalid nor failed: a run
+    that is too slow is a decision of the search, not an outcome). It is not a measurement of its set, so no
+    selection of a fastest entry may consider it (``-A 7`` reports its accepted set and does not select one).
+    """
+
+
 class ProgressReporter:
     """Emits autotuner search events to stdout and to ``progress.jsonl``."""
 
@@ -163,7 +176,11 @@ class ProgressReporter:
         tsan: bool,
         generation: Optional[int] = None,
         failed_suggestions: Optional[List[SUGGESTION_ID]] = None,
+        stopped_slow: bool = False,
     ) -> None:
+        """One timed configuration. ``stopped_slow``: the run was stopped for being slower than the accepted set, so
+        ``runtime`` is a lower bound and ``speedup`` an upper bound (the event says ``"stopped_slow": true``; the key
+        is absent otherwise)."""
         self._index += 1
         application_failed = bool(failed_suggestions)
         obj: Dict[str, Any] = {
@@ -179,6 +196,8 @@ class ProgressReporter:
             "application_failed": application_failed,
             "failed_suggestions": [int(s) for s in (failed_suggestions or [])],
         }
+        if stopped_slow:
+            obj["stopped_slow"] = True
         obj.update(self.amdahl_bounds(suggestions))
         if generation is not None:
             obj["generation"] = int(generation)
@@ -350,12 +369,17 @@ class ProgressReporter:
         warning: Optional[str],
         suspects: List[SUGGESTION_ID],
         cached: bool = False,
+        stopped_slow: bool = False,
     ) -> None:
         """One timed batch; ``index`` is the ``index`` of the ``measurement`` event of its run.
 
         ``cached`` is true when the set had been timed before (a split whose first half was accepted asks for the
         union that was measured as the batch itself): no new measurement was made and ``index`` names the earlier
         one that produced the runtime.
+
+        ``stopped_slow`` is true when the run was stopped for being slower than the accepted set: the batch has no
+        measured gain (its runtime is only a lower bound) and counts as one that did not improve. The key is absent
+        otherwise.
         """
         self._emit(
             {
@@ -372,6 +396,7 @@ class ProgressReporter:
                 "warning": warning,
                 "suspects": [int(s) for s in suspects],
                 "cached": bool(cached),
+                **({"stopped_slow": True} if stopped_slow else {}),
             }
         )
 
@@ -465,6 +490,7 @@ class ProgressList(List[DebugStatEntry]):
                 valid,
                 tsan,
                 failed_suggestions=failed_suggestions,
+                stopped_slow=isinstance(entry, StoppedSlowEntry),
             )
 
 
@@ -475,9 +501,13 @@ def count_outcomes(debug_stats: List[DebugStatEntry]) -> Tuple[int, int, int, in
     * failed      -- non-zero return code (compilation/execution error or timeout)
     * invalid     -- ran (return code 0) but the result or thread-sanitizer check failed
     * valid       -- ran and passed both validity and thread-sanitizer checks
+
+    A run the ``-A 7`` search stopped as too slow (:class:`StoppedSlowEntry`) is none of these and not counted.
     """
     valid = invalid = failed = not_applied = 0
     for entry in debug_stats:
+        if isinstance(entry, StoppedSlowEntry):
+            continue
         _suggestions, _runtime, return_code, result_valid, tsan, _path = entry[:6]
         if len(entry) > 6 and entry[6]:
             not_applied += 1

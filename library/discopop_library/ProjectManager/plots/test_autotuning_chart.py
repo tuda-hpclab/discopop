@@ -535,3 +535,83 @@ def test_ceiling_step_line_follows_the_accepted_runs() -> None:
     line = next(line for line in step.get_lines() if line.get_label() == "accepted set")
     assert list(line.get_xdata())[:-1] == [m for m, _s in model.accepted_series()]
     assert figure.get_layout_engine() is not None
+
+
+def _stopped_slow_stream() -> List[Dict[str, Any]]:
+    """The stream above plus a batch the search stopped for being slower than the accepted set, and a suspect-like
+    stopped measurement no batch explains."""
+    events = _ceiling_stream()
+    stop_at = next(i for i, e in enumerate(events) if e["event"] == "ceiling_suspects")
+    index = max(e["index"] for e in events if e["event"] == "measurement") + 1
+    stopped = [
+        {
+            "event": "measurement",
+            "index": index,
+            "suggestions": [200, 201],
+            "runtime": 25.0,
+            "return_code": 0,
+            "valid": True,
+            "tsan": True,
+            "speedup": 0.8,
+            "stopped_slow": True,
+        },
+        {
+            "event": "ceiling_batch",
+            "index": index,
+            "batch": [200, 201],
+            "base": [],
+            "expected_gain": 1.4,
+            "measured_gain": None,
+            "gain_share": None,
+            "predicted_speedup": 7.0,
+            "measured_speedup": None,
+            "decision": "split",
+            "warning": None,
+            "suspects": [],
+            "stopped_slow": True,
+        },
+        dict(
+            {"event": "measurement", "index": index + 1, "suggestions": [300], "runtime": 24.0, "return_code": 0},
+            valid=True,
+            tsan=True,
+            speedup=0.83,
+            stopped_slow=True,
+        ),
+    ]
+    return events[:stop_at] + stopped + events[stop_at:]
+
+
+def test_a_stopped_slow_measurement_is_neither_valid_nor_invalid_nor_failed() -> None:
+    model = ProgressModel.from_events(_stopped_slow_stream())
+    stopped = [m for m in model.measurements if m.stopped_slow]
+    assert [m.status for m in stopped] == ["stopped_slow", "stopped_slow"]
+    assert not any(m.application_failed for m in stopped)
+    assert sum(1 for m in model.measurements if m.status == "valid") == model.counts()[0]
+    assert sum(model.counts()) == len(model.measurements) - len(stopped)
+    # it never wins and is not a candidate for the best speedup
+    assert model.best_speedup() is None or all(m.speedup != 0.8 for m in model._valid())
+    assert any(b.stopped_slow for b in model.batches)
+    timed = dict(model.summary_tiles())["Timed runs"]
+    assert "2 stopped: too slow" in timed
+
+
+def test_a_stopped_slow_run_renders_as_at_most_and_not_as_invalid() -> None:
+    from matplotlib.figure import Figure
+
+    model = ProgressModel.from_events(_stopped_slow_stream())
+    figure = Figure(figsize=(8, 6), layout="constrained")
+    render(figure, model)
+    step: Any = figure.axes[0]
+    stopped = next(c for c in step.collections if c.get_label() == "stopped: slower than accepted (at most)")
+    assert len(stopped.get_offsets()) == 2
+    # at the speedup the stop time allows at most, not at the bottom edge where invalid batches sit
+    assert sorted(float(y) for _x, y in stopped.get_offsets()) == [0.8, 0.83]
+    texts = [t.get_text() for t in step.texts]
+    assert any("stopped: slower than accepted (> 25 s)" in t for t in texts)
+    # the stopped batch is not drawn as an invalid one
+    assert sum(1 for t in texts if t == "invalid") == 1
+    # compact figure: the short label
+    compact = Figure(figsize=(6, 3.6), layout="constrained")
+    render(compact, model)
+    compact_step: Any = compact.axes[0]
+    assert any(t.get_text() == "> 25s" for t in compact_step.texts)

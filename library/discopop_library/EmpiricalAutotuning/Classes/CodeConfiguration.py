@@ -102,6 +102,10 @@ class CodeConfiguration(object):
     # configuration's execution_result says then (a timeout, a failed build, a failed validation) is no verdict about
     # the code: the step did not get the time it needed.
     budget_exhausted: bool = False
+    # True when the execution was stopped by the ``slow_cap`` given to execute()/execute_only() (and neither by the
+    # deadline nor by the normal timeout): the run is only known to be slower than the cap, which is no verdict about
+    # its correctness. ``execution_result`` then holds a lower bound of the runtime.
+    stopped_slow: bool = False
 
     def __init__(self, root_path: str, config_dot_dp_path: str, settings_name: str):
 
@@ -149,13 +153,18 @@ class CodeConfiguration(object):
         thread_count: int,
         is_initial: bool = False,
         deadline: Optional[float] = None,
+        slow_cap: Optional[float] = None,
     ) -> None:
         """Build and run the configuration.
 
         ``deadline`` (absolute ``time.time()``) bounds every step (build, execution, validation) together with the
         step's own limit; a step stopped by it sets ``budget_exhausted``. Without it nothing changes.
+
+        ``slow_cap`` (seconds) bounds each *execution* of execute.sh (not the build, not the validation) in addition
+        to ``timeout``; an execution stopped by it, while it was the binding limit, sets ``stopped_slow``.
         """
         self.budget_exhausted = False
+        self.stopped_slow = False
         if self.record_failed_application():
             return
         # ``timeout`` is derived from the reference configuration's *runtime*, which
@@ -165,7 +174,7 @@ class CodeConfiguration(object):
             # the tree holds one candidate at a time: build and run it without another build in between
             with build_lock(_project_manager_arguments(arguments, timeout), self.kept_key):
                 if self._compile_in_kept_tree(arguments, thread_count, deadline):
-                    self.execute_only(arguments, timeout, thread_count, is_initial, deadline)
+                    self.execute_only(arguments, timeout, thread_count, is_initial, deadline, slow_cap)
             return
         compile_timeout, _ = limited_timeout(None, deadline)
         compilation_successful = self.compile_only(arguments, thread_count, is_initial, compile_timeout)
@@ -177,7 +186,7 @@ class CodeConfiguration(object):
                 self.execution_result = ExecutionResult(0.0, 0, True, True, compiled_only=True)
             return
         if compilation_successful:
-            self.execute_only(arguments, timeout, thread_count, is_initial, deadline)
+            self.execute_only(arguments, timeout, thread_count, is_initial, deadline, slow_cap)
 
     def record_failed_application(self) -> bool:
         """Turn an incomplete suggestion application into an invalid result, no run.
@@ -330,7 +339,9 @@ class CodeConfiguration(object):
         thread_count: int,
         is_initial: bool = False,
         deadline: Optional[float] = None,
+        slow_cap: Optional[float] = None,
     ) -> None:
+        self.stopped_slow = False
         cm_args = ProjectManagerArguments(
             log_level=arguments.log_level,
             write_log=arguments.write_log,
@@ -370,7 +381,13 @@ class CodeConfiguration(object):
         # run has to bound the whole process, not just the part the program times.
         measurement: Dict[str, Any] = {}
         # repetitions run one after the other: together they must end before the deadline
-        run_timeout, run_limited = limited_timeout(timeout, deadline, max(1, arguments.execution_repetitions))
+        # (``timeout`` and ``slow_cap`` apply to each repetition: execute_configuration hands the timeout to every
+        # execution of execute.sh; only the deadline is shared by them.) The slow cap bounds the execution only: the
+        # validation below keeps ``timeout``.
+        execution_timeout = timeout if slow_cap is None else (slow_cap if timeout is None else min(timeout, slow_cap))
+        run_timeout, run_limited = limited_timeout(execution_timeout, deadline, max(1, arguments.execution_repetitions))
+        # the slow cap is what limits the run unless the deadline is smaller or the normal timeout is strictly smaller
+        slow_limited = slow_cap is not None and not run_limited and (timeout is None or slow_cap <= timeout)
         ret = execute_configuration(
             cm_args,
             self.root_path,
@@ -392,6 +409,8 @@ class CodeConfiguration(object):
         wall_clock_time = float(measurement.get("wall_clock_time", required_time))
         if run_limited and result_returncode == TIMEOUT_EXIT_CODE:
             self.budget_exhausted = True
+        elif slow_limited and result_returncode == TIMEOUT_EXIT_CODE:
+            self.stopped_slow = True
 
         # A configuration is valid only if execute.sh succeeded AND, when an
         # optional validate.sh exists, it also succeeds. validate.sh re-runs the

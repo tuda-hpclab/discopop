@@ -47,6 +47,7 @@ from discopop_library.EmpiricalAutotuning.output.progress import (
     DebugStatEntry,
     ProgressList,
     ProgressReporter,
+    StoppedSlowEntry,
     count_outcomes,
     set_active_reporter,
 )
@@ -148,6 +149,8 @@ def write_measurements(auto_tuner_dir: str, debug_stats: List[DebugStatEntry]) -
                     "return_code": entry[2],
                     "result_valid": entry[3],
                     "thread_sanitizer": entry[4],
+                    # a run stopped for being slower than the accepted set: ``runtime`` is only a lower bound
+                    **({"stopped_slow": True} if isinstance(entry, StoppedSlowEntry) else {}),
                 }
                 for entry in debug_stats
             ],
