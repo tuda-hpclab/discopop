@@ -41,7 +41,7 @@ from discopop_explorer.pattern_detectors.new_do_all_detector import (
     loop_node_of,
     structural_rejection,
 )
-from discopop_explorer.pattern_detectors.task_dataflow import classify_variable
+from discopop_explorer.pattern_detectors.task_dataflow import _accessed_variables, classify_variable
 
 logger = logging.getLogger("Explorer").getChild("Tasking")
 
@@ -149,16 +149,7 @@ def _sharing(
     pet: PEGraphX, loop_context: Context, loop: LoopNode, cursors: Set[str], task_lines: Set[str]
 ) -> Tuple[List[str], List[str], List[str]]:
     """``(shared, private, first_private)`` of the variables the loop accesses; cursors are firstprivate."""
-    accessed: Dict[str, Tuple[bool, bool, str]] = {}
-    for tg_node in loop_context.get_contained_nodes(inclusive=True):
-        node = tg_node.get_pet_node(pet)
-        for variable in list(getattr(node, "local_vars", [])) + list(getattr(node, "global_vars", [])):
-            read, written, _ = accessed.get(variable.name, (False, False, variable.defLine))
-            accessed[variable.name] = (
-                read or "R" in variable.accessMode,
-                written or "W" in variable.accessMode,
-                variable.defLine,
-            )
+    accessed = _accessed_variables(pet, loop_context)  # skips variables without a name
     shared: List[str] = []
     private: List[str] = []
     first_private: List[str] = []
