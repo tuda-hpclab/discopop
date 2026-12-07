@@ -1,0 +1,3 @@
+xfail = "the profiler enters a function called indirectly at the root state of its translation unit, not below the calling loop iteration"
+
+# no do-all: the loop at 1:14 carries the state of the generator

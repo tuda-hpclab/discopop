@@ -1,0 +1,5 @@
+xfail = "the profiler enters a function of another translation unit at the root state of its translation unit, not below the calling loop iteration"
+
+# the loop at 1:13 carries x, the one at 1:17 does not
+[do_all]
+lines = ["1:7", "1:17"]

@@ -4,6 +4,7 @@
 struct Domain;
 double helper(double x);
 void setup_domain(Domain* d);
+unsigned next_value();
 
 // a loop in a function reached only after
 // - a call to a function defined in a system header (std::vector), which is not instrumented
@@ -132,6 +133,13 @@ int main(int argc, char** argv) {
 
   Shape* shape = new Square();
   s += shape->area(a, n);
+
+  // a loop calling a function of another translation unit
+  unsigned drawn[8];
+  for (int i = 0; i < 8; ++i) {
+    drawn[i] = next_value();
+  }
+  s += drawn[3] & 1;
 
   delete shape;
   delete heap_table;
