@@ -270,7 +270,13 @@ def run(arguments: AutotunerArguments) -> None:
     skipped_outside_project = exclude_outside_project_patterns(detection_result, arguments.dot_dp_path, logger)
     # Amdahl bounds for the progress events; never allowed to disturb the search
     try:
-        progress_reporter.set_regions(build_regions(detection_result, load_detailed_hotspots(arguments.dot_dp_path)))
+        progress_reporter.set_regions(
+            build_regions(
+                detection_result,
+                load_detailed_hotspots(arguments.dot_dp_path),
+                iteration_cap=arguments.iteration_cap,
+            )
+        )
     except Exception as e:  # noqa: BLE001
         logger.warning("Amdahl bounds unavailable: " + str(e))
 
@@ -563,6 +569,12 @@ def run(arguments: AutotunerArguments) -> None:
         results_dict[arguments.configuration]["not_applied_count"] = count_outcomes(debug_stats)[3]
         # estimates from the hotspot runtimes; null where unknown
         results_dict[arguments.configuration].update(amdahl)
+        # the regions that count after nesting: the ceiling at any other thread count follows from them
+        amdahl_regions = progress_reporter.amdahl_regions(best_suggestion_configuration[0])
+        if amdahl_regions is None:
+            results_dict[arguments.configuration].pop("amdahl_regions", None)
+        else:
+            results_dict[arguments.configuration]["amdahl_regions"] = amdahl_regions
         for key in CEILING_RESULT_KEYS:
             results_dict[arguments.configuration].pop(key, None)  # none of an earlier run
         if ceiling_outcome is not None:

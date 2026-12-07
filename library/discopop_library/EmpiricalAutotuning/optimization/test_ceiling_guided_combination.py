@@ -13,6 +13,7 @@ The binding to ``CodeConfiguration`` is tested with a stand-in class that record
 operation was made, which is what the two-configurations design must get right.
 """
 
+import math
 import json
 import logging
 import os
@@ -855,7 +856,7 @@ def binding(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Dict[st
     monkeypatch.setattr(cgc, "CodeConfiguration", _FakeConfiguration)
     monkeypatch.setattr(cgc, "load_detailed_hotspots", lambda _path: [object()])
     shares = {1: 0.5, 2: 0.2, 3: 0.1}
-    monkeypatch.setattr(cgc, "build_regions", lambda _dr, _hs: _regions(shares))
+    monkeypatch.setattr(cgc, "build_regions", lambda _dr, _hs, **_kw: _regions(shares))
     monkeypatch.setattr(
         cgc,
         "get_patterns_by_hotspot_type",
@@ -975,12 +976,37 @@ def test_missing_hotspot_data_falls_back_to_coordinate_descent(
 
 
 def test_no_share_for_any_candidate_falls_back(binding: Dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cgc, "build_regions", lambda _dr, _hs: {i: _region(i, None, 10, 20) for i in (1, 2, 3)})
+    monkeypatch.setattr(cgc, "build_regions", lambda _dr, _hs, **_kw: {i: _region(i, None, 10, 20) for i in (1, 2, 3)})
     called: List[bool] = []
     monkeypatch.setattr(cgc, "execute_coordinate_descent_combination", lambda *a, **k: called.append(True))
     _run_binding(binding)
     assert called == [True]
     assert binding["reporter"].of("ceiling_plan")[0]["fallback"]
+
+
+def test_iteration_cap_option_reaches_the_regions(binding: Dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: List[bool] = []
+
+    def build(_dr: Any, _hs: Any, iteration_cap: bool = True) -> Dict[int, SuggestionRegion]:
+        seen.append(iteration_cap)
+        return _regions({1: 0.5, 2: 0.2, 3: 0.1})
+
+    monkeypatch.setattr(cgc, "build_regions", build)
+    _run_binding(binding)
+    _run_binding(binding, iteration_cap=False)
+    assert seen == [True, False]
+
+
+def test_the_ceiling_counts_a_region_nested_through_calls_once() -> None:
+    regions = {
+        1: SuggestionRegion(1, 1, 10, 50, 0.5, "1:1", frozenset({"1:100"}), 4),
+        2: SuggestionRegion(2, 1, 120, 130, 0.3, "1:100"),
+    }
+    world = _World({}, regions=regions, candidates=[1, 2])
+    search = world.search
+    # 1 alone caps at 4 iterations: 1 / (0.5 + 0.5 / 4) at 4 threads; 2 adds nothing, it runs inside 1
+    assert search._ceiling([1]) == search._ceiling([1, 2]) == 1 / (0.5 + 0.5 * math.ceil(4 / THREADS) / 4)
+    assert search._gain_over([1], [2]) == 1.0
 
 
 def test_hotspot_types_restrict_the_candidates(binding: Dict[str, Any]) -> None:

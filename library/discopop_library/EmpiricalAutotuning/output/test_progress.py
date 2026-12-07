@@ -143,6 +143,22 @@ def test_events_carry_amdahl_bounds(capsys: pytest.CaptureFixture[str]) -> None:
     assert unknown["amdahl_ceiling"] is None and unknown["amdahl_limit"] is None
 
 
+def test_amdahl_bounds_use_nesting_and_the_iteration_cap(capsys: pytest.CaptureFixture[str]) -> None:
+    from discopop_library.Amdahl.model import SuggestionRegion
+
+    reporter = ProgressReporter("cfg")
+    reporter.baseline(10.0, True, 8)
+    outer = SuggestionRegion(1, 1, 10, 50, 0.5, "1:1", frozenset({"1:100"}), 11)
+    reporter.set_regions({1: outer, 2: SuggestionRegion(2, 1, 120, 130, 0.25, "1:100")})
+    bounds = reporter.amdahl_bounds([1, 2])
+    assert bounds["parallel_fraction"] == 0.5
+    assert bounds["amdahl_ceiling"] == round(1 / (0.5 + 0.5 * 2 / 11), 4)
+    assert bounds["amdahl_limit"] == round(1 / (0.5 + 0.5 / 11), 4)
+    assert reporter.amdahl_regions([1, 2]) == [{"share": 0.5, "iterations": 11}]
+    assert reporter.amdahl_regions([9]) is None
+    assert ProgressReporter("cfg").amdahl_regions([1]) is None
+
+
 def test_ceiling_events_carry_config_and_contract_fields(tmp_path: Path) -> None:
     jsonl = os.path.join(tmp_path, "p.jsonl")
     reporter = ProgressReporter("large", jsonl)

@@ -59,10 +59,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from discopop_library.Amdahl.model import (
     SuggestionRegion,
-    amdahl_ceiling,
-    amdahl_limit,
     finite_or_none,
+    kept_region_records,
     parallel_fraction,
+    set_ceiling,
+    set_limit,
 )
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
 
@@ -122,16 +123,22 @@ class ProgressReporter:
         self._regions = regions
 
     def amdahl_bounds(self, suggestions: List[SUGGESTION_ID]) -> Dict[str, Any]:
+        """Parallel fraction, ceiling at the baseline's thread count and limit of a set of suggestions, with nesting
+        and the iteration cap (see :mod:`discopop_library.Amdahl.model`); null where unknown."""
         if self._regions is None or self.thread_count is None:
-            p = None
-        else:
-            p = parallel_fraction([int(s) for s in suggestions], self._regions)
-        ceiling = amdahl_ceiling(p, self.thread_count) if self.thread_count is not None else None
+            return {"parallel_fraction": None, "amdahl_ceiling": None, "amdahl_limit": None}
+        ids = [int(s) for s in suggestions]
         return {
-            "parallel_fraction": finite_or_none(p),
-            "amdahl_ceiling": finite_or_none(ceiling),
-            "amdahl_limit": finite_or_none(amdahl_limit(p)),
+            "parallel_fraction": finite_or_none(parallel_fraction(ids, self._regions)),
+            "amdahl_ceiling": finite_or_none(set_ceiling(ids, self.thread_count, self._regions)),
+            "amdahl_limit": finite_or_none(set_limit(ids, self._regions)),
         }
+
+    def amdahl_regions(self, suggestions: List[SUGGESTION_ID]) -> Optional[List[Dict[str, Any]]]:
+        """``[{"share", "iterations"}]`` of the regions of the set that count (after nesting), None if unknown."""
+        if self._regions is None:
+            return None
+        return kept_region_records([int(s) for s in suggestions], self._regions)
 
     # -- events ------------------------------------------------------------------
 

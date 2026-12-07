@@ -90,6 +90,10 @@ def parse_args() -> AutotunerArguments:
     parser.add_argument("--gain-warning-share", dest="gain_warning_share", type=float, default=0.5, help="[-A 7] A "
     "batch of several suggestions that realized less than this share of the gain its Amdahl ceiling promised is "
     "accepted with a warning naming the suspected members. Default: 0.5")
+    parser.add_argument("--no-iteration-cap", dest="iteration_cap", action="store_false", help="Amdahl ceilings: do "
+    "not limit a loop's speedup by its iteration count. The counts come from the dependence profiling input; a loop "
+    "whose trip count grows with the input is under-counted when profiled on a small input, which lowers its "
+    "ceiling. Default: the cap is on.")
 #    parser.add_argument("--project-path", type=str, default=os.getcwd(), help="Root path of the project to be tuned. \
 #                        Important: Project root will be copied multiple times! It has to contain the executable scripts
 #                        DP_COMPILER.sh and DP_EXECUTE.sh! \
@@ -175,6 +179,7 @@ def parse_args() -> AutotunerArguments:
         time_budget=arguments.time_budget,
         correctness_config=arguments.correctness_config,
         gain_warning_share=arguments.gain_warning_share,
+        iteration_cap=arguments.iteration_cap,
     )
 
 

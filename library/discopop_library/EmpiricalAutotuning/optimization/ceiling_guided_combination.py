@@ -86,7 +86,7 @@ from dataclasses import dataclass, field
 from logging import Logger
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, cast
 
-from discopop_library.Amdahl.model import SuggestionRegion, amdahl_ceiling, parallel_fraction
+from discopop_library.Amdahl.model import SuggestionRegion, set_ceiling
 from discopop_library.Amdahl.regions import build_regions
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
@@ -243,7 +243,7 @@ class CeilingSearch:
 
     def _ceiling(self, ids: Sequence[int]) -> float:
         """Amdahl ceiling of a set at the thread count; the empty set has 1, an unknown share counts as none."""
-        ceiling = amdahl_ceiling(parallel_fraction(ids, self.regions), self.threads)
+        ceiling = set_ceiling(ids, self.threads, self.regions)
         return 1.0 if ceiling is None else ceiling
 
     def _gain_over(self, base: Sequence[int], extra: Sequence[int]) -> float:
@@ -800,7 +800,11 @@ def execute_ceiling_guided_combination(
     by_type = get_patterns_by_hotspot_type(detection_result, hotspot_information)
     candidate_ids = sorted({s for hotspot_type in considered_types for s in by_type.get(hotspot_type, [])})
     hotspot_regions = load_detailed_hotspots(arguments.dot_dp_path)
-    regions = build_regions(detection_result, hotspot_regions) if hotspot_regions else {}
+    regions = (
+        build_regions(detection_result, hotspot_regions, iteration_cap=arguments.iteration_cap)
+        if hotspot_regions
+        else {}
+    )
     with_share = [c for c in candidate_ids if c in regions and regions[c].time_share is not None]
     without_share = [c for c in candidate_ids if c not in with_share]
     exclusions = build_exclusion_map(detection_result)

@@ -65,6 +65,15 @@ def test_ceiling_search_options_default_to_off(monkeypatch: pytest.MonkeyPatch) 
     autotuner_main.parse_args()
     assert captured["time_budget"] == 0.0 and captured["correctness_config"] is None
     assert captured["gain_warning_share"] == 0.5
+    assert captured["iteration_cap"] is True
+
+
+def test_no_iteration_cap_reaches_the_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: Any = {}
+    monkeypatch.setattr(autotuner_main, "AutotunerArguments", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr("sys.argv", ["discopop_autotuner", "--no-iteration-cap"])
+    autotuner_main.parse_args()
+    assert captured["iteration_cap"] is False
 
 
 def test_negative_time_budget_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
