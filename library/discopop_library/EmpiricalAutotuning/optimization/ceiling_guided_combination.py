@@ -473,12 +473,20 @@ class CeilingSearch:
                 batch.append(candidate)
                 if target is not None and math.log(self._gain(batch)) >= target:
                     break
-            elif not batch:
-                self._exclude(candidate, reason)
             elif self._compile(self.accepted + [candidate], [candidate]):
+                # compiles on the accepted set, not with this batch: an interaction, kept for a later batch
                 blocked.add(candidate)
             else:
                 self._exclude(candidate, reason)
+                if target is not None:
+                    # The target was half of the pool's log-gain *including* this candidate. Compiles are lazy now, so
+                    # the candidates that do not build are only found here; keeping the stale target would grow the
+                    # batch until it matches a gain that is no longer available (on adi: three non-compiling
+                    # candidates of 36% share each made one batch of every remaining candidate).
+                    alive = [c for c in pool if self._alive(c)]
+                    target = 0.5 * math.log(self._gain(self._greedy_set(alive))) if alive else 0.0
+                    if batch and math.log(self._gain(batch)) >= target:
+                        break
         return batch
 
     # -- correctness -----------------------------------------------------------------
@@ -866,7 +874,11 @@ def execute_ceiling_guided_combination(
     def time_left() -> Optional[float]:
         return None if deadline is None else deadline - time.time()
 
+    # durations of the compile checks (copy, patch, build): the overhead estimate of a timed run before the first one
+    compile_durations: List[float] = []
+
     def compile_fn(ids: Sequence[int]) -> bool:
+        started = time.time()
         copy = prepare(correctness_reference, correctness_arguments, ids)
         if copy is None:
             return False
@@ -878,6 +890,7 @@ def execute_ceiling_guided_combination(
             compiled = copy.compile_only(correctness_arguments, arguments.thread_count, compile_timeout=cap)
             if not compiled and copy.budget_exhausted:
                 raise BudgetExhausted()
+            compile_durations.append(time.time() - started)
             return compiled
         finally:
             if not correctness_arguments.skip_cleanup:
@@ -905,11 +918,17 @@ def execute_ceiling_guided_combination(
 
     reference_result = cast(ExecutionResult, reference_configuration.execution_result)
     repetitions = max(1, arguments.execution_repetitions)
-    # what a timed run costs beyond its executions, from the last one (compile, validation); unknown before the first
+    # what a timed run costs beyond its executions, from the last one (compile, validation). Before the first one the
+    # last compile check stands in: counting the build as free let a run start that the budget then had to kill (adi,
+    # 30 s budget: 4.5 s left for a 4.4 s run plus its build).
     overhead: List[float] = []
 
     def cost_estimate() -> float:
-        return reference_result.wall_clock_runtime * repetitions + (overhead[-1] if overhead else 0.0)
+        if overhead:
+            beyond_executions = overhead[-1]
+        else:
+            beyond_executions = compile_durations[-1] if compile_durations else 0.0
+        return reference_result.wall_clock_runtime * repetitions + beyond_executions
 
     def measure_fn(ids: Sequence[int]) -> Tuple[float, bool]:
         started = time.time()

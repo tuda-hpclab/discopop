@@ -255,6 +255,17 @@ def test_batch_takes_the_best_candidate_alone_when_it_holds_half_the_log_gain() 
     assert world.timed == [[1]]
 
 
+def test_batch_target_drops_the_gain_of_candidates_that_turn_out_not_to_compile() -> None:
+    # The top candidate does not build; it is found out only when the batch considers it (lazy compiles). Half of the
+    # log-gain of the pool *with* it is out of reach for the rest, so a stale target would batch every candidate.
+    shares = {1: 0.45, 2: 0.35}
+    shares.update({i: 0.02 for i in range(3, 9)})
+    world = _World(shares, compile_ok=lambda ids: 1 not in ids, max_measurements=1)
+    world.run()
+    assert world.search.excluded["compile"] == [1]
+    assert world.timed == [[2]]
+
+
 def test_batch_takes_the_long_tail_together() -> None:
     world = _World({i: 0.05 for i in range(1, 9)}, max_measurements=1)
     world.run()
