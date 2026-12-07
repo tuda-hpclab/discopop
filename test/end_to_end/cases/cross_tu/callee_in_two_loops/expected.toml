@@ -1,0 +1,3 @@
+# the loop at 1:13 carries x, the one at 1:17 does not
+[do_all]
+lines = ["1:7", "1:17"]

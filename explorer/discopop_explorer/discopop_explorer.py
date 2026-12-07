@@ -44,7 +44,7 @@ from discopop_library.StatusReporting.console import banner, stage, success, war
 from discopop_explorer.classes.PEGraph.PEGraphX import PEGraphX
 from discopop_explorer.json_serializer import PatternBaseSerializer
 from discopop_explorer.utilities.PEGraphConstruction.parser import parse_inputs
-from discopop_explorer.utilities.callpath_states import read_callpath_tree
+from discopop_explorer.utilities.callpath_states import add_runtime_states, read_callpath_tree, RUNTIME_STATES_FILE
 from discopop_explorer.pattern_detection import PatternDetectorX
 from discopop_explorer.classes.patterns.UnsureSuggestions import DEFAULT_MAX_BLOCKERS, UnsureSuggestions
 from discopop_explorer.classes.patterns.PatternDecisions import PatternDecisionLog
@@ -168,6 +168,7 @@ def __run(
         pet.callpath_tree = read_callpath_tree(
             os.path.join(os.path.dirname(dep_file), "stateID_to_callpath_mapping.txt")
         )
+        add_runtime_states(pet.callpath_tree, os.path.join(os.path.dirname(dep_file), RUNTIME_STATES_FILE))
         pet.validate()
 
     # pet.show()

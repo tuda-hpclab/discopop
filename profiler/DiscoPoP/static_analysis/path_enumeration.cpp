@@ -349,12 +349,16 @@ void SavePathStateTransitions(StaticCallPathTree* call_path_tree_ptr) {
 // function without callers in this module, to callpath_function_entries.txt. Functions are
 // identified by the instruction id of their __dp_func_entry call. The runtime library follows a
 // call's transition into a function only if it leads to an entry state of the entered function,
-// and else switches to the function's root entry state (see enter_function_for_callstate).
+// and else enters the function's root entry state below the state of the call (see
+// EnterFunctionForCallstate).
+// The names tie a call into another module to the function it enters: N names the function of a
+// root entry state, D the function a state of a function without instrumentation in this module
+// stands for (a function of another module, or of library code). Names are mangled, without spaces.
 void SaveFunctionEntries(StaticCallPathTree* call_path_tree_ptr) {
   profiler_files::FileLock file_lock("callpath_function_entries.txt");
   std::ofstream file = profiler_files::Open("callpath_function_entries.txt");
-  file
-      << "# Format: S <state_id> <function_entry_instruction_id> | E <function_entry_instruction_id> <root_state_id>\n";
+  file << "# Format: S <state_id> <function_entry_instruction_id> | E <function_entry_instruction_id> <root_state_id>"
+          " | N <function_entry_instruction_id> <function name> | D <state_id> <function name>\n";
   std::string buffer;
   for (auto path_node : call_path_tree_ptr->all_nodes) {
     if (path_node->base_node == nullptr || path_node->base_node->GetType()) {
@@ -362,11 +366,17 @@ void SaveFunctionEntries(StaticCallPathTree* call_path_tree_ptr) {
     }
     std::int32_t function_entry_id = path_node->base_node->function_entry_instruction_id;
     if (function_entry_id == 0) {
+      // not for the callbacks of the profiler and the intrinsics: no module has their code
+      const std::string& label = path_node->base_node->GetLabel();
+      if (!path_node->base_node->is_loopstate && label.rfind("__dp_", 0) != 0 && label.rfind("llvm.", 0) != 0) {
+        buffer += "D " + std::to_string(path_node->path_id) + " " + label + "\n";
+      }
       continue;
     }
     buffer += "S " + std::to_string(path_node->path_id) + " " + std::to_string(function_entry_id) + "\n";
     if (path_node->prefix == call_path_tree_ptr->root) {
       buffer += "E " + std::to_string(function_entry_id) + " " + std::to_string(path_node->path_id) + "\n";
+      buffer += "N " + std::to_string(function_entry_id) + " " + path_node->base_node->GetLabel() + "\n";
     }
   }
   file << buffer;

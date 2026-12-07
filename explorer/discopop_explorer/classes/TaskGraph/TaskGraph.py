@@ -43,6 +43,7 @@ from discopop_explorer.classes.PEGraph.CUNode import CUNode
 from discopop_explorer.classes.PEGraph.Dependency import CARRIED_OUTSIDE, CarriedByLoop, Dependency
 
 from discopop_explorer.classes.TaskGraph.Branching.TGEndBranchNode import TGEndBranchNode
+from discopop_explorer.utilities.callpath_states import add_runtime_states, RUNTIME_STATES_FILE
 from discopop_explorer.classes.TaskGraph.Branching.TGEndBranchParentNode import TGEndBranchParentNode
 from discopop_explorer.classes.TaskGraph.Branching.TGStartBranchNode import TGStartBranchNode
 from discopop_explorer.classes.TaskGraph.Branching.TGStartBranchParentNode import TGStartBranchParentNode
@@ -3625,6 +3626,8 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
                 # they repeat heavily across states (function names, call markers), so intern them.
                 label = sys.intern(" ".join(line_split[2:]))
                 prefix_tree[state_id] = (parent_state_id, label)
+        # the states the profiler created during the run, below the calls that entered them
+        add_runtime_states(prefix_tree, os.path.join(Path(str(dynamic_dependency_file)).parent, RUNTIME_STATES_FILE))
         if len(prefix_tree) == 0:
             warnings.warn(
                 "No callpaths could be read from " + state_mappings_file + ". "

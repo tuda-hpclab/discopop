@@ -1,0 +1,1 @@
+# no do-all: the loop at 1:5 carries the state of the generator, two calls deep

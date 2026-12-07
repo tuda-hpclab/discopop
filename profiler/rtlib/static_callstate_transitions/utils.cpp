@@ -66,6 +66,15 @@ CallState* GetTransitionTargetWithFallthrough(CallState* state, int32_t instruct
   }
   return transition_target;
 }
+
+// the target of the state's transition, also for the states created at runtime (see CallStateGraph::Graft)
+CallState* Step(CallState* state, int32_t instruction_id) {
+  // the static states (all of them in a program without such calls) stay on the inlined path of the callbacks
+  if (state->GetTemplate() == nullptr || call_state_graph == nullptr) {
+    return GetTransitionTargetWithFallthrough(state, instruction_id);
+  }
+  return call_state_graph->TransitionTarget(state, instruction_id);
+}
 }  // namespace
 
 void SetCurrentCallpathState(CallState* state) {
@@ -77,7 +86,10 @@ void UpdateCallstate(int32_t instruction_id) {
   if (!callstate_owner || callstate_hot.frozen) {
     return;
   }
-  CallState* transition_target = GetTransitionTargetWithFallthrough(current_callpath_state, instruction_id);
+  if (current_callpath_state == nullptr) {
+    return;
+  }
+  CallState* transition_target = Step(current_callpath_state, instruction_id);
   if (transition_target) {
     SetCurrentCallpathState(transition_target);
   }
@@ -136,20 +148,33 @@ void EnterFunctionForCallstate(int32_t function_entry_id) {
   if (!callstate_owner) {
     return;
   }
+  // entered from a function the tracking knows (not main, a global constructor or destructor)
+  const bool inside_a_function = !callstate_hot.frames.empty();
+  CallState* caller = current_callpath_state;
+  const bool caller_known = !callstate_hot.frozen && caller != nullptr;
   callstate_hot.frames.push_back({current_callpath_state, callstate_hot.frozen, function_entry_id});
 
   CallState* target = nullptr;
-  if (call_instruction != 0 && !callstate_hot.frozen) {
-    target = GetTransitionTargetWithFallthrough(current_callpath_state, call_instruction);
+  CallState* call_target = nullptr;
+  if (call_instruction != 0 && caller_known) {
+    call_target = Step(caller, call_instruction);
     // the call's transition is valid only if it leads into the entered function. Otherwise the
     // callee was not the entered function (a call into code without instrumentation, which called
     // back into instrumented code) or is not known in the caller's translation unit.
-    if (target && target->GetFunctionEntryId() != function_entry_id) {
-      target = nullptr;
+    if (call_target && call_target->StaticState()->GetFunctionEntryId() == function_entry_id) {
+      target = call_target;
     }
   }
   if (!target && call_state_graph) {
-    target = call_state_graph->GetFunctionEntryState(function_entry_id);
+    CallState* root = call_state_graph->GetFunctionEntryState(function_entry_id);
+    // the root entry state of the function, followed below the state of the call: the accesses of the function
+    // stay tied to the calling context (e.g. the iteration of a loop calling it)
+    if (root != nullptr && caller_known && inside_a_function) {
+      target = call_state_graph->Graft(caller, call_target, root, function_entry_id);
+    }
+    if (!target) {
+      target = root;
+    }
   }
   if (target) {
     SetCurrentCallpathState(target);

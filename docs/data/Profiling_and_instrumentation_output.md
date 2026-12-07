@@ -27,6 +27,7 @@ The examples on this page come from `example/example.cpp` of the repository (fil
 | `callpath_state_transitions.txt` | pass | runtime | state transitions per instruction |
 | `callpath_state_return_targets.txt` | pass | runtime | states reached when a function returns |
 | `callpath_function_entries.txt` | pass | runtime | entry states of functions |
+| `callpath_runtime_states.txt` | runtime | explorer | callpath states created during the run |
 | `initial_stateID.txt` | pass | runtime | state of `main` |
 | `reduction.txt` | pass | explorer | reduction instructions |
 | `DP_*Counter.txt` | pass | pass | id counters |
@@ -228,12 +229,22 @@ The profiler distinguishes dependencies by the call path and the loop iterations
 
 `callpath_state_return_targets.txt`: the format is `<source state id> <target state id>` (the first line is a comment). It lists the states that are reached when a function returns. A program that consists only of `main` has no entries.
 
-`callpath_function_entries.txt`: the runtime follows a call into a function's callpath state only if the call enters an instrumented function and the transition leads to a state of that function. Otherwise (a call from another module, an indirect or virtual call, a call by library code) it continues in the root state of the entered function, if one exists; if none exists, the caller's state is kept until the function is left. Leaving a function always restores the caller's state. The file identifies a function by the instruction id of its entry instrumentation. `S <state id> <function entry id>` marks a state as entry state of an instance of the function, `E <function entry id> <state id>` names its root entry state. The first line is a comment.
+`callpath_function_entries.txt`: the runtime follows a call into a function's callpath state only if the call enters an instrumented function and the transition leads to a state of that function. Otherwise (a call into another module, an indirect or virtual call, a call by library code) it enters the root state of the entered function, if one exists, *below the state of the call*: inside a function the tracking knows, the entered function gets states of its own per calling context, which follow the transitions of its root state's tree (see `callpath_runtime_states.txt`), so its accesses stay tied to the context of the call, e.g. the iteration of a calling loop. Outside of one (a global constructor, before `main`), with the caller's state unknown, or beyond the limit of such states, it continues in the root state itself. If the function has no root state, the caller's state is kept until the function is left. Leaving a function always restores the caller's state. The file identifies a function by the instruction id of its entry instrumentation. `S <state id> <function entry id>` marks a state as entry state of an instance of the function, `E <function entry id> <state id>` names its root entry state, `N <function entry id> <name>` the (mangled) name of a function with a root entry state, and `D <state id> <name>` marks a state of a function this module calls but has no instrumented code of (another module's or library code): a call into another module enters that state, which then stands for the root state of the called function of the same name. The first line is a comment.
 
 ```text
-# Format: S <state_id> <function_entry_instruction_id> | E <function_entry_instruction_id> <root_state_id>
+# Format: S <state_id> <function_entry_instruction_id> | E <function_entry_instruction_id> <root_state_id> | N <function_entry_instruction_id> <function name> | D <state_id> <function name>
 S 13 2
 E 2 13
+N 2 main
+D 29 _Z4drawj
+```
+
+`callpath_runtime_states.txt`: the callpath states the runtime created during the run (see above), written by every run (only the comment line if there are none). One line `<state id> <base state id> <static state id> <include root>` per state: its callpath is that of the base state, followed by the callpath of the static state from the root state of its function on; that root's own label is part of it if include root is `1` (a state for the root, below a call that has no state for the function), and left out if it is `0` (the base stands for the root already). The explorer adds these states to the tree of `stateID_to_callpath_mapping.txt`, a static state on the way that the run did not enter in that context with an id of its own. The ids follow those of the static states (`DP_CallpathStateIDCounter.txt`). `DP_MAX_RUNTIME_CALLPATH_STATES` bounds their number (default 4194304, about 100 bytes each); calls beyond it enter the root state, with a warning on stderr.
+
+```text
+# Format: <state_id> <base_state_id> <static_state_id> <include_root 0|1>
+2001 29 1014 0
+2002 23 1013 1
 ```
 
 `initial_stateID.txt` contains the state id of `main`, the state the program starts in (`13` in the example).
