@@ -190,6 +190,7 @@ class AutotuningPanelMixin(ConfigManagerMixinBase):
             ("4", "Greedy combination"),
             ("5", "Coordinate descent combination"),
             ("6", "Hotspot-guided region descent"),
+            ("7", "Ceiling-guided batch search (budgeted)"),
         ]
         self.autotuning_algorithm_map = {opt[1]: opt[0] for opt in algo_options}
         algo_combo = ttk.Combobox(algo_frame, textvariable=self.autotuning_algorithm_var, state="readonly", width=40)
@@ -319,11 +320,14 @@ class AutotuningPanelMixin(ConfigManagerMixinBase):
         tiles_frame = ttk.Frame(plot_tab)
         tiles_frame.pack(side=tk.TOP, fill=tk.X, padx=5, pady=(6, 2))
         self._autotuning_tile_values = []
+        self._autotuning_tile_captions: List[Any] = []
         # placeholder tiles; labels come from an empty model so they read "—"
         for key, value in ProgressModel().summary_tiles():
             tile = ttk.Frame(tiles_frame)
             tile.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=3)
-            caption_label(tile, key).pack(anchor=tk.W)
+            caption = caption_label(tile, key)
+            caption.pack(anchor=tk.W)
+            self._autotuning_tile_captions.append(caption)
             value_label = heading_label(tile, value)
             value_label.pack(anchor=tk.W)
             self._autotuning_tile_values.append(value_label)
@@ -371,13 +375,18 @@ class AutotuningPanelMixin(ConfigManagerMixinBase):
             return
 
         selected = self.autotuning_algorithm_map.get(self.autotuning_algorithm_var.get(), "0")
-        if selected != "6":
+        if selected not in ("6", "7"):
             hint.config(text="", foreground=widgets.STATUS_IDLE)
             return
 
         if hotspots_available_for_explorer(self.arguments.dot_dp):
             hint.config(
-                text="Ranks hot code regions by their measured runtime. Reproducible across runs.",
+                text=(
+                    "Ranks suggestions by their Amdahl ceiling; runs with the default budget (none) and "
+                    "correctness configuration (the tuning one) from this GUI."
+                    if selected == "7"
+                    else "Ranks hot code regions by their measured runtime. Reproducible across runs."
+                ),
                 foreground=widgets.STATUS_IDLE,
             )
         else:
@@ -545,7 +554,11 @@ class AutotuningPanelMixin(ConfigManagerMixinBase):
         if self._autotuning_tile_values is None or self._autotuning_progress_model is None:
             return
         tiles = self._autotuning_progress_model.summary_tiles()
-        for label_widget, (_key, value) in zip(self._autotuning_tile_values, tiles):
+        captions = getattr(self, "_autotuning_tile_captions", [])
+        for position, (label_widget, (key, value)) in enumerate(zip(self._autotuning_tile_values, tiles)):
+            if position < len(captions):
+                # the ceiling-guided search has tiles of its own
+                captions[position].config(text=key)
             label_widget.config(text=value)
         self._update_autotuning_warning()
 

@@ -25,7 +25,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from discopop_library.Amdahl.model import SuggestionRegion, amdahl_ceiling, amdahl_limit, parallel_fraction
+from discopop_library.Amdahl.model import SuggestionRegion, parallel_fraction, set_ceiling, set_limit
 from discopop_library.EmpiricalAutotuning.output.progress import PROGRESS_PREFIX
 from discopop_library.ProjectManager.plots import mode_style
 
@@ -166,8 +166,12 @@ def parse_execution_results(
                     efficiency = speedup / thread_count if (speedup is not None and thread_count > 0) else None
                     applied = [int(s) for s in execution.get("applied_suggestions", [])]
                     p_frac: Optional[float] = None
+                    ceiling: Optional[float] = None
+                    limit: Optional[float] = None
                     if regions is not None and executed:
                         p_frac = parallel_fraction(applied, regions)
+                        ceiling = set_ceiling(applied, thread_count, regions)
+                        limit = set_limit(applied, regions)
                     records.append(
                         ExecutionRecord(
                             config=config,
@@ -187,8 +191,8 @@ def parse_execution_results(
                             application_failed=application_failed,
                             executed=executed,
                             parallel_fraction=p_frac,
-                            amdahl_ceiling=amdahl_ceiling(p_frac, thread_count),
-                            amdahl_limit=amdahl_limit(p_frac),
+                            amdahl_ceiling=ceiling,
+                            amdahl_limit=limit,
                         )
                     )
     return records

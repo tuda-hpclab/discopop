@@ -7,7 +7,7 @@
 # directory for details.
 
 from tabulate import tabulate  # type: ignore
-from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
+from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry, StoppedSlowEntry
 
 
 import logging
@@ -24,6 +24,11 @@ def _not_applied_cell(stats: DebugStatEntry) -> str:
     return str(failed) if failed else "-"
 
 
+def _time_cell(stats: DebugStatEntry) -> str:
+    """The runtime; a run stopped as too slow than the accepted set only has a lower bound."""
+    return ("> " if isinstance(stats, StoppedSlowEntry) else "") + str(round(stats[1], 5))
+
+
 def show_debug_stats(debug_stats: List[DebugStatEntry], logger: logging.Logger) -> None:
     # show debug stats
     table = []
@@ -31,7 +36,7 @@ def show_debug_stats(debug_stats: List[DebugStatEntry], logger: logging.Logger) 
 
     for stats in sorted(debug_stats, key=lambda x: (x[1]), reverse=True):
         row = []
-        row.append(str(round(stats[1], 5)))
+        row.append(_time_cell(stats))
         row.append(str(stats[0]))
         row.append(str(stats[2]))
         row.append(str(stats[3]))
@@ -49,7 +54,7 @@ def show_info_stats(debug_stats: List[DebugStatEntry], logger: logging.Logger) -
 
     for stats in sorted(debug_stats, key=lambda x: (x[1]), reverse=True):
         row = []
-        row.append(str(round(stats[1], 5)))
+        row.append(_time_cell(stats))
         row.append(str(stats[0]))
         row.append(str(stats[2]))
         row.append(str(stats[3]))

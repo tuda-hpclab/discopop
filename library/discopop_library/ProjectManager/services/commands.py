@@ -66,6 +66,12 @@ def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optio
         command += ["-xr", str(request.repetitions)]
     if not request.kept_build_trees:
         command.append("--no-kept-build-trees")
+    # the ceiling-guided batch search (7) only; unset options keep the autotuner's defaults
+    if request.algorithm == "7":
+        if request.time_budget_s > 0:
+            command += ["--time-budget", f"{request.time_budget_s:g}"]
+        if request.correctness_config:
+            command += ["--correctness-config", request.correctness_config]
     if request.mode == "evaluate":
         if request.evaluate_ids:
             command += ["-s", ",".join(request.evaluate_ids)]

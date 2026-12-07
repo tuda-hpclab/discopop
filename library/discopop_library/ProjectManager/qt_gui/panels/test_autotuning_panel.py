@@ -440,3 +440,78 @@ def test_the_kept_build_trees_can_be_switched_off(fixture: Fixture) -> None:
     assert panel._snapshot_request().kept_build_trees
     panel.kept_build_trees_check.setChecked(False)
     assert not panel._snapshot_request().kept_build_trees
+
+
+def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:
+    panel = fixture.panel
+    panel.show()
+    assert ("7", "Ceiling-guided batch search (budgeted)") in autotuning_panel.ALGORITHM_OPTIONS
+    assert autotuning_panel.DEFAULT_ALGORITHM == "Hotspot-guided region descent"
+    assert not panel.budget_minutes.isVisible() and not panel.correctness_combo.isVisible()
+    panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
+    assert panel.budget_minutes.isVisible() and panel.correctness_combo.isVisible()
+    # the hint about missing hotspot data applies as it does to the region descent
+    assert "run Hotspot Detection first" in panel.algorithm_hint.text()
+    with mock.patch.object(autotuning_panel, "hotspots_available_for_explorer", lambda _dot_dp: True):
+        panel._update_algorithm_hint()
+    assert "Amdahl ceiling" in panel.algorithm_hint.text()
+    panel.algorithm_combo.setCurrentText("Greedy combination")
+    assert not panel.budget_minutes.isVisible()
+
+
+def test_the_ceiling_search_options_are_read_into_the_request(fixture: Fixture) -> None:
+    panel = fixture.panel
+    config_dir = Path(panel.arguments.project_config_dir)
+    for name in ("tiny", "large"):
+        (config_dir / name).mkdir(parents=True, exist_ok=True)
+    panel.project_state.current_config = "large"
+    panel.project_state.publish(ConfigChanged("large"))
+    assert [panel.correctness_combo.itemText(i) for i in range(panel.correctness_combo.count())] == [
+        autotuning_panel.SAME_CONFIGURATION,
+        "large",
+        "tiny",
+    ]
+    panel.budget_minutes.setValue(30)
+    panel.correctness_combo.setCurrentText("tiny")
+    # other algorithms leave the options alone
+    request = panel._snapshot_request()
+    assert request.time_budget_s == 0.0 and request.correctness_config == ""
+    panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
+    request = panel._snapshot_request()
+    assert (request.algorithm, request.time_budget_s, request.correctness_config) == ("7", 1800.0, "tiny")
+    # "same as tuning" and the tuning configuration itself send no option
+    panel.correctness_combo.setCurrentIndex(0)
+    assert panel._snapshot_request().correctness_config == ""
+    panel.correctness_combo.setCurrentText("large")
+    assert panel._snapshot_request().correctness_config == ""
+
+
+def test_ceiling_progress_events_drive_the_tiles_and_the_warning(fixture: Fixture) -> None:
+    panel = fixture.panel
+    for event in (
+        {
+            "event": "ceiling_plan",
+            "target_config": "large",
+            "correctness_config": "tiny",
+            "threads": 4,
+            "budget_s": 600.0,
+        },
+        {"event": "compile_check", "suggestions": [1], "ok": False, "seconds": 1.0, "excluded": [1]},
+        {"event": "correctness_check", "suggestions": [2], "valid": True, "seconds": 0.5, "excluded": []},
+        {
+            "event": "ceiling_batch",
+            "index": 1,
+            "batch": [2, 3],
+            "base": [],
+            "decision": "accepted_with_warning",
+            "warning": "batch 2,3 explains little",
+            "suspects": [3],
+        },
+    ):
+        panel._on_progress(event)
+    captions = [label.text() for label in panel.tile_captions]
+    assert "Budget used" in captions and "Compile checks (failed)" in captions
+    values = dict(zip(captions, [label.text() for label in panel.tile_values]))
+    assert values["Compile checks (failed)"] == "1 (1)" and values["Warnings"] == "1"
+    assert panel.plot_stack.currentIndex() == 1
+    assert "batch 2,3 explains little" in panel.warning_label.text()
