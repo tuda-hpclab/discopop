@@ -48,6 +48,7 @@ from discopop_library.ProjectManager.services.autotuner_results import (
     read_autotuner_applied_suggestions,
 )
 from discopop_library.ProjectManager.services.commands import autotuner_command
+from discopop_library.ProjectManager.services.configurations import list_configurations
 from discopop_library.ProjectManager.services.jobs import (
     CancelPolicy,
     JobEvent,
@@ -100,7 +101,14 @@ ALGORITHM_OPTIONS: List[Tuple[str, str]] = [
     ("4", "Greedy combination"),
     ("5", "Coordinate descent combination"),
     ("6", "Hotspot-guided region descent"),
+    ("7", "Ceiling-guided batch search (budgeted)"),
 ]
+# the algorithms that need hotspot detection results (the share of the runtime each suggestion parallelizes)
+HOTSPOT_ALGORITHMS = ("6", "7")
+CEILING_ALGORITHM = "7"
+# the entry of the correctness configuration selector that stands for the tuning configuration
+SAME_CONFIGURATION = "(same as the tuning configuration)"
+_MAX_BUDGET_MINUTES = 100000
 # the deterministic search: repeating a tuning run reproduces its decisions, which the randomized evolutionary
 # search cannot promise
 DEFAULT_ALGORITHM = "Hotspot-guided region descent"
@@ -175,6 +183,7 @@ class AutotuningPanel(Panel):
         self._load_progress_from_file()
 
         project_state.subscribe(ConfigChanged, lambda _event: self._refresh_suggestions_display())
+        project_state.subscribe(ConfigChanged, lambda _event: self._fill_correctness_configurations())
         project_state.subscribe(PatternsChanged, lambda _event: self._update_ui())
         project_state.subscribe(HotspotsChanged, lambda _event: self._update_ui())
         project_state.subscribe(HotspotsChanged, lambda _event: self._update_algorithm_hint())
@@ -213,12 +222,31 @@ class AutotuningPanel(Panel):
         self.algorithm_combo.setCurrentText(DEFAULT_ALGORITHM)
         self.algorithm_combo.currentTextChanged.connect(lambda _text: self._update_algorithm_hint())
 
+        # algorithm 7 only: the time budget of the whole search and where the correctness is checked
+        self.budget_minutes = QSpinBox()
+        self.budget_minutes.setRange(0, _MAX_BUDGET_MINUTES)
+        self.budget_minutes.setSuffix(" min")
+        self.budget_minutes.setSpecialValueText("unlimited")
+        self.correctness_combo = QComboBox()
+        self._fill_correctness_configurations()
+
         section = widgets.FormSection("Settings")
         # the default algorithm stops immediately when no hotspot detection results exist, so say that here rather
         # than letting the run fail for a reason that is only visible in the console output
         algorithm_hint = section.add_row("Algorithm:", self.algorithm_combo, " ", stretch_field=True)
         assert algorithm_hint is not None
         self.algorithm_hint = algorithm_hint
+        self.settings_section = section
+        section.add_row(
+            "Time budget:",
+            self.budget_minutes,
+            "Wall clock of the whole search (checks and timed runs, plus the final re-run). 0 = unlimited.",
+        )
+        section.add_row(
+            "Correctness on:",
+            self.correctness_combo,
+            "Correctness is checked on this configuration; a smaller one than the tuning configuration saves time.",
+        )
         section.add_row("Threads:", self.threads, "auto = CPU count / 2; custom counts can be typed.")
         section.add_row(
             "Repetitions:",
@@ -231,6 +259,18 @@ class AutotuningPanel(Panel):
             "Only suggestions of these hotspot classes are considered.",
         )
         return section
+
+    def _fill_correctness_configurations(self) -> None:
+        """The project's configurations into the correctness selector, keeping the selection if it still exists."""
+        previous = self.correctness_combo.currentText()
+        self.correctness_combo.clear()
+        self.correctness_combo.addItem(SAME_CONFIGURATION)
+        self.correctness_combo.addItems(list_configurations(self.arguments.project_config_dir))
+        index = self.correctness_combo.findText(previous)
+        self.correctness_combo.setCurrentIndex(index if index >= 0 else 0)
+
+    def _selected_algorithm(self) -> str:
+        return self.algorithm_map.get(self.algorithm_combo.currentText(), "0")
 
     def _build_advanced(self) -> QWidget:
         self.log_level = widgets.log_level_selector("WARNING")
@@ -308,12 +348,17 @@ class AutotuningPanel(Panel):
         # the live search plot, refreshed from the autotuner's @@AT_PROGRESS stream (the human-readable log is in the
         # output pane)
         self.tile_values: List[QLabel] = []
+        self.tile_captions: List[QLabel] = []
         tiles = widgets.hbox(margins=2)
         # placeholder tiles; the values come from an empty model, so they read "—"
         for key, value in ProgressModel().summary_tiles():
             value_label = widgets.heading_label(value)
+            # the ceiling-guided search has longer values (the excluded suggestions by reason)
+            value_label.setWordWrap(True)
+            caption = widgets.caption_label(key)
             self.tile_values.append(value_label)
-            tiles.addLayout(widgets.vbox(widgets.caption_label(key), value_label, spacing=0), 1)
+            self.tile_captions.append(caption)
+            tiles.addLayout(widgets.vbox(caption, value_label, spacing=0), 1)
 
         # a configuration whose patches did not apply was never run, so it is not a parallel measurement: called out
         # here as well as in the plot, because it invalidates the conclusion one would otherwise draw from the run
@@ -344,15 +389,24 @@ class AutotuningPanel(Panel):
     def _update_algorithm_hint(self) -> None:
         """Warn when the selected algorithm needs hotspot data the project lacks.
 
-        Only the hotspot-guided descent hard-requires ``Hotspots.json``; it aborts without measuring anything when
-        none exists. Since it is the default, a project that never ran hotspot detection would otherwise look as
-        though the tuner simply did nothing.
+        The hotspot-guided descent hard-requires ``Hotspots.json`` and aborts without measuring anything when none
+        exists; the ceiling-guided batch search needs it for the shares and falls back to coordinate descent. Since
+        the descent is the default, a project that never ran hotspot detection would otherwise look as though the
+        tuner simply did nothing.
         """
-        if self.algorithm_map.get(self.algorithm_combo.currentText(), "0") != "6":
+        algorithm = self._selected_algorithm()
+        ceiling = algorithm == CEILING_ALGORITHM
+        self.settings_section.set_row_visible(self.budget_minutes, ceiling)
+        self.settings_section.set_row_visible(self.correctness_combo, ceiling)
+        if algorithm not in HOTSPOT_ALGORITHMS:
             self.algorithm_hint.setText("")
             widgets.set_label_color(self.algorithm_hint, widgets.STATUS_IDLE)
         elif hotspots_available_for_explorer(self.arguments.dot_dp):
-            self.algorithm_hint.setText("Ranks hot code regions by their measured runtime. Reproducible across runs.")
+            self.algorithm_hint.setText(
+                "Ranks suggestions by their Amdahl ceiling and times only promising batches, within the budget."
+                if ceiling
+                else "Ranks hot code regions by their measured runtime. Reproducible across runs."
+            )
             widgets.set_label_color(self.algorithm_hint, widgets.STATUS_IDLE)
         else:
             self.algorithm_hint.setText("No hotspot results: run Hotspot Detection first, or pick another algorithm.")
@@ -472,7 +526,7 @@ class AutotuningPanel(Panel):
 
     def _show_plot_or_caption(self, text: str) -> None:
         """Show the plot once the model has events; otherwise the caption ``text``."""
-        if self.progress_model.measurements or self.progress_model.generations:
+        if self.progress_model.measurements or self.progress_model.generations or self.progress_model.checks:
             self.plot_stack.setCurrentIndex(1)
         else:
             self.plot_empty_label.setText(text)
@@ -483,18 +537,27 @@ class AutotuningPanel(Panel):
         chart_embedding.redraw(self.canvas)
 
     def _update_tiles(self) -> None:
-        for label, (_key, value) in zip(self.tile_values, self.progress_model.summary_tiles()):
+        # the ceiling-guided search shows tiles of its own: the captions follow the model
+        for label, caption, (key, value) in zip(
+            self.tile_values, self.tile_captions, self.progress_model.summary_tiles()
+        ):
+            caption.setText(key)
             label.setText(value)
         self._update_warning()
 
     def _update_warning(self) -> None:
         """Show / hide the not-applied banner above the live plot."""
         warning = self.progress_model.not_applied_warning()
-        if warning is None:
+        lines = []
+        if warning is not None:
+            lines.append(warning + " Their runtimes are not measurements - the code was left unmodified.")
+        # the ceiling-guided search's batches whose gain the ceiling does not explain
+        lines += ["⚠ " + text for text in self.progress_model.ceiling_warnings()]
+        if not lines:
             self.warning_label.hide()
             self.warning_label.setText("")
             return
-        self.warning_label.setText(warning + " Their runtimes are not measurements - the code was left unmodified.")
+        self.warning_label.setText("\n".join(lines))
         self.warning_label.show()
 
     def _load_progress_from_file(self) -> None:
@@ -615,18 +678,30 @@ class AutotuningPanel(Panel):
         elif not self.search_space_selector.is_all_selected():
             search_space_ids = tuple(self.search_space_selector.get_selected_ids())
 
+        configuration = self.project_state.current_config or "tiny"
+        algorithm = self._selected_algorithm()
+        correctness = self.correctness_combo.currentText()
+        # the options of the ceiling-guided search are read for that algorithm only
+        time_budget_s = float(self.budget_minutes.value() * 60) if algorithm == CEILING_ALGORITHM else 0.0
+        correctness_config = (
+            correctness
+            if algorithm == CEILING_ALGORITHM and correctness not in ("", SAME_CONFIGURATION, configuration)
+            else ""
+        )
         return AutotunerRequest(
-            configuration=self.project_state.current_config or "tiny",
+            configuration=configuration,
             hotspot_types=hotspot_types,
             threads=self.threads.value(),
             repetitions=repetitions,
             repetitions_warning=repetitions_warning,
-            algorithm=self.algorithm_map.get(self.algorithm_combo.currentText(), "0"),
+            algorithm=algorithm,
             log_level=self.log_level.currentText(),
             mode=mode,
             evaluate_ids=evaluate_ids,
             search_space_ids=search_space_ids,
             kept_build_trees=self.kept_build_trees_check.isChecked(),
+            time_budget_s=time_budget_s,
+            correctness_config=correctness_config,
         )
 
     def _announce_request(self, request: AutotunerRequest) -> None:
@@ -642,6 +717,10 @@ class AutotuningPanel(Panel):
         output(f"  Threads: {request.threads}\n")
         output(f"  Repetitions: {request.repetitions}\n")
         output(f"  Algorithm: {request.algorithm}\n")
+        if request.algorithm == CEILING_ALGORITHM:
+            budget = f"{request.time_budget_s / 60:g} min" if request.time_budget_s > 0 else "unlimited"
+            output(f"  Time budget: {budget}\n")
+            output(f"  Correctness on: {request.correctness_config or request.configuration}\n")
         output(f"  Log Level: {request.log_level}\n\n")
 
         if request.mode == EVALUATE_MODE:

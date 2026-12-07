@@ -96,6 +96,7 @@ class _NoValidation:
     compile_required = False
     compile_successful = True
     validate_result = None
+    deadline_expired = False
 
     def verdict(self, current: bool) -> bool:
         return current

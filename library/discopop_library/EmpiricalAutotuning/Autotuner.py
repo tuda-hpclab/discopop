@@ -24,6 +24,10 @@ from discopop_library.EmpiricalAutotuning.optimization.check_single_combination 
 from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combination import (
     execute_coordinate_descent_combination,
 )
+from discopop_library.EmpiricalAutotuning.optimization.ceiling_guided_combination import (
+    CeilingOutcome,
+    execute_ceiling_guided_combination,
+)
 from discopop_library.EmpiricalAutotuning.optimization.evolutionary_combination import execute_evolutionary_combination
 from discopop_library.EmpiricalAutotuning.optimization.greedy_combination import execute_greedy_combination
 from discopop_library.EmpiricalAutotuning.optimization.hotspot_guided_combination import (
@@ -43,6 +47,7 @@ from discopop_library.EmpiricalAutotuning.output.progress import (
     DebugStatEntry,
     ProgressList,
     ProgressReporter,
+    StoppedSlowEntry,
     count_outcomes,
     set_active_reporter,
 )
@@ -60,6 +65,9 @@ from discopop_library.result_classes.loading import load_detection_result
 logger = logging.getLogger("Autotuner")
 
 configuration_counter = 1
+
+# the keys -A 7 adds to a configuration's entry in results.json (absent for every other algorithm)
+CEILING_RESULT_KEYS = ("search_complete", "stop_reason", "time_budget_s", "tuning_time_s")
 
 
 def get_unique_configuration_id() -> int:
@@ -141,6 +149,8 @@ def write_measurements(auto_tuner_dir: str, debug_stats: List[DebugStatEntry]) -
                     "return_code": entry[2],
                     "result_valid": entry[3],
                     "thread_sanitizer": entry[4],
+                    # a run stopped for being slower than the accepted set: ``runtime`` is only a lower bound
+                    **({"stopped_slow": True} if isinstance(entry, StoppedSlowEntry) else {}),
                 }
                 for entry in debug_stats
             ],
@@ -170,6 +180,8 @@ def reference_failure_reason(result: ExecutionResult) -> Optional[str]:
 
 
 def run(arguments: AutotunerArguments) -> None:
+    # the time budget of -A 7 counts from here: the reference run is part of it
+    run_start_time = time.time()
     logger.info("Starting discopop autotuner.")
     # ``ProgressList`` emits a structured "measurement" progress event on every
     # append, so all step-based algorithms report progress without any change.
@@ -261,7 +273,13 @@ def run(arguments: AutotunerArguments) -> None:
     skipped_outside_project = exclude_outside_project_patterns(detection_result, arguments.dot_dp_path, logger)
     # Amdahl bounds for the progress events; never allowed to disturb the search
     try:
-        progress_reporter.set_regions(build_regions(detection_result, load_detailed_hotspots(arguments.dot_dp_path)))
+        progress_reporter.set_regions(
+            build_regions(
+                detection_result,
+                load_detailed_hotspots(arguments.dot_dp_path),
+                iteration_cap=arguments.iteration_cap,
+            )
+        )
     except Exception as e:  # noqa: BLE001
         logger.warning("Amdahl bounds unavailable: " + str(e))
 
@@ -281,6 +299,7 @@ def run(arguments: AutotunerArguments) -> None:
 
     time_limit_s = 3600  # seconds
 
+    ceiling_outcome: Optional[CeilingOutcome] = None
     optimization_start_time = time.time()
     if arguments.suggestions is None:
         if arguments.search_space is not None:
@@ -359,6 +378,19 @@ def run(arguments: AutotunerArguments) -> None:
                 debug_stats,
                 get_unique_configuration_id,
             )
+        elif arguments.algorithm == 7:
+            ceiling_outcome = execute_ceiling_guided_combination(
+                detection_result,
+                hotspot_information,
+                logger,
+                time_limit_s,
+                reference_configuration,
+                arguments,
+                timeout_after,
+                debug_stats,
+                get_unique_configuration_id,
+                start_time=run_start_time,
+            )
         else:
             execute_measure_only(
                 detection_result,
@@ -399,7 +431,11 @@ def run(arguments: AutotunerArguments) -> None:
         return
 
     # select best option and create code folder
-    if arguments.algorithm == 1:
+    if ceiling_outcome is not None:
+        # -A 7: the search timed its accepted set itself (within the budget); that measurement is the result, there
+        # is no re-run
+        best_suggestion_configuration = (ceiling_outcome.accepted, ceiling_outcome.configuration)
+    elif arguments.algorithm == 1:
         for stat_entry in sorted(debug_stats, key=lambda x: len(x[0]), reverse=True):
             if len(stat_entry[0]) != 0 and stat_entry[2] == 0 and stat_entry[3] and stat_entry[4]:
                 sibling_config = reference_configuration.create_copy(
@@ -460,7 +496,19 @@ def run(arguments: AutotunerArguments) -> None:
                 if str(stats[0]) == "[]":
                     f.write(str(stats[0]) + "; " + str(round(stats[1], 3)) + "; " + str(stats[2]) + ";" + "\n")
             # write best measurement
-            for stats in sorted(debug_stats, key=lambda x: x[1], reverse=False):
+            if ceiling_outcome is not None:
+                # -A 7: the result is the accepted set with the search's own measurement of it
+                chosen = cast(ExecutionResult, ceiling_outcome.configuration.execution_result)
+                f.write(
+                    str(list(ceiling_outcome.accepted))
+                    + "; "
+                    + str(round(chosen.runtime, 3))
+                    + "; "
+                    + str(chosen.return_code)
+                    + ";"
+                    + "\n"
+                )
+            for stats in [] if ceiling_outcome is not None else sorted(debug_stats, key=lambda x: x[1], reverse=False):
                 if str(stats[2]) != "0":
                     continue
                 if not stats[3]:  # skip invalid results
@@ -524,6 +572,24 @@ def run(arguments: AutotunerArguments) -> None:
         results_dict[arguments.configuration]["not_applied_count"] = count_outcomes(debug_stats)[3]
         # estimates from the hotspot runtimes; null where unknown
         results_dict[arguments.configuration].update(amdahl)
+        # the regions that count after nesting: the ceiling at any other thread count follows from them
+        amdahl_regions = progress_reporter.amdahl_regions(best_suggestion_configuration[0])
+        if amdahl_regions is None:
+            results_dict[arguments.configuration].pop("amdahl_regions", None)
+        else:
+            results_dict[arguments.configuration]["amdahl_regions"] = amdahl_regions
+        for key in CEILING_RESULT_KEYS:
+            results_dict[arguments.configuration].pop(key, None)  # none of an earlier run
+        if ceiling_outcome is not None:
+            # -A 7: whether the search looked at everything it could have, or this is the best result so far
+            results_dict[arguments.configuration].update(
+                {
+                    "search_complete": ceiling_outcome.complete,
+                    "stop_reason": ceiling_outcome.stop_reason,
+                    "time_budget_s": ceiling_outcome.budget_s,
+                    "tuning_time_s": round(time.time() - run_start_time, 2),
+                }
+            )
 
         with open(results_json_path, "w+") as f:
             json.dump(results_dict, f, sort_keys=True, indent=4)
