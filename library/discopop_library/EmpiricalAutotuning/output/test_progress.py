@@ -156,9 +156,13 @@ def test_ceiling_events_carry_config_and_contract_fields(tmp_path: Path) -> None
     reporter.ceiling_batch(1, [1], [], 1.5, None, None, None, None, "excluded", None, [])
     reporter.ceiling_suspects([2], True, 1.2, 2.0)
     reporter.ceiling_stop("headroom", 12.345, 3600.0, 4, 2, 1, {"compile": [3]})
+    reporter.ceiling_stop("budget", 99.0, 100.0, 4, 2, 1, {}, False)
     reporter.close()
     events = _read_jsonl(jsonl)
     by_kind = {e["event"]: e for e in events}
+    stops = [e for e in events if e["event"] == "ceiling_stop"]
+    # ``complete`` is optional (streams of older versions have none) and False when a limit ended the search
+    assert "complete" not in stops[0] and stops[1]["complete"] is False
     for kind in [
         "ceiling_plan",
         "compile_check",
@@ -174,4 +178,4 @@ def test_ceiling_events_carry_config_and_contract_fields(tmp_path: Path) -> None
     assert by_kind["correctness_check"]["excluded"] == [1] and by_kind["correctness_check"]["tsan"] is True
     batch = by_kind["ceiling_batch"]
     assert batch["measured_gain"] is None and batch["expected_gain"] == 1.5 and batch["suspects"] == []
-    assert by_kind["ceiling_stop"]["excluded"] == {"compile": [3]} and by_kind["ceiling_stop"]["spent_s"] == 12.35
+    assert stops[0]["excluded"] == {"compile": [3]} and stops[0]["spent_s"] == 12.35

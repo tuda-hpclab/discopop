@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
@@ -21,7 +22,8 @@ from discopop_library.PatchApplicator.patch_applicator import run_with_result as
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.configurations.compile_script import resolve_compile_script_path
 from discopop_library.ProjectManager.configurations.copying import copy_configuration
-from discopop_library.ProjectManager.configurations.execution import execute_configuration
+from discopop_library.ProjectManager.configurations.deadline import limited_timeout
+from discopop_library.ProjectManager.configurations.execution import TIMEOUT_EXIT_CODE, execute_configuration
 from discopop_library.ProjectManager.configurations.execution_time import resolve_execution_time_regex
 from discopop_library.ProjectManager.configurations.validation import run_validation_phase
 from discopop_library.ProjectManager.configurations.build_sharing import build_owner_of
@@ -96,6 +98,11 @@ class CodeConfiguration(object):
     # no suggestions were requested (e.g. the reference configuration).
     suggestion_application: Optional[PatchApplicationResult]
 
+    # True when a step was stopped because the deadline given to execute()/compile_only() ran out. Whatever the
+    # configuration's execution_result says then (a timeout, a failed build, a failed validation) is no verdict about
+    # the code: the step did not get the time it needed.
+    budget_exhausted: bool = False
+
     def __init__(self, root_path: str, config_dot_dp_path: str, settings_name: str):
 
         self.root_path = root_path
@@ -136,20 +143,32 @@ class CodeConfiguration(object):
         return self.root_path + " [" + (", ".join(self.kept_key.suggestions) or "no suggestions") + "]"
 
     def execute(
-        self, arguments: AutotunerArguments, timeout: Optional[float], thread_count: int, is_initial: bool = False
+        self,
+        arguments: AutotunerArguments,
+        timeout: Optional[float],
+        thread_count: int,
+        is_initial: bool = False,
+        deadline: Optional[float] = None,
     ) -> None:
+        """Build and run the configuration.
+
+        ``deadline`` (absolute ``time.time()``) bounds every step (build, execution, validation) together with the
+        step's own limit; a step stopped by it sets ``budget_exhausted``. Without it nothing changes.
+        """
+        self.budget_exhausted = False
         if self.record_failed_application():
             return
         # ``timeout`` is derived from the reference configuration's *runtime*, which
         # says nothing about how long a build may take: a program running for a second
-        # may well take minutes to compile. Builds are therefore never bounded by it.
+        # may well take minutes to compile. Builds are therefore never bounded by it (only by ``deadline``).
         if self.kept_key is not None and not arguments.compile_only:
             # the tree holds one candidate at a time: build and run it without another build in between
             with build_lock(_project_manager_arguments(arguments, timeout), self.kept_key):
-                if self._compile_in_kept_tree(arguments, thread_count):
-                    self.execute_only(arguments, timeout, thread_count, is_initial)
+                if self._compile_in_kept_tree(arguments, thread_count, deadline):
+                    self.execute_only(arguments, timeout, thread_count, is_initial, deadline)
             return
-        compilation_successful = self.compile_only(arguments, thread_count, is_initial)
+        compile_timeout, _ = limited_timeout(None, deadline)
+        compilation_successful = self.compile_only(arguments, thread_count, is_initial, compile_timeout)
         if arguments.compile_only:
             # The build is the whole answer here. A failed build already stored its
             # result in compile_only(); a successful one gets a result that carries no
@@ -158,7 +177,7 @@ class CodeConfiguration(object):
                 self.execution_result = ExecutionResult(0.0, 0, True, True, compiled_only=True)
             return
         if compilation_successful:
-            self.execute_only(arguments, timeout, thread_count, is_initial)
+            self.execute_only(arguments, timeout, thread_count, is_initial, deadline)
 
     def record_failed_application(self) -> bool:
         """Turn an incomplete suggestion application into an invalid result, no run.
@@ -184,15 +203,23 @@ class CodeConfiguration(object):
         )
         return True
 
-    def compile_only(self, arguments: AutotunerArguments, thread_count: int, is_initial: bool = False) -> bool:
+    def compile_only(
+        self,
+        arguments: AutotunerArguments,
+        thread_count: int,
+        is_initial: bool = False,
+        compile_timeout: Optional[float] = None,
+    ) -> bool:
         """Build the configuration; returns whether the build succeeded.
 
-        A build has no time limit: the autotuner's timeout is derived from the runtime
-        of the reference configuration and bounds runs, never compilations.
+        A build has no time limit of its own: the autotuner's timeout is derived from the runtime of the reference
+        configuration and bounds runs, never compilations. ``compile_timeout`` (seconds, the time budget a caller
+        has left) is the only bound; a build stopped by it sets ``budget_exhausted``.
         """
         if self.kept_key is not None:
+            deadline = None if compile_timeout is None else time.time() + compile_timeout
             with build_lock(_project_manager_arguments(arguments, None), self.kept_key):
-                return self._compile_in_kept_tree(arguments, thread_count)
+                return self._compile_in_kept_tree(arguments, thread_count, deadline)
         cm_args = ProjectManagerArguments(
             log_level=arguments.log_level,
             write_log=arguments.write_log,
@@ -210,7 +237,7 @@ class CodeConfiguration(object):
             reset_execution_results=False,
             gui=False,
             label_prefix="",
-            timeout_compilation=None,
+            timeout_compilation=compile_timeout,
             timeout_execution=None,
             timeout_validation=None,
         )
@@ -233,10 +260,12 @@ class CodeConfiguration(object):
             settings_path,
             compile_sh,
             thread_count,
-            None,
+            compile_timeout,
         )
 
         if ret is None or ret[0] != 0:
+            if compile_timeout is not None and ret is not None and ret[0] == TIMEOUT_EXIT_CODE:
+                self.budget_exhausted = True
             message = "Error during compilation of " + self.root_path
             if ret is not None:
                 message += " (return code " + str(ret[0]) + ")"
@@ -247,10 +276,12 @@ class CodeConfiguration(object):
             compilation_successful = False
         return compilation_successful
 
-    def _compile_in_kept_tree(self, arguments: AutotunerArguments, thread_count: int) -> bool:
+    def _compile_in_kept_tree(
+        self, arguments: AutotunerArguments, thread_count: int, deadline: Optional[float] = None
+    ) -> bool:
         """Make the kept build tree hold this candidate (``configurations/building.py``: the tree is updated, and
         compiled incrementally if the configuration has a compile_incremental.sh). The caller holds the lock. Like
-        every build of the autotuner, it has no time limit (see compile_only)."""
+        every build of the autotuner, it has no time limit (see compile_only) except the optional ``deadline``."""
         assert self.kept_key is not None
         key = self.kept_key
         pm_arguments = _project_manager_arguments(arguments, None, key.suggestions)
@@ -268,6 +299,7 @@ class CodeConfiguration(object):
             BuildPolicy.AUTO,
             timeout=None,
             message=lambda text: logger.debug(text.rstrip()),
+            deadline=deadline,
         )
         if outcome.result in (BuildResult.BUILT, BuildResult.REUSED) and outcome.tree is not None:
             self.build_annotations = {"build_id": key.build_id}
@@ -280,13 +312,24 @@ class CodeConfiguration(object):
             self.suggestion_application = outcome.application_result
             self.record_failed_application()
             return False
+        if (
+            deadline is not None
+            and outcome.compile_result is not None
+            and outcome.compile_result[0] == TIMEOUT_EXIT_CODE
+        ):
+            self.budget_exhausted = True
         stderr = outcome.compile_result[3] if outcome.compile_result is not None else outcome.message
         print("Error during compilation!\nSTDERR: " + stderr)
         self.execution_result = ExecutionResult(0.1, 1, False, False, compilation_failed=True)
         return False
 
     def execute_only(
-        self, arguments: AutotunerArguments, timeout: Optional[float], thread_count: int, is_initial: bool = False
+        self,
+        arguments: AutotunerArguments,
+        timeout: Optional[float],
+        thread_count: int,
+        is_initial: bool = False,
+        deadline: Optional[float] = None,
     ) -> None:
         cm_args = ProjectManagerArguments(
             log_level=arguments.log_level,
@@ -326,6 +369,8 @@ class CodeConfiguration(object):
         # is read alongside it because the per-candidate timeout derived from this
         # run has to bound the whole process, not just the part the program times.
         measurement: Dict[str, Any] = {}
+        # repetitions run one after the other: together they must end before the deadline
+        run_timeout, run_limited = limited_timeout(timeout, deadline, max(1, arguments.execution_repetitions))
         ret = execute_configuration(
             cm_args,
             self.root_path,
@@ -333,7 +378,7 @@ class CodeConfiguration(object):
             settings_path,
             execute_sh_path,
             thread_count,
-            timeout,
+            run_timeout,
             execution_time_regex=resolve_execution_time_regex(config_path, arguments.execution_time_regex),
             measurement=measurement,
             repetitions=arguments.execution_repetitions,
@@ -345,6 +390,8 @@ class CodeConfiguration(object):
         else:
             result_returncode, required_time, out, err = ret
         wall_clock_time = float(measurement.get("wall_clock_time", required_time))
+        if run_limited and result_returncode == TIMEOUT_EXIT_CODE:
+            self.budget_exhausted = True
 
         # A configuration is valid only if execute.sh succeeded AND, when an
         # optional validate.sh exists, it also succeeds. validate.sh re-runs the
@@ -367,7 +414,10 @@ class CodeConfiguration(object):
                 # a build, which the runtime derived timeout must not bound (see compile_only)
                 timeout_compilation=None,
                 timeout_validation=timeout,
+                deadline=deadline,
             )
+            if validation.deadline_expired:
+                self.budget_exhausted = True
             if validation.compile_required and self.kept_key is not None:
                 # the validation build changed the kept tree: the next candidate is compiled in full
                 invalidate_build(cm_args.project_dir, self.kept_key)

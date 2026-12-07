@@ -25,6 +25,7 @@ from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combin
     execute_coordinate_descent_combination,
 )
 from discopop_library.EmpiricalAutotuning.optimization.ceiling_guided_combination import (
+    CeilingOutcome,
     execute_ceiling_guided_combination,
 )
 from discopop_library.EmpiricalAutotuning.optimization.evolutionary_combination import execute_evolutionary_combination
@@ -63,6 +64,9 @@ from discopop_library.result_classes.loading import load_detection_result
 logger = logging.getLogger("Autotuner")
 
 configuration_counter = 1
+
+# the keys -A 7 adds to a configuration's entry in results.json (absent for every other algorithm)
+CEILING_RESULT_KEYS = ("search_complete", "stop_reason", "time_budget_s", "tuning_time_s")
 
 
 def get_unique_configuration_id() -> int:
@@ -172,25 +176,9 @@ def reference_failure_reason(result: ExecutionResult) -> Optional[str]:
     return None
 
 
-def selection_order(
-    debug_stats: List[DebugStatEntry], ceiling_accepted: Optional[List[SUGGESTION_ID]]
-) -> List[DebugStatEntry]:
-    """The entries the final selection tries, best first (the first that can be re-applied and is valid wins).
-
-    Generally the fastest measurement. The ceiling-guided search (-A 7) decides with its own noise rule: a faster
-    measurement of a superset of what it accepted may be within the noise of the accepted set, and picking it would
-    undo that rule and contradict ``ceiling_search.json``. Its accepted set is therefore the only candidate (none:
-    the reference stays the result). ``ceiling_accepted`` is None for every other algorithm, and for -A 7 when it
-    handed over to another search.
-    """
-    if ceiling_accepted is None:
-        return sorted(debug_stats, key=lambda x: (x[1]))
-    if not ceiling_accepted:
-        return []
-    return [(sorted(ceiling_accepted), 0.0, 0, True, True, "", [])]
-
-
 def run(arguments: AutotunerArguments) -> None:
+    # the time budget of -A 7 counts from here: the reference run is part of it
+    run_start_time = time.time()
     logger.info("Starting discopop autotuner.")
     # ``ProgressList`` emits a structured "measurement" progress event on every
     # append, so all step-based algorithms report progress without any change.
@@ -302,7 +290,7 @@ def run(arguments: AutotunerArguments) -> None:
 
     time_limit_s = 3600  # seconds
 
-    ceiling_accepted: Optional[List[SUGGESTION_ID]] = None
+    ceiling_outcome: Optional[CeilingOutcome] = None
     optimization_start_time = time.time()
     if arguments.suggestions is None:
         if arguments.search_space is not None:
@@ -382,7 +370,7 @@ def run(arguments: AutotunerArguments) -> None:
                 get_unique_configuration_id,
             )
         elif arguments.algorithm == 7:
-            ceiling_accepted = execute_ceiling_guided_combination(
+            ceiling_outcome = execute_ceiling_guided_combination(
                 detection_result,
                 hotspot_information,
                 logger,
@@ -392,6 +380,7 @@ def run(arguments: AutotunerArguments) -> None:
                 timeout_after,
                 debug_stats,
                 get_unique_configuration_id,
+                start_time=run_start_time,
             )
         else:
             execute_measure_only(
@@ -433,7 +422,11 @@ def run(arguments: AutotunerArguments) -> None:
         return
 
     # select best option and create code folder
-    if arguments.algorithm == 1:
+    if ceiling_outcome is not None:
+        # -A 7: the search timed its accepted set itself (within the budget); that measurement is the result, there
+        # is no re-run
+        best_suggestion_configuration = (ceiling_outcome.accepted, ceiling_outcome.configuration)
+    elif arguments.algorithm == 1:
         for stat_entry in sorted(debug_stats, key=lambda x: len(x[0]), reverse=True):
             if len(stat_entry[0]) != 0 and stat_entry[2] == 0 and stat_entry[3] and stat_entry[4]:
                 sibling_config = reference_configuration.create_copy(
@@ -456,7 +449,7 @@ def run(arguments: AutotunerArguments) -> None:
                     sibling_config.deleteFolder()
                 break
     else:
-        for stat_entry in selection_order(debug_stats, ceiling_accepted):
+        for stat_entry in sorted(debug_stats, key=lambda x: (x[1])):
             if len(stat_entry[0]) != 0 and stat_entry[2] == 0 and stat_entry[3] and stat_entry[4]:
                 sibling_config = reference_configuration.create_copy(
                     arguments, "par_settings.json", get_unique_configuration_id
@@ -494,7 +487,19 @@ def run(arguments: AutotunerArguments) -> None:
                 if str(stats[0]) == "[]":
                     f.write(str(stats[0]) + "; " + str(round(stats[1], 3)) + "; " + str(stats[2]) + ";" + "\n")
             # write best measurement
-            for stats in sorted(debug_stats, key=lambda x: x[1], reverse=False):
+            if ceiling_outcome is not None:
+                # -A 7: the result is the accepted set with the search's own measurement of it
+                chosen = cast(ExecutionResult, ceiling_outcome.configuration.execution_result)
+                f.write(
+                    str(list(ceiling_outcome.accepted))
+                    + "; "
+                    + str(round(chosen.runtime, 3))
+                    + "; "
+                    + str(chosen.return_code)
+                    + ";"
+                    + "\n"
+                )
+            for stats in [] if ceiling_outcome is not None else sorted(debug_stats, key=lambda x: x[1], reverse=False):
                 if str(stats[2]) != "0":
                     continue
                 if not stats[3]:  # skip invalid results
@@ -558,6 +563,18 @@ def run(arguments: AutotunerArguments) -> None:
         results_dict[arguments.configuration]["not_applied_count"] = count_outcomes(debug_stats)[3]
         # estimates from the hotspot runtimes; null where unknown
         results_dict[arguments.configuration].update(amdahl)
+        for key in CEILING_RESULT_KEYS:
+            results_dict[arguments.configuration].pop(key, None)  # none of an earlier run
+        if ceiling_outcome is not None:
+            # -A 7: whether the search looked at everything it could have, or this is the best result so far
+            results_dict[arguments.configuration].update(
+                {
+                    "search_complete": ceiling_outcome.complete,
+                    "stop_reason": ceiling_outcome.stop_reason,
+                    "time_budget_s": ceiling_outcome.budget_s,
+                    "tuning_time_s": round(time.time() - run_start_time, 2),
+                }
+            )
 
         with open(results_json_path, "w+") as f:
             json.dump(results_dict, f, sort_keys=True, indent=4)

@@ -72,7 +72,7 @@ class AutotunerArguments(GeneralArguments):
     # than the improvement the search is asked to detect (--noise-threshold).
     execution_repetitions: int = DEFAULT_TUNING_REPETITIONS
     # Knobs of the ceiling-guided batch search (-A 7), see optimization/ceiling_guided_combination.py.
-    # Wall clock budget (seconds) of the whole search, 0 = unlimited.
+    # Wall clock budget (seconds) of the whole tuner run (from the start of Autotuner.run), 0 = unlimited.
     time_budget: float = 0.0
     # The (smaller) configuration the compile checks and correctness runs use; None = the tuning configuration.
     correctness_config: Optional[str] = None

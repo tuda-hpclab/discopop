@@ -17,22 +17,33 @@ This search uses the ceilings to decide *what to run*:
 * compile checks and correctness runs happen on a cheap configuration (``--correctness-config``, e.g. tiny),
 * only combinations that compile, are correct there and promise a gain by their ceiling are timed on the tuning
   configuration (``-c``, e.g. large),
-* a time budget (``--time-budget``) bounds the whole search; the cost of the one timed run the final selection of
-  ``Autotuner.run`` repeats is reserved in it.
+* a time budget (``--time-budget``) is a hard deadline for the whole tuner run, see below.
 
 The search keeps an ``accepted`` set (starting empty) and walks forward. The *marginal gain* of a candidate ``c`` is
 ``g(c) = C(accepted + c) / C(accepted)`` with ``C`` the Amdahl ceiling at the thread count. Each round ranks the
-compatible candidates by ``g``, builds a *batch* of the best ones (compile-checking while it grows, so only compiling
-combinations are ever run), checks the batch for correctness on the correctness configuration (bisecting a failure),
-and times it once on the tuning configuration. A batch that is faster by the noise threshold is accepted; a batch
-that is not is split in halves, which are tried next (a single candidate that does not pay off is excluded). A batch
-that realized much less of its promised gain than the ceiling predicted is accepted *with a warning* naming the
+compatible candidates by ``g``, builds a *batch* of the best ones (compile-checking lazily while it grows, so only
+compiling combinations are ever run), checks the batch for correctness on the correctness configuration (bisecting a
+failure), and times it once on the tuning configuration. A batch that is faster by the noise threshold is accepted; a
+batch that is not is split in halves, which are tried next (a single candidate that does not pay off is excluded). A
+batch that realized much less of its promised gain than the ceiling predicted is accepted *with a warning* naming the
 members whose individual gain is below the batch's mean (the suspects); at the end one run without the suspects
 decides whether they stay.
 
 The search stops when the candidates are used up, when even all of them could no longer improve the ceiling by the
-noise threshold ("headroom"), when the budget cannot pay for another timed run, or at ``--max-measurements`` timed
-runs.
+noise threshold ("headroom"), when the budget cannot pay for the next step, or at ``--max-measurements`` timed runs.
+
+Time budget. ``--time-budget`` counts from the start of ``Autotuner.run`` (the reference run on the tuning
+configuration and the correctness reference run are charged to it) and everything has to finish or stop within it; the
+best result so far is reported if the search was not complete (``search_complete`` / ``stop_reason`` in
+``results.json``). There is no final re-run and no reserve: the result is the accepted set *with the measurement the
+search made of it*. Two mechanisms keep the deadline:
+
+* gates: before a compile check, a correctness run or a timed run the step's estimate (the last duration of that kind;
+  before the first compile check: allowed; the first correctness run: its reference's wall clock plus the last
+  compile; a timed run: ``cost_estimate_fn``) has to fit into what is left, else the search stops (``budget``);
+* caps: every subprocess of the search gets the time left as its limit (together with its own limit). A step stopped
+  by that cap raises :class:`BudgetExhausted`, which ends the search like Ctrl-C does and is **never a verdict**: the
+  candidate is not excluded, nothing is cached, no batch is recorded and no measurement is appended.
 
 Limitations, on purpose:
 
@@ -45,8 +56,12 @@ Limitations, on purpose:
   price of more timed runs.
 * ``negligible`` candidates (gain below ``1 + noise / 10``) are judged once, against the empty set. The marginal
   gain of a disjoint region *grows* with the parallel fraction already reached, so a candidate that is negligible
-  against the empty set is only dropped, never proven useless; this keeps the pool, and the compile checks of phase
-  0, small.
+  against the empty set is only dropped, never proven useless; this keeps the pool small.
+* Candidates are compiled lazily, when a batch considers them (``accepted + batch + candidate``): a candidate that is
+  never considered is never compiled. A candidate that fails with the batch but compiles with the accepted set alone
+  is only left out of that batch; one that does not compile with the accepted set is excluded.
+* The deadline cannot be guaranteed for the work around the subprocesses (copying and patching a candidate before its
+  compile check or run), and a build or run that ignores SIGTERM of ``timeout`` ends later.
 * An interaction failure (two halves of a batch are correct alone, not together) is only attributed to the batch
   level: the ``excluded`` list of its ``correctness_check`` events stays empty, a candidate excluded by it because it
   failed a second time appears in ``ceiling_stop`` and ``ceiling_search.json``.
@@ -101,6 +116,17 @@ EXCLUSION_REASONS = (
 
 STOP_REASONS = ("headroom", "budget", "pool_empty", "max_measurements", "interrupted")
 
+# the stop reasons of a search that did not look at everything it could have
+INCOMPLETE_STOP_REASONS = ("budget", "max_measurements", "interrupted")
+
+
+class BudgetExhausted(Exception):
+    """A step was stopped (or not started) because the time budget ran out.
+
+    Raised by the callbacks when the cap the budget put on a subprocess was what ended it. The step has no outcome:
+    :class:`CeilingSearch` ends the search without excluding, caching or recording anything for it.
+    """
+
 
 @dataclass(frozen=True)
 class CheckResult:
@@ -143,15 +169,19 @@ class CeilingSearch:
     Callbacks, all receiving the *complete* sorted suggestion set to apply (``accepted`` plus the batch):
 
     * ``compile_fn(ids) -> bool``: does the set compile on the correctness configuration?
-    * ``check_fn(ids) -> CheckResult``: is it correct there? Must not append to ``debug_stats``: the final selection
-      re-runs the fastest entry there, and the runtimes on a small input would win.
+    * ``check_fn(ids) -> CheckResult``: is it correct there? Must not append to ``debug_stats``: a correctness run's
+      runtime on a small input is no measurement.
     * ``measure_fn(ids) -> (runtime, valid)``: time it on the tuning configuration. Must append exactly one entry
       to ``debug_stats``, which emits the ``measurement`` event whose index the ``ceiling_batch`` event reports
       (read from ``reporter.measurement_count`` right after the call).
     * ``cost_estimate_fn() -> seconds``: the expected cost of one timed run (compile and execute).
 
+    A callback whose step was stopped by the time budget raises :class:`BudgetExhausted` (and records nothing).
+
     ``clock`` returns seconds; ``start`` is the clock reading the budget counts from (default: the start of
-    :meth:`run`), so the caller can charge work done before the search proper (the correctness reference run).
+    :meth:`run`), so the caller can charge work done before the search proper (the reference runs).
+    ``correctness_reference_s`` is the wall clock of the correctness configuration's reference run, the first
+    estimate of a correctness run. ``budget_spent_before`` marks a budget that ran out before the search could start.
     """
 
     candidates: Sequence[int]
@@ -171,6 +201,8 @@ class CeilingSearch:
     reporter: ProgressReporter
     correctness_config: str = ""
     start: Optional[float] = None
+    correctness_reference_s: float = 0.0
+    budget_spent_before: bool = False
     # results / state
     accepted: List[int] = field(default_factory=list)
     base_runtime: float = 0.0
@@ -193,6 +225,9 @@ class CeilingSearch:
         # batches to try next, ahead of the ranked pool: halves of a batch that failed or did not pay off
         self._forced: List[List[int]] = []
         self._start = 0.0
+        # the duration of the last compile check and correctness run that were not cache hits: the gates' estimates
+        self._last_compile_s: Optional[float] = None
+        self._last_check_s: Optional[float] = None
         # Results by the frozenset of the full applied set (accepted + batch). A split whose first half is accepted
         # asks for the union that was already timed (and compiled, and checked): repeating it on the expensive
         # configuration would only produce a second noisy sample of the same thing. A hit calls no callback, counts
@@ -285,11 +320,27 @@ class CeilingSearch:
         return self.max_measurements > 0 and self.timed_runs >= self.max_measurements
 
     def _can_afford_timed_run(self) -> bool:
-        """Whether the remaining budget covers one timed run plus the one the final selection repeats."""
+        """Whether the remaining budget covers one timed run (there is no final re-run to reserve for)."""
         remaining = self._remaining()
         if remaining is None:
             return True
-        return remaining >= 2 * self.cost_estimate_fn()
+        return remaining >= self.cost_estimate_fn()
+
+    def _require(self, estimate: float) -> None:
+        """Stop the search (``budget``) unless a step expected to take ``estimate`` seconds fits into the budget."""
+        remaining = self._remaining()
+        if remaining is not None and (remaining <= 0 or remaining < estimate):
+            raise BudgetExhausted()
+
+    def _check_estimate(self) -> float:
+        if self._last_check_s is not None:
+            return self._last_check_s
+        return self.correctness_reference_s + (self._last_compile_s or 0.0)
+
+    @property
+    def complete(self) -> bool:
+        """Whether the search ended because there was nothing left to look at (not by a limit or an interrupt)."""
+        return (self.stop_reason or "pool_empty") not in INCOMPLETE_STOP_REASONS
 
     def _runtime_improves(self, runtime: float, base_runtime: float) -> bool:
         return runtime > 0 and base_runtime > 0 and base_runtime / runtime >= 1.0 + self.noise_threshold
@@ -299,10 +350,16 @@ class CeilingSearch:
     def run(self) -> None:
         self._start = self.clock() if self.start is None else self.start
         try:
-            self._phase0()
-            if self.stop_reason is None:
+            remaining = self._remaining()
+            if self.budget_spent_before or (remaining is not None and remaining <= 0):
+                self.stop_reason = "budget"
+            else:
+                self._phase0()
                 self._main_loop()
-            self._suspect_run()
+                self._suspect_run()
+        except BudgetExhausted:
+            # the interrupted step has no outcome: nothing was excluded, cached or recorded for it
+            self.stop_reason = "budget"
         except KeyboardInterrupt:
             self.stop_reason = "interrupted"
         self.spent_s = self._elapsed()
@@ -314,24 +371,15 @@ class CeilingSearch:
             self.correctness_runs,
             self.timed_runs,
             self.excluded,
+            self.complete,
         )
 
     def _phase0(self) -> None:
-        """Drop negligible candidates, then compile every other candidate alone on the correctness configuration."""
+        """Drop negligible candidates. Nothing is compiled here: batches compile lazily."""
         threshold = 1.0 + self.noise_threshold / 10.0
         for candidate in self._ranked_at_start():
             if self.individual_gain[candidate] <= threshold:
                 self._exclude(candidate, "negligible")
-        for candidate in self._ranked_at_start():
-            if candidate in self._dead:
-                continue
-            remaining = self._remaining()
-            if remaining is not None and remaining <= 0:
-                self.stop_reason = "budget"
-                return
-            ok = self._compile([candidate], [candidate])
-            if not ok:
-                self._exclude(candidate, "compile")
 
     def _ranked_at_start(self) -> List[int]:
         return sorted(self.candidates, key=lambda c: (-round(self.individual_gain[c], 12), c))
@@ -355,8 +403,11 @@ class CeilingSearch:
         key = frozenset(ids)
         if key in self._compile_cache:
             return self._compile_cache[key]
+        # before the first compile there is no estimate: allowed as long as any budget is left
+        self._require(self._last_compile_s or 0.0)
         started = self.clock()
         ok = self.compile_fn(sorted(ids))
+        self._last_compile_s = self.clock() - started
         self._compile_cache[key] = ok
         self.compile_checks += 1
         # the exclusion is decided by the caller, after the event: report it by name here
@@ -402,27 +453,32 @@ class CeilingSearch:
         return None
 
     def _build_batch(self, pool: Sequence[int], pool_gain: Optional[float]) -> List[int]:
-        """Grow a batch from the ranked pool, compile-checking ``accepted + batch + candidate`` for each candidate.
+        """Grow a batch from the ranked pool, compiling ``accepted + batch + candidate`` when a candidate is considered.
 
-        A candidate that does not compile with the accepted set alone is excluded; one that fails only together with
-        batch members is left out of this batch (and only of this one). A free batch ends once it holds half of the
-        log-gain left in the pool, but has at least one member; a forced batch takes everything that compiles.
+        A candidate that does not compile together with the batch is compiled with the accepted set alone: if that
+        fails it is excluded (``compile`` when nothing is accepted yet, else ``compile_with_accepted``), if not it is
+        left out of this batch only. A free batch ends once it holds half of the log-gain left in the pool, but has at
+        least one member; a forced batch takes everything that compiles. Candidates after the end of the batch are
+        never compiled.
         """
         batch: List[int] = []
         blocked: Set[int] = set()
         target = None if pool_gain is None else 0.5 * math.log(pool_gain)
+        reason = "compile_with_accepted" if self.accepted else "compile"
         for candidate in pool:
             if not self._alive(candidate) or not self._compatible(candidate, self.accepted + batch, blocked):
                 continue
-            ok = self._compile(self.accepted + batch + [candidate], None if batch else [candidate])
-            if ok:
+            # with an empty batch this is the compile of the candidate on the accepted set: its failure decides
+            if self._compile(self.accepted + batch + [candidate], None if batch else [candidate]):
                 batch.append(candidate)
                 if target is not None and math.log(self._gain(batch)) >= target:
                     break
             elif not batch:
-                self._exclude(candidate, "compile_with_accepted")
-            else:
+                self._exclude(candidate, reason)
+            elif self._compile(self.accepted + [candidate], [candidate]):
                 blocked.add(candidate)
+            else:
+                self._exclude(candidate, reason)
         return batch
 
     # -- correctness -----------------------------------------------------------------
@@ -436,8 +492,15 @@ class CeilingSearch:
         if cached is not None:
             result = cached
         else:
+            # only sets that compile are run (a half of a split was not necessarily compiled yet; usually a cache hit)
+            if not self._compile(applied, excluded):
+                for suggestion_id in excluded:
+                    self._exclude(suggestion_id, "compile_with_accepted" if self.accepted else "compile")
+                return False
+            self._require(self._check_estimate())
             started = self.clock()
             result = self.check_fn(applied)
+            self._last_check_s = self.clock() - started
             self._check_cache[frozenset(applied)] = result
             self.correctness_runs += 1
             self.reporter.correctness_check(
@@ -624,6 +687,8 @@ class CeilingSearch:
         else:
             if self._max_reached() or not self._can_afford_timed_run():
                 return
+            if not self._compile(sorted(rest)):
+                return  # a set that does not compile is not run; the suspects stay
             runtime, valid = self.measure_fn(sorted(rest))
             self.timed_runs += 1
             self._timed_cache[frozenset(rest)] = (runtime, valid, self.reporter.measurement_count)
@@ -654,7 +719,7 @@ class CeilingSearch:
                     "measured_speedup": self.suspect_outcome.measured_speedup,
                 }
             ),
-            "budget": {"given_s": self.budget, "spent_s": round(self.spent_s, 2)},
+            "budget": {"given_s": self.budget, "spent_s": round(self.spent_s, 2), "complete": self.complete},
             "stop_reason": self.stop_reason,
             "compile_checks": self.compile_checks,
             "correctness_runs": self.correctness_runs,
@@ -670,6 +735,22 @@ def _is_valid(result: ExecutionResult) -> bool:
     return result.return_code == 0 and result.result_valid and result.thread_sanitizer
 
 
+@dataclass
+class CeilingOutcome:
+    """What the search hands to ``Autotuner.run``: the accepted set and the configuration it was measured in.
+
+    ``configuration`` carries the search's own measurement of the set (``execution_result``); the reference
+    configuration for the empty set. ``complete`` is False if a limit (budget, ``--max-measurements``) or an
+    interrupt ended the search, i.e. the set is the best found so far.
+    """
+
+    accepted: List[int]
+    configuration: CodeConfiguration
+    stop_reason: str
+    complete: bool
+    budget_s: Optional[float]
+
+
 def execute_ceiling_guided_combination(
     detection_result: DetectionResult,
     hotspot_information: Dict[HotspotType, List[Tuple[FILEID, STARTLINE, HotspotNodeType, NAME, AVERAGE_RUNTIME]]],
@@ -680,15 +761,19 @@ def execute_ceiling_guided_combination(
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
     get_unique_configuration_id: Callable[[], int],
-) -> Optional[List[int]]:
-    """Run the search; returns the accepted set, or None if it handed over to coordinate descent (or did not start).
+    start_time: Optional[float] = None,
+) -> Optional[CeilingOutcome]:
+    """Run the search; returns the accepted set with its measurement, or None if it handed over to coordinate
+    descent (or did not start).
 
-    ``Autotuner.run`` selects that set as the result (``selection_order``) instead of the fastest measurement.
+    ``start_time`` is when the tuner run began (``time.time()``; default: now): the time budget counts from it. The
+    result is used by ``Autotuner.run`` as it is, without a re-run.
     """
     logger.info("Executing ceiling-guided batch search.")
-    search_start = time.time()
+    run_start = time.time() if start_time is None else start_time
     reporter = get_active_reporter() or ProgressReporter(arguments.configuration)
     budget = arguments.time_budget if arguments.time_budget > 0 else None
+    deadline = None if budget is None else run_start + budget
     correctness_config = arguments.correctness_config or arguments.configuration
     if arguments.correctness_config is None:
         logger.warning(
@@ -746,15 +831,24 @@ def execute_ceiling_guided_combination(
             timeout_after,
             debug_stats,
             get_unique_configuration_id,
+            deadline=deadline,
         )
         return None
 
     # -- the two configurations ----------------------------------------------------------
     # Everything on the correctness configuration runs with its own arguments (see the module docstring).
     correctness_arguments = dataclasses.replace(arguments, configuration=correctness_config, execution_repetitions=1)
-    correctness_reference, correctness_timeout = _correctness_reference(
-        arguments, correctness_arguments, reference_configuration, get_unique_configuration_id
-    )
+    budget_spent_before = False
+    try:
+        correctness_reference, correctness_timeout, correctness_reference_s = _correctness_reference(
+            arguments, correctness_arguments, reference_configuration, get_unique_configuration_id, deadline
+        )
+    except BudgetExhausted:
+        # the budget ran out before the search could start: it will report the reference as the result
+        budget_spent_before = True
+        correctness_reference, correctness_timeout, correctness_reference_s = reference_configuration, 3.0, 0.0
+    # every configuration the search timed, by the set that was applied: the result keeps its own measurement
+    timed_configurations: Dict[FrozenSet[int], CodeConfiguration] = {}
 
     def prepare(
         base_configuration: CodeConfiguration, args: AutotunerArguments, ids: Sequence[int]
@@ -769,12 +863,22 @@ def execute_ceiling_guided_combination(
             return None
         return copy
 
+    def time_left() -> Optional[float]:
+        return None if deadline is None else deadline - time.time()
+
     def compile_fn(ids: Sequence[int]) -> bool:
         copy = prepare(correctness_reference, correctness_arguments, ids)
         if copy is None:
             return False
         try:
-            return copy.compile_only(correctness_arguments, arguments.thread_count)
+            # the time left caps the build; a build stopped by it is no compile failure
+            cap = time_left()
+            if cap is not None and cap <= 0:
+                raise BudgetExhausted()
+            compiled = copy.compile_only(correctness_arguments, arguments.thread_count, compile_timeout=cap)
+            if not compiled and copy.budget_exhausted:
+                raise BudgetExhausted()
+            return compiled
         finally:
             if not correctness_arguments.skip_cleanup:
                 copy.deleteFolder()
@@ -784,10 +888,18 @@ def execute_ceiling_guided_combination(
         if copy is None:
             return CheckResult(False, 1, False)
         try:
-            copy.execute(correctness_arguments, timeout=correctness_timeout, thread_count=arguments.thread_count)
+            copy.execute(
+                correctness_arguments,
+                timeout=correctness_timeout,
+                thread_count=arguments.thread_count,
+                deadline=deadline,
+            )
         finally:
             if not correctness_arguments.skip_cleanup:
                 copy.deleteFolder()
+        if copy.budget_exhausted:
+            # stopped by the budget (build, run or validation): neither incorrect nor correct
+            raise BudgetExhausted()
         result = cast(ExecutionResult, copy.execution_result)
         return CheckResult(_is_valid(result), result.return_code, result.thread_sanitizer)
 
@@ -809,10 +921,14 @@ def execute_ceiling_guided_combination(
             if not arguments.skip_cleanup:
                 copy.deleteFolder()
             return 0.0, False
-        copy.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
+        copy.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count, deadline=deadline)
         if not arguments.skip_cleanup:
             copy.deleteFolder()
+        if copy.budget_exhausted:
+            # stopped by the budget: not a measurement, so nothing is appended to debug_stats
+            raise BudgetExhausted()
         result = cast(ExecutionResult, copy.execution_result)
+        timed_configurations[frozenset(ids)] = copy
         debug_stats.append(
             (
                 list(ids),
@@ -844,7 +960,9 @@ def execute_ceiling_guided_combination(
         cost_estimate_fn=cost_estimate,
         reporter=reporter,
         correctness_config=correctness_config,
-        start=search_start,
+        start=run_start,
+        correctness_reference_s=correctness_reference_s,
+        budget_spent_before=budget_spent_before,
     )
     reporter.ceiling_plan(
         arguments.configuration, correctness_config, arguments.thread_count, search.plan(), without_share, budget
@@ -868,9 +986,25 @@ def execute_ceiling_guided_combination(
     )
     for warning in search.warnings:
         logger.warning(warning)
+    stop_reason = search.stop_reason or "pool_empty"
+    if not search.complete:
+        logger.warning(
+            "Search stopped by "
+            + {
+                "budget": "the time budget",
+                "max_measurements": "the limit of --max-measurements",
+                "interrupted": "an interrupt",
+            }[stop_reason]
+            + "; reporting the best result so far: "
+            + str(search.accepted)
+        )
     _write_result(result_path, search.summary())
     show_info_stats(debug_stats, logger)
-    return list(search.accepted)
+    accepted = list(search.accepted)
+    configuration = reference_configuration if not accepted else timed_configurations.get(frozenset(accepted))
+    if configuration is None:
+        raise RuntimeError("The accepted set " + str(accepted) + " was never timed; this is a bug of the search.")
+    return CeilingOutcome(accepted, configuration, stop_reason, search.complete, budget)
 
 
 def _write_result(path: str, content: Dict[str, object]) -> None:
@@ -884,25 +1018,39 @@ def _correctness_reference(
     correctness_arguments: AutotunerArguments,
     reference_configuration: CodeConfiguration,
     get_unique_configuration_id: Callable[[], int],
-) -> Tuple[CodeConfiguration, float]:
-    """The reference configuration of the correctness configuration and the timeout of its runs.
+    deadline: Optional[float] = None,
+) -> Tuple[CodeConfiguration, float, float]:
+    """The reference configuration of the correctness configuration, the timeout of its runs and its wall clock.
 
     Run once without suggestions (with the correctness configuration's own arguments) to verify that the
     configuration works at all, and to scale the timeout of the correctness runs from it: ``max(3, 2 * wall clock)``.
-    With the tuning configuration as correctness configuration the existing reference serves.
+    With the tuning configuration as correctness configuration the existing reference serves. The run is capped by
+    ``deadline`` (absolute ``time.time()``); a run stopped by it raises :class:`BudgetExhausted`.
     """
     from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, reference_failure_reason
 
     if correctness_arguments.configuration == arguments.configuration:
         reference_result = cast(ExecutionResult, reference_configuration.execution_result)
-        return reference_configuration, max(3.0, reference_result.wall_clock_runtime * 2)
+        return (
+            reference_configuration,
+            max(3.0, reference_result.wall_clock_runtime * 2),
+            reference_result.wall_clock_runtime,
+        )
 
+    if deadline is not None and deadline - time.time() <= 0:
+        raise BudgetExhausted()
     reference = CodeConfiguration.reference(correctness_arguments, get_unique_configuration_id)
     reference.execute(
-        correctness_arguments, timeout=None, thread_count=correctness_arguments.thread_count, is_initial=True
+        correctness_arguments,
+        timeout=None,
+        thread_count=correctness_arguments.thread_count,
+        is_initial=True,
+        deadline=deadline,
     )
     if not correctness_arguments.skip_cleanup:
         reference.deleteFolder()
+    if reference.budget_exhausted:
+        raise BudgetExhausted()
     result = cast(ExecutionResult, reference.execution_result)
     failure = reference_failure_reason(result)
     if failure is not None:
@@ -913,4 +1061,4 @@ def _correctness_reference(
             + failure
             + ". Nothing was searched; fix it or choose another --correctness-config."
         )
-    return reference, max(3.0, result.wall_clock_runtime * 2)
+    return reference, max(3.0, result.wall_clock_runtime * 2), result.wall_clock_runtime

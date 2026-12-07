@@ -390,7 +390,10 @@ class ProgressReporter:
         correctness_runs: int,
         timed_runs: int,
         excluded: Dict[str, List[SUGGESTION_ID]],
+        complete: Optional[bool] = None,
     ) -> None:
+        """The end of the search. ``complete`` is False when a limit or an interrupt stopped it (the result is the
+        best found so far); absent from the event when the caller does not say (older streams)."""
         self._emit(
             {
                 "event": "ceiling_stop",
@@ -401,6 +404,7 @@ class ProgressReporter:
                 "correctness_runs": int(correctness_runs),
                 "timed_runs": int(timed_runs),
                 "excluded": {reason_name: [int(s) for s in ids] for reason_name, ids in excluded.items()},
+                **({} if complete is None else {"complete": bool(complete)}),
             }
         )
 

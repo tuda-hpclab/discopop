@@ -79,11 +79,11 @@ def parse_args() -> AutotunerArguments:
     parser.add_argument("--skip-removal-pass", dest="skip_removal_pass", action="store_true", help="[-A 6] Skip the "
     "final pass that checks whether an accepted suggestion can be removed again. [-s] Measure exactly the given "
     "suggestions, without the refinement that removes the ones slowing their code region down.")
-    parser.add_argument("--time-budget", dest="time_budget", type=float, default=0.0, help="[-A 7] Wall clock budget "
-    "of the whole search in seconds (compile checks, correctness runs and timed runs), measured from the start of the "
-    "search. Before every timed run the search estimates its cost and stops if the remaining budget cannot cover it "
-    "plus the one timed run the final selection repeats, so the whole tuning stays within the budget. 0 = unlimited. "
-    "Default: 0")
+    parser.add_argument("--time-budget", dest="time_budget", type=float, default=0.0, help="[-A 7] Hard wall clock "
+    "budget of the whole tuner run in seconds, measured from its start (the reference runs, compile checks, "
+    "correctness runs and timed runs all count). Steps whose estimate does not fit into what is left are not started "
+    "and running ones are stopped at the deadline; the best result so far is reported if that ends the search "
+    "(search_complete: false in results.json). 0 = unlimited. Default: 0")
     parser.add_argument("--correctness-config", dest="correctness_config", default=None, help="[-A 7] Configuration "
     "(e.g. a small input) on which suggestions are compile-checked and checked for correctness, so that only "
     "promising and correct combinations are timed on -c. Default: -c itself (nothing is saved then).")

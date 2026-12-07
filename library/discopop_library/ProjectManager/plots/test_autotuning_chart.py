@@ -388,6 +388,19 @@ def test_ceiling_tiles_while_running_and_without_budget() -> None:
     assert tiles["Excluded"] == "0"
 
 
+def test_a_search_stopped_by_a_limit_is_marked_as_best_so_far() -> None:
+    events = [e for e in _ceiling_stream() if e["event"] != "ceiling_stop"]
+    stop = {"event": "ceiling_stop", "reason": "budget", "spent_s": 3000.0, "budget_s": 3600.0, "excluded": {}}
+    incomplete = dict(ProgressModel.from_events(events + [dict(stop, complete=False)]).summary_tiles())
+    assert incomplete["Stop reason"] == "budget — best so far"
+    assert incomplete["Budget used"] == "50m of 60m"
+    # a complete search and a stream without the field read as before
+    assert (
+        dict(ProgressModel.from_events(events + [dict(stop, complete=True)]).summary_tiles())["Stop reason"] == "budget"
+    )
+    assert dict(ProgressModel.from_events(events + [stop]).summary_tiles())["Stop reason"] == "budget"
+
+
 def test_ceiling_tiles_have_as_many_entries_as_the_standard_ones() -> None:
     """The panels build their tile row once, from an empty model."""
     assert len(ProgressModel.from_events(_ceiling_stream()).summary_tiles()) == len(ProgressModel().summary_tiles())

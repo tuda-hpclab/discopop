@@ -380,6 +380,10 @@ class ProgressModel:
         reason = str(self.ceiling_stop.get("reason", "—")) if self.ceiling_stop is not None else "running"
         if self.ceiling_stop is None and not (self.measurements or self.checks):
             reason = "—"
+        reason = reason.replace("_", " ")
+        if self.ceiling_stop is not None and self.ceiling_stop.get("complete") is False:
+            # a limit or an interrupt ended the search: the result is the best found so far, not the search's verdict
+            reason += " — best so far"
         return [
             self._ceiling_speedup_tile(),
             ("Budget used", self._budget_text()),
@@ -388,7 +392,7 @@ class ProgressModel:
             ("Compile checks (failed)", f"{len(compiles)} ({self.failed_checks('compile')})"),
             ("Excluded", excluded_text),
             ("Warnings", str(len(self.ceiling_warnings()))),
-            ("Stop reason", reason.replace("_", " ")),
+            ("Stop reason", reason),
         ]
 
     def summary_tiles(self) -> List[Tuple[str, str]]:
