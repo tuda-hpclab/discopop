@@ -11,16 +11,21 @@ words. Facts only: nothing here proposes how a blocker could be resolved (design
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Union
 
-from discopop_library.BlockerResolution.unsure import Blocker, Location, UnsureSuggestion
+from discopop_library.BlockerResolution.unsure import Blocker, CallChain, Location, UnsureSuggestion
 
 # lines shown around a blocker's statement outside the loop
 CONTEXT_LINES = 6
 # a loop longer than this is shown in part, around its blockers
 MAX_LOOP_LINES = 200
+# how far above the explorer's start line the `for` of a header spanning several lines is looked for
+MAX_HEADER_LINES = 10
+
+_FOR = re.compile(r"\bfor\s*\(")
 
 _DEPENDENCY_WORDS = {
     "RAW": "reads data which {source} wrote in an earlier iteration",
@@ -84,6 +89,40 @@ class SourceFiles:
             return "an unknown line"
         return self.display_path(location.file_id) + ":" + str(location.line)
 
+    def loop_header(self, start: Location) -> Tuple[Location, List[str]]:
+        """(the first line of the loop's header, the header's lines, stripped) for a loop starting at start. The
+        explorer's start line of a loop whose `for (...)` spans several lines can be a later line of it (that of the
+        condition): the directive has to precede the line holding `for`."""
+        lines = self.lines(start.file_id)
+        if not 1 <= start.line <= len(lines):
+            # no such line (anymore): an empty header, which no code matches
+            return start, [""]
+        first = header_start(lines, start.line)
+        return Location(start.file_id, first), [lines[n - 1].strip() for n in range(first, start.line + 1)]
+
+
+def header_start(lines: List[str], start: int) -> int:
+    """the line (1-based) of the `for` whose parenthesized header the line start belongs to; start itself if it holds
+    a `for` or if no such header is found within MAX_HEADER_LINES lines above it"""
+    if not 1 <= start <= len(lines) or _FOR.search(lines[start - 1]):
+        return start
+    for candidate in range(start - 1, max(start - MAX_HEADER_LINES, 0), -1):
+        matches = list(_FOR.finditer(lines[candidate - 1]))
+        if not matches:
+            continue
+        # inside the parentheses of the last `for (` of the candidate line when the start line begins?
+        text = lines[candidate - 1][matches[-1].end() - 1 :] + "".join(lines[candidate : start - 1])
+        depth = 0
+        for character in text:
+            if character == "(":
+                depth += 1
+            elif character == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+        return candidate if depth > 0 else start
+    return start
+
 
 def numbered(lines: List[str], first: int, last: int) -> str:
     """lines first..last (1-based, inclusive) with their line numbers"""
@@ -91,6 +130,58 @@ def numbered(lines: List[str], first: int, last: int) -> str:
     last = min(last, len(lines))
     width = len(str(last))
     return "\n".join(str(n).rjust(width) + " | " + lines[n - 1] for n in range(first, last + 1))
+
+
+# a longer function name is shown with its parameter lists left out
+MAX_FUNCTION_NAME = 100
+
+
+def function_name(name: str) -> str:
+    """the name of a function as the prompt shows it: a demangled name longer than MAX_FUNCTION_NAME with its
+    parameter lists as "(...)", e.g. ``A<B<int> >::f(...) const`` (template signatures run to hundreds of
+    characters). get_side_effects also finds a function by its name without the parameters."""
+    if len(name) <= MAX_FUNCTION_NAME or name.startswith("_Z"):
+        return name
+    shortened: List[str] = []
+    depth = 0
+    empty = True
+    for character in name:
+        if character == "(":
+            if depth == 0:
+                empty = True
+            else:
+                empty = False
+            depth += 1
+        elif character == ")" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                # an empty list stays, e.g. that of operator()
+                shortened.append("()" if empty else "(...)")
+        elif depth == 0:
+            shortened.append(character)
+        else:
+            empty = False
+    return "".join(shortened)
+
+
+def describe_calls(ends: List[str], chain: CallChain, files: SourceFiles) -> List[str]:
+    """how the loop reaches the statements at ends outside it, as list items; none for ends inside the loop"""
+    if chain is None:
+        return []
+    named = " and ".join("`" + end + "`" for end in ends)
+    if not chain:
+        return ["- DiscoPoP knows no chain of calls from the loop to " + named + "."]
+    lines = ["- The loop reaches " + named + " through these calls:"]
+    for call in chain:
+        lines.append(
+            "  - `"
+            + files.where(call.line)
+            + "` calls `"
+            + function_name(call.function)
+            + "`"
+            + (" (defined at `" + files.where(call.definition) + "`)" if call.definition is not None else "")
+        )
+    return lines
 
 
 def describe_blocker(index: int, blocker: Blocker, files: SourceFiles) -> str:
@@ -111,6 +202,11 @@ def describe_blocker(index: int, blocker: Blocker, files: SourceFiles) -> str:
     ]
     if blocker.sink != blocker.source:
         lines.append("- `" + sink + "`: `" + files.line_text(blocker.sink) + "`")
+    if blocker.sink_calls == blocker.source_calls:
+        lines += describe_calls([source] if source == sink else [source, sink], blocker.source_calls, files)
+    else:
+        lines += describe_calls([source], blocker.source_calls, files)
+        lines += describe_calls([sink], blocker.sink_calls, files)
     lines.append(
         "- " + _ORIGIN_WORDS.get(blocker.origin, blocker.origin).capitalize() + ". If such a line calls a function, "
         "the access may happen inside the called function."
@@ -139,14 +235,14 @@ def code_excerpts(suggestion: UnsureSuggestion, files: SourceFiles) -> str:
     sections: List[str] = []
     loop_file = suggestion.start.file_id
     lines = files.lines(loop_file)
-    first, last = suggestion.start.line, suggestion.end.line
+    first, last = files.loop_header(suggestion.start)[0].line, suggestion.end.line
     if last - first + 1 > MAX_LOOP_LINES:
         last = first + MAX_LOOP_LINES - 1
     sections.append(
         "### The loop, `"
         + files.display_path(loop_file)
         + "` lines "
-        + str(suggestion.start.line)
+        + str(first)
         + "-"
         + str(suggestion.end.line)
         + "\n\n```\n"
@@ -208,7 +304,7 @@ def describe_suggestion(suggestion: UnsureSuggestion, files: SourceFiles) -> str
         + ": loop "
         + files.display_path(suggestion.start.file_id)
         + ":"
-        + str(suggestion.start.line)
+        + str(files.loop_header(suggestion.start)[0].line)
         + "-"
         + str(suggestion.end.line)
         + ": "

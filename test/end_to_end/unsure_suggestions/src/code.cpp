@@ -8,6 +8,8 @@ static unsigned next_random() {
   return state >> 8;
 }
 
+unsigned draw(unsigned bound) { return next_random() % bound; }
+
 int main() {
   const int n = 200;
   std::vector<int> requests;
@@ -17,9 +19,9 @@ int main() {
   for (int i = 0; i < n; i++) {
     requests.push_back(3 * i);
   }
-  // RANDOM: each iteration advances the generator
+  // RANDOM: each iteration advances the generator, two calls away
   for (int i = 0; i < n; i++) {
-    drawn[i] = next_random() % 100;
+    drawn[i] = draw(100);
   }
   // INDEPENDENT: a do-all loop
   for (int i = 0; i < n; i++) {

@@ -239,6 +239,17 @@ def test_the_details_of_a_rejection() -> None:
     assert "Reason: (none given)" in view.detail_text("5", {"state": STATE_REJECTED, "review": False}, None, {})
 
 
+def test_a_suggestion_judged_by_the_check_of_another() -> None:
+    record = {"state": STATE_REJECTED, "reason": "races", "checked_with": 3}
+    text = view.detail_text("4", record, None, {})
+    assert "Judged by the check of suggestion 3: the agent is shown the same loop and blockers" in text
+    assert "Judged by" not in view.detail_text("3", {"state": STATE_REJECTED, "reason": "races"}, None, {})
+    assert view.transcript_id("4", record) == "3"
+    assert view.transcript_id("3", {"state": STATE_REJECTED}) == "3"
+    assert view.transcript_id("3", None) == "3"
+    assert view.transcript_id(None, record) is None
+
+
 def test_the_assumption_line() -> None:
     records: Dict[str, Dict[str, Any]] = {
         "1": {"state": STATE_APPROVED, "assumption": "A", "result_differences": "rounding"},

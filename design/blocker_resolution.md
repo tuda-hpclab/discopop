@@ -228,6 +228,17 @@ Skipped suggestions are printed, sent as a `skipped_by_hotspot` progress event a
 listed in `results.json` (`skipped_by_hotspot`: id and type; the last run's). Every
 checked suggestion records its `hotspot_type`.
 
+**Instances of one loop are checked once.** The explorer reports a loop once per
+instance (template instances, a function inlined into several callers): on relearn,
+9 of 16 unsure suggestions are the same loop of `ProbabilityPicker.h`. The instances
+differ in ids and memory regions only, which no prompt shows, so the agent would
+judge them from identical prompts. The selected suggestions are therefore grouped by
+what the prompts show (`unsure.shown_facts`: pattern, loop, directive and data
+sharing clauses, the blockers in their order with type, ends, origin and variables);
+the first of a group is checked, the others get its outcome and patch without agent
+calls (`calls` 0) and record it in `checked_with`. Suggestions whose prompts differ
+in anything, e.g. an instance with another blocker, are checked apart.
+
 ### 5.2 The agent works in a copy, DiscoPoP computes the patch
 
 The agent needs to read code beyond the loop (the declaration of the data, who uses
@@ -299,6 +310,19 @@ Each blocker is described as: "RAW dependency: in one iteration, the statement a
 `CommunicationVector.h:184` wrote in an earlier iteration", with the text of the
 lines, the data involved and its origin (observed during profiling, or reported by
 the static analysis). If a line calls a function, the access may happen inside it.
+
+A blocker statement outside the loop comes with the **chain of calls** through which
+the loop reaches it: the shortest one in the static call graph of the PET, of at
+most 8 calls, each with the line of the call and the called function (where its
+definition starts), or the note that DiscoPoP knows none. The explorer writes it
+(`classes/patterns/blocker_call_paths.py`, `source_calls` / `sink_calls`), as only
+it has the call graph with the lines of the calls; an output of an older explorer
+has none, and the prompt then says nothing about calls. Only the chains to the
+blockers are given, not the functions the loop calls: the profile found no
+dependency between iterations in the others. Their size does not grow with the
+project (relearn: 1 to 5 calls), unlike the side effects of everything the loop
+reaches (up to 160k tokens on relearn); those stay behind `get_side_effects`, which
+the prompt points to for the functions on the chains.
 
 ### 5.3 Prompt rules
 
@@ -421,9 +445,10 @@ Gates, cheapest first; a failed gate is fed back as the next turn:
 1. the answer parses, and the verdict is one of the three;
 2. an approval has a justification with `path:line` evidence of a project file for
    every blocker, an assumption, and declares `result_differences`;
-3. only files with a file id changed, and in the changed code the loop's header line
-   is directly preceded by a `parallel for` directive (not a comment, not another
-   loop);
+3. only files with a file id changed, and in the changed code the loop's header (all
+   its lines from the one holding `for`: the explorer's start line of a header
+   spanning several lines can be a later one) is directly preceded by a `parallel for`
+   directive (not a comment, not another loop);
 4. every changed file that holds neither the loop nor a blocker's line is cited in
    the evidence of some justification: changes outside the loop body belong to the
    blocker they resolve (the prompt asks for only what the parallel loop needs, the
@@ -467,7 +492,8 @@ blocker_resolution/
                           assumption, justifications, review, attempts, backend, model,
                           hotspot type, and the fingerprint of the explorer output it
                           belongs to; the suggestions the last run skipped by the
-                          hotspot filter (skipped_by_hotspot)
+                          hotspot filter (skipped_by_hotspot); checked_with: the
+                          suggestion whose check judged this one too (§5.1)
     progress.jsonl        one line per event, for the GUI
     transcripts/<id>/     prompts and answers
     approved/<id>/        the approved patches, computed from the agent's copy

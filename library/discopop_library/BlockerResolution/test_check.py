@@ -19,7 +19,7 @@ from typing import Any, Optional
 import pytest
 
 from discopop_library.BlockerResolution.answers import AnswerError, Justification, parse_check_answer
-from discopop_library.BlockerResolution.facts import SourceFiles
+from discopop_library.BlockerResolution.facts import SourceFiles, describe_blocker, function_name, header_start
 from discopop_library.BlockerResolution.modes import ladder, mode_of_approval, mode_of_record, review_proof_rule_text
 from discopop_library.BlockerResolution.check import (
     STATE_APPROVED,
@@ -47,7 +47,7 @@ from discopop_library.BlockerResolution.conftest import (
     json_answer,
     with_line_before,
 )
-from discopop_library.BlockerResolution.unsure import Location
+from discopop_library.BlockerResolution.unsure import Blocker, Call, Location
 from discopop_library.BlockerResolution.workspace import ProjectChanged, ProjectGuard
 
 
@@ -170,6 +170,76 @@ def test_the_loop_must_be_directly_preceded_by_its_directive(project: Project, c
     assert outcome.patch is None
 
 
+# the loop of SOURCE with its header on two lines: the explorer's start line of such a loop is the second one
+TWO_LINE_SOURCE = SOURCE.replace("  for (int i = 0; i < 100; i++) {\n", "  for (int i = 0;\n       i < 100; i++) {\n")
+
+
+@pytest.fixture
+def two_line_header(project: Project) -> Project:
+    source = project.root / "code.cpp"
+    source.write_text(TWO_LINE_SOURCE)
+    project.files = SourceFiles({1: source}, str(project.root))
+    project.suggestion = dataclasses.replace(project.suggestion, start=Location(1, LOOP_LINE + 1), end=Location(1, 11))
+    return project
+
+
+def test_a_header_on_two_lines_takes_the_directive_before_its_for(two_line_header: Project) -> None:
+    agent = ScriptedAgent([approve(with_line_before(TWO_LINE_SOURCE, LOOP_LINE, PARALLEL))])
+    outcome = run(two_line_header, agent, retries=0, prompts=1)
+    assert outcome.state == STATE_APPROVED
+    assert outcome.patch is not None
+
+
+def test_a_directive_inside_a_header_on_two_lines_is_sent_back(two_line_header: Project) -> None:
+    inside = with_line_before(TWO_LINE_SOURCE, LOOP_LINE + 1, PARALLEL)
+    agent = ScriptedAgent([edits(inside, APPROVAL), approve(with_line_before(TWO_LINE_SOURCE, LOOP_LINE, PARALLEL))])
+    outcome = run(two_line_header, agent)
+    assert outcome.state == STATE_APPROVED
+    # the message names the line holding `for` and the whole header
+    assert "code.cpp:7 (`for (int i = 0; i < 100; i++) {`)" in agent.prompts[1]
+    assert "header lines were changed" in agent.prompts[1]
+
+
+def test_a_header_on_two_lines_which_already_has_its_directive_is_not_checked(two_line_header: Project) -> None:
+    source = two_line_header.root / "code.cpp"
+    source.write_text(with_line_before(TWO_LINE_SOURCE, LOOP_LINE, PARALLEL))
+    two_line_header.suggestion = dataclasses.replace(
+        two_line_header.suggestion, start=Location(1, LOOP_LINE + 2), end=Location(1, 12)
+    )
+    agent = ScriptedAgent([approve()])
+    outcome = run(two_line_header, agent)
+    assert outcome.state == STATE_REJECTED and "already has an OpenMP parallel for directive" in outcome.reason
+    assert agent.prompts == []
+
+
+def test_the_prompt_shows_a_header_on_two_lines_from_its_for(two_line_header: Project) -> None:
+    agent = ScriptedAgent([json_answer(verdict="rejected", reason="no")])
+    run(two_line_header, agent)
+    assert "loop code.cpp:7-11" in agent.prompts[0]
+    assert "`code.cpp` lines 7-11" in agent.prompts[0]
+    assert "7 |   for (int i = 0;" in agent.prompts[0]
+
+
+@pytest.mark.parametrize(
+    "lines, start, expected",
+    [
+        (["for (int i = 0; i < n; i++) {"], 1, 1),
+        (["for (int i = 0;", "     i < n; i++) {"], 2, 1),
+        (["for (int i = 0;", "     i < n;", "     i++) {"], 3, 1),
+        (["for (j = f(a,", "         b); j < n; j++) {"], 2, 1),
+        # the start line is in the body of a loop whose header closed above it
+        (["for (int i = 0; i < n; i++) {", "  x += i;"], 2, 2),
+        # a loop nested in the header's line: the inner one starts on the start line
+        (["for (i = 0;", "     i < n; i++) for (j = 0; j < n; j++) {"], 2, 2),
+        (["int x = 0;", "x++;"], 2, 2),
+        ([], 3, 3),
+    ],
+    ids=["one_line", "two_lines", "three_lines", "call_in_init", "body_line", "for_on_start_line", "no_for", "no_code"],
+)
+def test_the_header_starts_at_the_line_holding_its_for(lines: list[str], start: int, expected: int) -> None:
+    assert header_start(lines, start) == expected
+
+
 def test_only_source_files_may_change(project: Project) -> None:
     def also_readme(workdir: Path) -> str:
         (workdir / "code.cpp").write_text(APPROVED_SOURCE)
@@ -265,6 +335,76 @@ def test_the_prompt_states_facts_and_proposes_no_fix(project: Project) -> None:
     assert "private(state" not in prompt
     # correctness only: profitability is measured later, with production inputs
     assert "Speedup is not your question" in prompt
+
+
+def _blocker(source: Location, sink: Location, **chains: Any) -> Blocker:
+    return Blocker("RAW", source, sink, "dynamic", (), **chains)
+
+
+def test_a_blocker_shows_how_the_loop_reaches_its_statements(project: Project) -> None:
+    """two calls: the loop's line 9 calls draw (code.cpp:2), which calls next at line 3 (code.cpp:4)"""
+    chain = (
+        Call(Location(1, 9), "draw(unsigned int)", Location(1, 2)),
+        Call(Location(1, 3), "next()", Location(1, 4)),
+    )
+    text = describe_blocker(
+        1, _blocker(Location(1, 4), Location(1, 4), source_calls=chain, sink_calls=chain), project.files
+    )
+    assert (
+        "- The loop reaches `code.cpp:4` through these calls:\n"
+        "  - `code.cpp:9` calls `draw(unsigned int)` (defined at `code.cpp:2`)\n"
+        "  - `code.cpp:3` calls `next()` (defined at `code.cpp:4`)\n"
+    ) in text
+
+
+def test_ends_with_the_same_chain_share_it_and_others_get_their_own(project: Project) -> None:
+    chain = (Call(Location(1, 9), "draw()", Location(1, 2)),)
+    both = describe_blocker(
+        1, _blocker(Location(1, 3), Location(1, 4), source_calls=chain, sink_calls=chain), project.files
+    )
+    assert both.count("through these calls") == 1
+    assert "The loop reaches `code.cpp:3` and `code.cpp:4` through these calls" in both
+    # the sink inside the loop: no chain; the source without a known one
+    apart = describe_blocker(1, _blocker(Location(1, 3), Location(1, 8), source_calls=()), project.files)
+    assert "- DiscoPoP knows no chain of calls from the loop to `code.cpp:3`." in apart
+    assert "through these calls" not in apart
+    # without chains (ends inside the loop, or an older explorer): nothing is said about calls
+    assert (
+        "calls"
+        not in describe_blocker(1, _blocker(Location(1, 8), Location(1, 8)), project.files).split(
+            "If such a line calls"
+        )[0]
+    )
+
+
+NODE = "OctreeNode<BaseCell<true, true, false, false> >"
+
+
+@pytest.mark.parametrize(
+    "name, shown",
+    [
+        ("draw(unsigned int)", "draw(unsigned int)"),
+        (
+            "BarnesHutBase<BaseCell<true, true, false, false> >::find_target_neuron(KernelBase const&, " + NODE + "*)",
+            "BarnesHutBase<BaseCell<true, true, false, false> >::find_target_neuron(...)",
+        ),
+        (
+            "B<int>::get_nodes("
+            + NODE
+            + "*, double, bool)::{lambda("
+            + NODE
+            + "*)#1}::operator()("
+            + NODE
+            + "*) const",
+            "B<int>::get_nodes(...)::{lambda(...)#1}::operator()(...) const",
+        ),
+        # a mangled name cannot be shortened
+        ("_ZN17ProbabilityPicker11pick_target" + "I" * 100, "_ZN17ProbabilityPicker11pick_target" + "I" * 100),
+    ],
+    ids=["short", "method", "lambda", "mangled"],
+)
+def test_long_function_names_are_shown_without_their_parameters(name: str, shown: str) -> None:
+    assert function_name(name) == shown
 
 
 ROUNDING_APPROVAL = json_answer(**approval(result_differences="rounding"))

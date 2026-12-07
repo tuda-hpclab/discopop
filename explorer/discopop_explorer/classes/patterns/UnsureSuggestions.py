@@ -17,12 +17,16 @@ from __future__ import annotations
 import copy
 import json
 import os
-from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.classes.patterns.PatternDecisions import CodeRegion, DependencyRecord
 from discopop_explorer.classes.patterns.PatternInfo import PatternInfo
+
+if TYPE_CHECKING:
+    from discopop_explorer.classes.patterns.blocker_call_paths import BlockerCallPaths
+    from discopop_explorer.classes.PEGraph.PEGraphX import PEGraphX
 
 FORMAT_VERSION = 1
 DEFAULT_MAX_BLOCKERS = 4
@@ -95,6 +99,9 @@ class UnsureLoop:
     # the code the loop covers, as in the pattern decisions. The pattern's own end_line is that of the loop's entry
     # CU, i.e. mostly its first line.
     region: Optional[CodeRegion] = None
+    # how the loop reaches the ends of its blockers outside it (blocker_call_paths), computed by
+    # UnsureSuggestions.build
+    call_paths: BlockerCallPaths = field(default_factory=dict)
 
 
 class UnsureSuggestions:
@@ -120,19 +127,46 @@ class UnsureSuggestions:
     def __len__(self) -> int:
         return len(self._loops)
 
-    def build(self) -> None:
+    def build(self, pet: Optional[PEGraphX] = None) -> None:
         """builds the patterns. To be called after all detectors have run: the pattern ids are then allocated after
         those of the parallelization suggestions, which therefore stay the same with and without unsure
-        suggestions, and never collide with them."""
+        suggestions, and never collide with them. With the PET, also the call chains to the blockers outside the
+        loops."""
         for node_id in sorted(self._loops, key=str):
             loop = self._loops[node_id]
             self.suggestions.append((loop.build_pattern(), loop))
         self._loops.clear()
+        if pet is not None and self.suggestions:
+            self._add_call_paths(pet)
+
+    def _add_call_paths(self, pet: PEGraphX) -> None:
+        from discopop_explorer.classes.patterns.blocker_call_paths import CallGraph, blocker_call_paths
+        from discopop_explorer.functions.PEGraph.traversal.parent import get_parent_function
+
+        graph: Optional[CallGraph] = None
+        for _pattern, loop in self.suggestions:
+            if loop.region is None or loop.pet_node_id not in pet.g:
+                continue
+            ends = [(b.source_line, b.sink_line) for b in loop.blockers]
+            if all(_inside(end, loop.region) for pair in ends for end in pair):
+                continue
+            try:
+                function = get_parent_function(pet, pet.node_at(loop.pet_node_id)).id
+            except AssertionError:
+                continue
+            if graph is None:
+                graph = CallGraph(pet)
+            loop.call_paths = blocker_call_paths(graph, function, loop.region, ends)
 
     def to_dict(self) -> Dict[str, Any]:
         # imported here: the serializer imports the library's result classes, which import the explorer
         from discopop_explorer.json_serializer import PatternBaseSerializer
 
+        from discopop_explorer.side_effects.export import demangle
+
+        names = demangle(
+            {c.name for _, loop in self.suggestions for calls in loop.call_paths.values() for c in calls or []}
+        )
         entries: List[Dict[str, Any]] = []
         for pattern, loop in self.suggestions:
             # the serializer removes the private members from the dict it is given, so it gets a copy
@@ -146,6 +180,15 @@ class UnsureSuggestions:
                     "kind": loop.region.kind,
                 }
             entry["blockers"] = [b.to_dict() for b in loop.blockers]
+            for (index, role), calls in loop.call_paths.items():
+                entry["blockers"][index][role + "_calls"] = (
+                    None
+                    if calls is None
+                    else [
+                        {"line": c.line, "function": names.get(c.name, c.name), "definition": c.definition or None}
+                        for c in calls
+                    ]
+                )
             entries.append(entry)
         return {
             "format_version": FORMAT_VERSION,
@@ -161,6 +204,14 @@ class UnsureSuggestions:
         with open(path, "w") as f:
             json.dump(self.to_dict(), f, indent=1)
             f.write("\n")
+
+
+def _inside(location: Optional[str], region: CodeRegion) -> bool:
+    """whether a file_id:line lies in the region; an unknown location counts as inside: no chain leads to it"""
+    parts = str(location).split(":")
+    if location is None or len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        return True
+    return int(parts[0]) == region.file_id and region.start_line <= int(parts[1]) <= region.end_line
 
 
 def pattern_type_of(pattern: PatternInfo) -> str:

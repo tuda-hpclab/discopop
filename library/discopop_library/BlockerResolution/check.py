@@ -15,7 +15,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from discopop_library.PatchRepair.patchset import PatchSet
 from discopop_library.BlockerResolution.answers import (
@@ -228,12 +228,16 @@ class _Conversation:
 _LOOP_DIRECTIVE = re.compile(r"^#\s*pragma\s+omp\s+(?:parallel\s+)?for\b")
 
 
-def directive_at_loop(code: str, header: str) -> bool:
-    """whether, in code, a line equal to the loop's header line is directly preceded by a parallel for directive. A
-    directive elsewhere, in a comment or on another loop does not count."""
+def directive_at_loop(code: str, header: Union[str, Sequence[str]]) -> bool:
+    """whether, in code, lines equal to the loop's header lines (stripped; a single string is a header of one line) are
+    directly preceded by a parallel for directive. A directive elsewhere, in a comment or on another loop does not
+    count."""
+    header_lines = [header] if isinstance(header, str) else list(header)
+    if not header_lines or not header_lines[0]:
+        return False
     lines = [line.strip() for line in code.splitlines()]
-    for index, line in enumerate(lines):
-        if not header or line != header:
+    for index in range(len(lines) - len(header_lines) + 1):
+        if lines[index : index + len(header_lines)] != header_lines:
             continue
         previous = index - 1
         while previous >= 0 and not lines[previous]:
@@ -255,14 +259,16 @@ def change_gates(changes: Changes, suggestion: UnsureSuggestion, files: SourceFi
         code = changes.mapped[loop_file]
     else:
         code = "\n".join(files.lines(loop_file))
-    if not directive_at_loop(code, files.line_text(suggestion.start)):
+    first, header = files.loop_header(suggestion.start)
+    if not directive_at_loop(code, header):
         return None, (
             "The loop at "
-            + files.where(suggestion.start)
+            + files.where(first)
             + " (`"
-            + files.line_text(suggestion.start)
+            + " ".join(header)
             + "`) is not directly preceded by its OpenMP directive (`#pragma omp parallel for ...`), or its header "
-            "line was changed. Add the directive directly before the loop and keep the header line as it is."
+            + ("line was" if len(header) == 1 else "lines were")
+            + " changed. Add the directive directly before the line holding `for` and keep the header as it is."
         )
     patch = patch_of(changes.mapped, files, suggestion.pattern_id)
     if not patch.entries:
@@ -364,11 +370,12 @@ def check_suggestion(
             "or without a file id): " + ", ".join(unreadable_files)
         )
         return outcome
-    if directive_at_loop("\n".join(files.lines(suggestion.start.file_id)), files.line_text(suggestion.start)):
+    first, header = files.loop_header(suggestion.start)
+    if directive_at_loop("\n".join(files.lines(suggestion.start.file_id)), header):
         # nothing to add: asking the agent would end in an approval without a change
         outcome.state = STATE_REJECTED
         outcome.reason = (
-            "the loop at " + files.where(suggestion.start) + " already has an OpenMP parallel for directive in the "
+            "the loop at " + files.where(first) + " already has an OpenMP parallel for directive in the "
             "source; there is nothing to add"
         )
         return outcome
