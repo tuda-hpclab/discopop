@@ -71,6 +71,13 @@ class AutotunerArguments(GeneralArguments):
     # the tuning time, while the noise a repetition removes only has to be smaller
     # than the improvement the search is asked to detect (--noise-threshold).
     execution_repetitions: int = DEFAULT_TUNING_REPETITIONS
+    # Knobs of the ceiling-guided batch search (-A 7), see optimization/ceiling_guided_combination.py.
+    # Wall clock budget (seconds) of the whole search, 0 = unlimited.
+    time_budget: float = 0.0
+    # The (smaller) configuration the compile checks and correctness runs use; None = the tuning configuration.
+    correctness_config: Optional[str] = None
+    # A batch that realized less than this share of the gain its ceiling promised is accepted with a warning.
+    gain_warning_share: float = 0.5
 
     def __post_init__(self) -> None:
         self.project_path = str(Path(self.dot_dp_path).parent.absolute())
@@ -79,6 +86,8 @@ class AutotunerArguments(GeneralArguments):
             # raises ValueError for an unknown mode
             parse_modes(self.agent_approved_modes)
         self.__validate()
+        if self.correctness_config is not None:
+            self.__validate_correctness_config(self.correctness_config)
 
     def log(self) -> None:
         logger.debug("Arguments:")
@@ -104,5 +113,16 @@ class AutotunerArguments(GeneralArguments):
             os.path.join(self.dot_dp_path, "project", "configs", self.configuration, "execute.sh"),
         ]
         for file in required_files:
+            if not os.path.exists(file):
+                raise FileNotFoundError(file)
+
+    def __validate_correctness_config(self, name: str) -> None:
+        """The correctness configuration needs what any configuration needs to be compiled and run."""
+        configs_dir = os.path.join(self.dot_dp_path, "project", "configs")
+        for file in [
+            os.path.join(configs_dir, name),
+            resolve_compile_script_path(configs_dir, name),
+            os.path.join(configs_dir, name, "execute.sh"),
+        ]:
             if not os.path.exists(file):
                 raise FileNotFoundError(file)

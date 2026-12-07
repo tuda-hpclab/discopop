@@ -24,6 +24,9 @@ from discopop_library.EmpiricalAutotuning.optimization.check_single_combination 
 from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combination import (
     execute_coordinate_descent_combination,
 )
+from discopop_library.EmpiricalAutotuning.optimization.ceiling_guided_combination import (
+    execute_ceiling_guided_combination,
+)
 from discopop_library.EmpiricalAutotuning.optimization.evolutionary_combination import execute_evolutionary_combination
 from discopop_library.EmpiricalAutotuning.optimization.greedy_combination import execute_greedy_combination
 from discopop_library.EmpiricalAutotuning.optimization.hotspot_guided_combination import (
@@ -169,6 +172,24 @@ def reference_failure_reason(result: ExecutionResult) -> Optional[str]:
     return None
 
 
+def selection_order(
+    debug_stats: List[DebugStatEntry], ceiling_accepted: Optional[List[SUGGESTION_ID]]
+) -> List[DebugStatEntry]:
+    """The entries the final selection tries, best first (the first that can be re-applied and is valid wins).
+
+    Generally the fastest measurement. The ceiling-guided search (-A 7) decides with its own noise rule: a faster
+    measurement of a superset of what it accepted may be within the noise of the accepted set, and picking it would
+    undo that rule and contradict ``ceiling_search.json``. Its accepted set is therefore the only candidate (none:
+    the reference stays the result). ``ceiling_accepted`` is None for every other algorithm, and for -A 7 when it
+    handed over to another search.
+    """
+    if ceiling_accepted is None:
+        return sorted(debug_stats, key=lambda x: (x[1]))
+    if not ceiling_accepted:
+        return []
+    return [(sorted(ceiling_accepted), 0.0, 0, True, True, "", [])]
+
+
 def run(arguments: AutotunerArguments) -> None:
     logger.info("Starting discopop autotuner.")
     # ``ProgressList`` emits a structured "measurement" progress event on every
@@ -281,6 +302,7 @@ def run(arguments: AutotunerArguments) -> None:
 
     time_limit_s = 3600  # seconds
 
+    ceiling_accepted: Optional[List[SUGGESTION_ID]] = None
     optimization_start_time = time.time()
     if arguments.suggestions is None:
         if arguments.search_space is not None:
@@ -359,6 +381,18 @@ def run(arguments: AutotunerArguments) -> None:
                 debug_stats,
                 get_unique_configuration_id,
             )
+        elif arguments.algorithm == 7:
+            ceiling_accepted = execute_ceiling_guided_combination(
+                detection_result,
+                hotspot_information,
+                logger,
+                time_limit_s,
+                reference_configuration,
+                arguments,
+                timeout_after,
+                debug_stats,
+                get_unique_configuration_id,
+            )
         else:
             execute_measure_only(
                 detection_result,
@@ -422,7 +456,7 @@ def run(arguments: AutotunerArguments) -> None:
                     sibling_config.deleteFolder()
                 break
     else:
-        for stat_entry in sorted(debug_stats, key=lambda x: (x[1])):
+        for stat_entry in selection_order(debug_stats, ceiling_accepted):
             if len(stat_entry[0]) != 0 and stat_entry[2] == 0 and stat_entry[3] and stat_entry[4]:
                 sibling_config = reference_configuration.create_copy(
                     arguments, "par_settings.json", get_unique_configuration_id

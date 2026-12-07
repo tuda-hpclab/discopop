@@ -141,3 +141,37 @@ def test_events_carry_amdahl_bounds(capsys: pytest.CaptureFixture[str]) -> None:
     assert known["amdahl_ceiling"] == round(1 / (0.5 + 0.5 / 4), 4)
     assert known["amdahl_limit"] == 2.0
     assert unknown["amdahl_ceiling"] is None and unknown["amdahl_limit"] is None
+
+
+def test_ceiling_events_carry_config_and_contract_fields(tmp_path: Path) -> None:
+    jsonl = os.path.join(tmp_path, "p.jsonl")
+    reporter = ProgressReporter("large", jsonl)
+    reporter.baseline(10.0, True, 16)
+    assert reporter.measurement_count == 0
+    reporter.measurement([1], 5.0, 0, True, True)
+    assert reporter.measurement_count == 1
+    reporter.ceiling_plan("large", "tiny", 16, [{"id": 1, "share": 0.4, "gain": 1.5}], [7], None, None)
+    reporter.compile_check([1], True, 1.23456, [])
+    reporter.correctness_check([1], "tiny", False, 1, True, 0.4, [1])
+    reporter.ceiling_batch(1, [1], [], 1.5, None, None, None, None, "excluded", None, [])
+    reporter.ceiling_suspects([2], True, 1.2, 2.0)
+    reporter.ceiling_stop("headroom", 12.345, 3600.0, 4, 2, 1, {"compile": [3]})
+    reporter.close()
+    events = _read_jsonl(jsonl)
+    by_kind = {e["event"]: e for e in events}
+    for kind in [
+        "ceiling_plan",
+        "compile_check",
+        "correctness_check",
+        "ceiling_batch",
+        "ceiling_suspects",
+        "ceiling_stop",
+    ]:
+        assert by_kind[kind]["config"] == "large"
+    assert by_kind["ceiling_plan"]["budget_s"] is None and by_kind["ceiling_plan"]["fallback"] is None
+    assert by_kind["ceiling_plan"]["target_config"] == "large" and by_kind["ceiling_plan"]["without_share"] == [7]
+    assert by_kind["compile_check"]["seconds"] == 1.235
+    assert by_kind["correctness_check"]["excluded"] == [1] and by_kind["correctness_check"]["tsan"] is True
+    batch = by_kind["ceiling_batch"]
+    assert batch["measured_gain"] is None and batch["expected_gain"] == 1.5 and batch["suspects"] == []
+    assert by_kind["ceiling_stop"]["excluded"] == {"compile": [3]} and by_kind["ceiling_stop"]["spent_s"] == 12.35

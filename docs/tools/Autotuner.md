@@ -23,6 +23,7 @@ The search algorithm is selected with `-A/--algorithm`. Note that the default, `
 | `4`  | Greedy forward search | One pass over all suggestions, `O(N)` evaluations. |
 | `5`  | Coordinate descent | Repeated bit-flip passes until no pass improves the runtime. |
 | `6`  | Hotspot-guided region descent | Deterministic. Requires hotspot detection results. |
+| `7`  | Ceiling-guided batch search | Ranks suggestions by their Amdahl ceiling, checks correctness on a cheap configuration and times only promising batches, within a time budget. Requires hotspot detection results. |
 
 ### Hotspot-guided region descent (`-A 6`)
 This algorithm spends its measurements on the code regions that dominate the measured runtime, and makes every decision from sorted data so that two runs on a machine with stable timings produce the same sequence of measured configurations.
@@ -37,6 +38,21 @@ This algorithm spends its measurements on the code regions that dominate the mea
 `--max-measurements` caps the number of compile-and-execute cycles. Note that a search stopped by that cap, by the internal time limit or by `CTRL+C` is no longer reproducible, and the tuner says so in its log.
 
 For meaningful scaling information the hotspot detection should be run for at least two input sizes. With a single run the scaling ratio is constant, the hotspot classification degenerates to a single threshold on the average runtime, and the ranking reduces to plain descending runtime order. The tuner warns when it detects this.
+
+### Ceiling-guided batch search (`-A 7`)
+The other algorithms time every candidate on the tuning configuration (`-c`). For a large input that is expensive, and timing on a small input instead misleads: the regions that dominate a large input may hardly matter on a small one. This algorithm separates the two questions. It decides *what is worth timing* from the Amdahl ceiling of each suggestion (the share of the sequential runtime it parallelizes, estimated from the hotspot detection), checks *correctness* on a cheap configuration (`--correctness-config`, e.g. `tiny`), and times on `-c` only combinations that compile, are correct on the cheap configuration and promise a measurable gain.
+
+- **Compile filter.** Every candidate is compiled alone on the correctness configuration first; a candidate whose patch does not apply or does not compile is dropped before anything is run. Candidates whose ceiling gain is negligible (at most a tenth of `--noise-threshold`) are dropped as well.
+- **Ranking and batches.** The remaining candidates are ranked by their marginal ceiling gain over the accepted set, `C(accepted + c) / C(accepted)`. A batch is grown from the top of that ranking until it holds half of the ceiling gain that is still available (at least one suggestion), so high-impact suggestions tend to be tried alone and the long tail together. A batch is grown one suggestion at a time with a compile check after each addition, so only compiling combinations are ever run. Suggestions nested in each other, alternatives for the same loop and mutually exclusive patterns never share a set.
+- **Correctness.** The accepted set plus the batch is run once on the correctness configuration. If it fails, the batch is bisected; a suggestion that fails together with the accepted set is excluded. Suggestions that are correct alone but not together keep the half with the larger gain; the other half is retried later and excluded if it fails again.
+- **Timing.** Only then is the combination timed on `-c`. A batch is accepted if it improves the runtime by more than `--noise-threshold`. If it does not, or if it is invalid on `-c`, it is split into halves that are tried separately; a single suggestion is then excluded. Every combination is compiled, checked and timed at most once; later decisions about the same set reuse the result.
+- **Warnings.** A batch that improves the runtime but realizes less than `--gain-warning-share` (default 0.5) of the gain its ceiling promised is accepted with a warning: one of its members may slow it down without outweighing the others. Its members with a below-average gain are suspects. At the end, one timed run without all suspects decides whether they stay.
+- **Stopping.** The search stops when nothing left could improve the runtime by more than the noise threshold even in theory (`C(accepted + all remaining) / C(accepted)`), when no candidate is left, when `--max-measurements` timed runs were made, or when the remaining `--time-budget` cannot cover another timed run. The budget covers the whole search (compile checks, correctness runs and timed runs) and reserves the final re-run of the result, so the whole tuning stays within it. Note that compiling every candidate first can take a large part of a small budget.
+- **Result.** The result is the accepted set, not the fastest timed run: a run that was faster by less than the noise threshold was rejected by the search and is not selected afterwards.
+
+`.discopop/auto_tuner/ceiling_search.json` records the candidates with their share and gain, every exclusion with its reason, the accepted set, warnings and the suspect run, the budget and the stop reason. The [GUI](GUI.md)'s live plot shows the predicted against the measured speedup of every timed batch, the compile and correctness checks on the cheap configuration, and the budget.
+
+Limitation: a suggestion's share is taken from the longest hotspot detection run, i.e. the largest profiled input. It describes the tuning configuration only if that configuration was among the inputs of the hotspot detection and is its largest one. Without hotspot detection results, the algorithm falls back to coordinate descent (`-A 5`) and says so.
 
 ## Measuring a given selection
 `-s/--suggestions <ids>` skips the search and measures the comma separated suggestions as one configuration, compared to the reference. By default, the tuner then refines the selection: it measures it again with hotspot instrumentation and drops the suggestions that slow their code region down. Add `--skip-removal-pass` to measure exactly the given selection and nothing else.
@@ -62,7 +78,7 @@ Raising the tuner's own count is worth it when the machine's noise is large enou
 - `Parallel patterns` in the form of a `JSON` file, created by the [Explorer](Explorer.md)
 - `Prepared patch files` created by the [DiscoPoP patch generator](Patch_generator.md) (the Explorer creates them already)
 - An `execution configuration` created by the [project manager](Project_manager.md), which provides the `compile.sh` and `execute.sh` scripts used to compile and execute the created parallel code. Its optional `validate.sh` validates the results, and its optional `compile_validate.sh` builds the code that `validate.sh` runs whenever validation requires a different build than the timed execution. The tuner uses the `dp` and `hd` settings of the project, so run the configuration in these modes at least once.
-- `Detected hotspots` (`.discopop/hotspot_detection/Hotspots.json`), created by the [Hotspot detection](Hotspot_detection.md). They are only required for `-A 6`; for the other algorithms, all suggestions count as `yes` if no hotspot information exists.
+- `Detected hotspots` (`.discopop/hotspot_detection/Hotspots.json`), created by the [Hotspot detection](Hotspot_detection.md). They are only required for `-A 6` and `-A 7`; for the other algorithms, all suggestions count as `yes` if no hotspot information exists.
 
 The tool reads the `.discopop` directory it is started in; use `--dot-dp-path` to give another one. The project must not have patches applied.
 
@@ -74,6 +90,7 @@ The tuner does not modify your sources and, by default, keeps no code copy. Resu
 | `results.json` | Per configuration: `applied_suggestions`, `speedup`, `efficiency`, `time` (and `not_applied_count` if patches could not be applied) of the best combination. Not written with `--compile-only`. |
 | `measurements.json`, `progress.jsonl` | All measured combinations and the progress events (used by the [GUI](GUI.md)'s live plot) |
 | `compile_results.json` | With `--compile-only`: whether each configuration compiles |
+| `ceiling_search.json` | With `-A 7`: candidates, exclusions with reasons, accepted set, warnings, budget and stop reason |
 
 Further files are `.discopop/measurements.csv` and `.discopop/dp_autotuner_statistics.dot` / `.svg`. On the console, the tuner prints `@@AT_PROGRESS` event lines and a summary with the selected suggestions, the speedup, the parallel efficiency and the optimization time. The summary names the copy of the project that contains the best configuration; this copy only exists if you pass `--skip-cleanup`, otherwise it is deleted when the tuner exits.
 
@@ -85,7 +102,7 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 |---|---|---|
 | `--dot-dp-path PATH` | current directory | Path to the `.discopop` directory |
 | `-c`, `--config NAME` | `tiny` | Execution configuration to use |
-| `-A`, `--algorithm N` | `0` | Search algorithm: `0`, `1`, `3`, `4`, `5`, `6` (see above) |
+| `-A`, `--algorithm N` | `0` | Search algorithm: `0`, `1`, `3`, `4`, `5`, `6`, `7` (see above) |
 | `-s`, `--suggestions IDS` | | Skip the search; measure these comma separated suggestions as one configuration |
 | `--search-space IDS` | all suggestions | Restrict the search to these suggestion ids (explicit ids, ranges are not expanded). Ignored with `-s`. With `-A 0`, a listed id the hotspot loader could not classify is measured as well. |
 | `--no-agent-approved` | off | Do not search the suggestions an LLM agent approved and published (`discopop_blocker_resolution`). By default they are searched like DiscoPoP's own: they rest on the agent's assumption, not on DiscoPoP's analysis, and the search keeps them only if they pay off and validation passes. `discopop_blocker_resolution --withdraw-published` takes them back for good. |
@@ -94,9 +111,12 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `-ht`, `--hotspot-types TYPES` | `yes,no,maybe` | Hotspot classes to consider (`yes`, `no`, `maybe`) |
 | `-xr`, `--execution-repetitions N` | `1` | Runs per candidate; the median ranks it |
 | `-etr`, `--execution-time-regex [RE]` | per configuration | Rank candidates by the time the program reports; see [Measured runtime](Project_manager.md#measured-runtime) |
-| `--noise-threshold F` | `0.02` | `-A 6`: relative improvement a suggestion needs to be accepted |
+| `--noise-threshold F` | `0.02` | `-A 6`, `-A 7`: relative improvement a suggestion (or batch) needs to be accepted |
 | `--hs-min-share F` | `0.01` | `-A 6`: ignore hot loops below this fraction of the hottest loop's runtime |
-| `--max-measurements N` | `0` (no limit) | `-A 6`: stop after N compile-and-execute cycles |
+| `--max-measurements N` | `0` (no limit) | `-A 6`: stop after N compile-and-execute cycles; `-A 7`: after N timed runs on `-c` |
+| `--time-budget S` | `0` (no limit) | `-A 7`: wall clock budget of the whole search in seconds, including the final re-run of the result |
+| `--correctness-config NAME` | the `-c` configuration | `-A 7`: configuration for compile checks and correctness runs; a smaller one than `-c` saves time |
+| `--gain-warning-share F` | `0.5` | `-A 7`: warn about an accepted batch that realized less than this share of the gain its ceiling promised |
 | `--skip-removal-pass` | off | `-A 6`: skip the final removal pass; with `-s`: measure exactly the given selection |
 | `--compile-only` | off | Build every candidate, execute none |
 | `--skip-cleanup` | off | Keep the created code variants (may need much disk space) |

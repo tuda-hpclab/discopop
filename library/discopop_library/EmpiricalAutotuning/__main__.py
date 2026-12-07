@@ -65,18 +65,31 @@ def parse_args() -> AutotunerArguments:
     parser.add_argument("-A", "--algorithm", type=int, default=0, help="Optimization algorithm. Values: 0: no "
     "combination of suggestions. 1: linear combination. 3: evolutionary combination. 4: greedy forward search (O(N) "
     "evaluations). 5: coordinate descent / bit-flip local search. 6: hotspot-guided region descent (deterministic, "
-    "requires hotspot detection results). Default: 0.")
-    parser.add_argument("--noise-threshold", dest="noise_threshold", type=float, default=0.02, help="[-A 6] Relative "
-    "runtime improvement a suggestion must achieve to be accepted, e.g. 0.02 for 2 percent. Larger values make the "
-    "search more robust against measurement noise. Default: 0.02")
+    "requires hotspot detection results). 7: ceiling-guided batch search: ranks suggestions by their Amdahl ceiling, "
+    "checks correctness on --correctness-config, times only promising batches on -c, within --time-budget (requires "
+    "hotspot detection results). Default: 0.")
+    parser.add_argument("--noise-threshold", dest="noise_threshold", type=float, default=0.02, help="[-A 6, 7] "
+    "Relative runtime improvement a suggestion must achieve to be accepted, e.g. 0.02 for 2 percent. Larger values "
+    "make the search more robust against measurement noise. Default: 0.02")
     parser.add_argument("--hs-min-share", dest="hs_min_share", type=float, default=0.01, help="[-A 6] Ignore hot loops "
     "whose longest measured run is below this fraction of the hottest loop's. Default: 0.01")
-    parser.add_argument("--max-measurements", dest="max_measurements", type=int, default=0, help="[-A 6] Stop the "
-    "search after this many compile-and-execute cycles. 0 disables the limit. Note that a search stopped by this limit "
-    "is no longer reproducible. Default: 0")
+    parser.add_argument("--max-measurements", dest="max_measurements", type=int, default=0, help="[-A 6, 7] Stop the "
+    "search after this many compile-and-execute cycles (-A 7: timed runs on -c). 0 disables the limit. Note that a "
+    "search stopped by this limit is no longer reproducible. Default: 0")
     parser.add_argument("--skip-removal-pass", dest="skip_removal_pass", action="store_true", help="[-A 6] Skip the "
     "final pass that checks whether an accepted suggestion can be removed again. [-s] Measure exactly the given "
     "suggestions, without the refinement that removes the ones slowing their code region down.")
+    parser.add_argument("--time-budget", dest="time_budget", type=float, default=0.0, help="[-A 7] Wall clock budget "
+    "of the whole search in seconds (compile checks, correctness runs and timed runs), measured from the start of the "
+    "search. Before every timed run the search estimates its cost and stops if the remaining budget cannot cover it "
+    "plus the one timed run the final selection repeats, so the whole tuning stays within the budget. 0 = unlimited. "
+    "Default: 0")
+    parser.add_argument("--correctness-config", dest="correctness_config", default=None, help="[-A 7] Configuration "
+    "(e.g. a small input) on which suggestions are compile-checked and checked for correctness, so that only "
+    "promising and correct combinations are timed on -c. Default: -c itself (nothing is saved then).")
+    parser.add_argument("--gain-warning-share", dest="gain_warning_share", type=float, default=0.5, help="[-A 7] A "
+    "batch of several suggestions that realized less than this share of the gain its Amdahl ceiling promised is "
+    "accepted with a warning naming the suspected members. Default: 0.5")
 #    parser.add_argument("--project-path", type=str, default=os.getcwd(), help="Root path of the project to be tuned. \
 #                        Important: Project root will be copied multiple times! It has to contain the executable scripts
 #                        DP_COMPILER.sh and DP_EXECUTE.sh! \
@@ -132,6 +145,10 @@ def parse_args() -> AutotunerArguments:
         print("ERROR: --execution-repetitions: " + repetitions_error)
         sys.exit(1)
 
+    if arguments.time_budget < 0:
+        print("ERROR: --time-budget must not be negative")
+        sys.exit(1)
+
     return AutotunerArguments(
         log_level=arguments.log.upper(),
         write_log=arguments.write_log,
@@ -155,6 +172,9 @@ def parse_args() -> AutotunerArguments:
         skip_removal_pass=arguments.skip_removal_pass,
         execution_time_regex=arguments.execution_time_regex,
         execution_repetitions=arguments.execution_repetitions,
+        time_budget=arguments.time_budget,
+        correctness_config=arguments.correctness_config,
+        gain_warning_share=arguments.gain_warning_share,
     )
 
 

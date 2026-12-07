@@ -26,6 +26,12 @@ Event kinds (field ``event``):
 * ``generation``  -- one evolutionary generation summary (evolutionary only).
 * ``result``      -- the final best configuration + run statistics.
 
+The ceiling-guided search (``-A 7``) adds ``ceiling_plan``, ``compile_check``, ``correctness_check``, ``ceiling_batch``,
+``ceiling_suspects`` and ``ceiling_stop`` (see optimization/ceiling_guided_combination.py). Only the timed runs on the
+tuning configuration are ``measurement`` events; the compile and correctness checks run on another, smaller
+configuration and are no speedups, so they get events of their own. A ``ceiling_batch`` names its timed run by the
+``index`` of the ``measurement`` event of that run.
+
 ``measurement`` and ``result`` events additionally carry the Amdahl bound of their
 suggestion set once :meth:`ProgressReporter.set_regions` was given the suggestions'
 runtime shares: ``parallel_fraction``, ``amdahl_ceiling`` (at the baseline's thread count)
@@ -101,6 +107,15 @@ class ProgressReporter:
         if self.reference_runtime is None or self.reference_runtime <= 0 or runtime <= 0:
             return None
         return round(self.reference_runtime / runtime, 4)
+
+    @property
+    def measurement_count(self) -> int:
+        """Number of ``measurement`` events so far, i.e. the ``index`` of the latest one (0 before the first).
+
+        A search that reports on a measurement it just appended to ``debug_stats`` (``ceiling_batch``) reads the
+        index here instead of counting on its own, so the two can never drift apart.
+        """
+        return self._index
 
     def set_regions(self, regions: Optional[Dict[int, SuggestionRegion]]) -> None:
         """Provide the suggestions' runtime shares so events can carry Amdahl bounds."""
@@ -248,10 +263,156 @@ class ProgressReporter:
             }
         )
 
+    # -- ceiling-guided search (-A 7) ------------------------------------------------
+
+    def ceiling_plan(
+        self,
+        target_config: str,
+        correctness_config: str,
+        threads: int,
+        candidates: List[Dict[str, Any]],
+        without_share: List[SUGGESTION_ID],
+        budget_s: Optional[float],
+        fallback: Optional[str] = None,
+    ) -> None:
+        """The ranked candidates (``id``, ``share``, ``gain``) of the search, before anything is run.
+
+        ``fallback`` names the reason the search was replaced by another algorithm; the event is emitted then too, so
+        a consumer can tell why no ``ceiling_*`` event follows.
+        """
+        self._emit(
+            {
+                "event": "ceiling_plan",
+                "target_config": target_config,
+                "correctness_config": correctness_config,
+                "threads": int(threads),
+                "candidates": candidates,
+                "without_share": [int(s) for s in without_share],
+                "budget_s": None if budget_s is None else round(budget_s, 2),
+                "fallback": fallback,
+            }
+        )
+
+    def compile_check(
+        self, suggestions: List[SUGGESTION_ID], ok: bool, seconds: float, excluded: List[SUGGESTION_ID]
+    ) -> None:
+        self._emit(
+            {
+                "event": "compile_check",
+                "suggestions": [int(s) for s in suggestions],
+                "ok": bool(ok),
+                "seconds": round(seconds, 3),
+                "excluded": [int(s) for s in excluded],
+            }
+        )
+
+    def correctness_check(
+        self,
+        suggestions: List[SUGGESTION_ID],
+        correctness_config: str,
+        valid: bool,
+        return_code: int,
+        tsan: bool,
+        seconds: float,
+        excluded: List[SUGGESTION_ID],
+    ) -> None:
+        self._emit(
+            {
+                "event": "correctness_check",
+                "suggestions": [int(s) for s in suggestions],
+                "correctness_config": correctness_config,
+                "valid": bool(valid),
+                "return_code": int(return_code),
+                "tsan": bool(tsan),
+                "seconds": round(seconds, 3),
+                "excluded": [int(s) for s in excluded],
+            }
+        )
+
+    def ceiling_batch(
+        self,
+        index: int,
+        batch: List[SUGGESTION_ID],
+        base: List[SUGGESTION_ID],
+        expected_gain: Optional[float],
+        measured_gain: Optional[float],
+        gain_share: Optional[float],
+        predicted_speedup: Optional[float],
+        measured_speedup: Optional[float],
+        decision: str,
+        warning: Optional[str],
+        suspects: List[SUGGESTION_ID],
+        cached: bool = False,
+    ) -> None:
+        """One timed batch; ``index`` is the ``index`` of the ``measurement`` event of its run.
+
+        ``cached`` is true when the set had been timed before (a split whose first half was accepted asks for the
+        union that was measured as the batch itself): no new measurement was made and ``index`` names the earlier
+        one that produced the runtime.
+        """
+        self._emit(
+            {
+                "event": "ceiling_batch",
+                "index": int(index),
+                "batch": [int(s) for s in batch],
+                "base": [int(s) for s in base],
+                "expected_gain": _rounded(expected_gain),
+                "measured_gain": _rounded(measured_gain),
+                "gain_share": _rounded(gain_share),
+                "predicted_speedup": _rounded(predicted_speedup),
+                "measured_speedup": _rounded(measured_speedup),
+                "decision": decision,
+                "warning": warning,
+                "suspects": [int(s) for s in suspects],
+                "cached": bool(cached),
+            }
+        )
+
+    def ceiling_suspects(
+        self, removed: List[SUGGESTION_ID], kept_removal: bool, runtime: float, measured_speedup: Optional[float]
+    ) -> None:
+        self._emit(
+            {
+                "event": "ceiling_suspects",
+                "removed": [int(s) for s in removed],
+                "kept_removal": bool(kept_removal),
+                "runtime": round(runtime, 4),
+                "measured_speedup": _rounded(measured_speedup),
+            }
+        )
+
+    def ceiling_stop(
+        self,
+        reason: str,
+        spent_s: float,
+        budget_s: Optional[float],
+        compile_checks: int,
+        correctness_runs: int,
+        timed_runs: int,
+        excluded: Dict[str, List[SUGGESTION_ID]],
+    ) -> None:
+        self._emit(
+            {
+                "event": "ceiling_stop",
+                "reason": reason,
+                "spent_s": round(spent_s, 2),
+                "budget_s": None if budget_s is None else round(budget_s, 2),
+                "compile_checks": int(compile_checks),
+                "correctness_runs": int(correctness_runs),
+                "timed_runs": int(timed_runs),
+                "excluded": {reason_name: [int(s) for s in ids] for reason_name, ids in excluded.items()},
+            }
+        )
+
     def close(self) -> None:
         if self._fh is not None:
             self._fh.close()
             self._fh = None
+
+
+def _rounded(value: Optional[float]) -> Optional[float]:
+    """``value`` rounded for the event, None (unknown) and non-finite values as null (not valid JSON)."""
+    return finite_or_none(value)
 
 
 # -- process-global active reporter ---------------------------------------------
