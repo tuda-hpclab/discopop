@@ -84,6 +84,10 @@ void WriteResults(LID lid) {
   GenerateStringDepMap();
   // End HA
   OutputDeps();
+  // the callpath states created during the run, which the dependencies just written refer to
+  if (call_state_graph != nullptr) {
+    call_state_graph->WriteRuntimeStates(ProfilerOutputPath("callpath_runtime_states.txt"));
+  }
 
   *out << dputil::DecodeLid(lid) << " END program" << std::endl;
   out->flush();

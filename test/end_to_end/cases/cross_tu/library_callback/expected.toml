@@ -1,3 +1,1 @@
-xfail = "the profiler enters a function called back by library code at the root state of its translation unit, not below the calling loop iteration"
-
 # no do-all: the loop at 1:7 carries state

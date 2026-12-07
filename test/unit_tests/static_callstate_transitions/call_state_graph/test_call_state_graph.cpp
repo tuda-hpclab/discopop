@@ -105,16 +105,27 @@ TEST_F(CallStateGraphTest, testReadsCallpathFunctionEntriesFile) {
     file << "S 5 100\n";
     file << "E 100 5\n";
     file << "S 9 200\n";
+    file << "D 14 _Z4drawv\n";
+    file << "N 100 _Z4drawv\n";
+    file << "D 12 _Z4drawv\n";
+    file << "D 13 _Z4nextv\n";
     file << "broken line\n";
   }
   setenv("DOT_DISCOPOP_PROFILER", dir, 1);
 
   CallStateGraph graph;
 
+  // a state standing for a function no module has the code of (13: no "N" line) is not registered
+  EXPECT_EQ(graph.StateIdBound(), 15u);
+  EXPECT_TRUE(graph.DeclaresFunction(graph.GetOrRegisterNode(14), 100));  // its "N" line came later
   ASSERT_NE(graph.GetFunctionEntryState(100), nullptr);
   EXPECT_EQ(graph.GetFunctionEntryState(100)->GetId(), 5);
   EXPECT_EQ(graph.GetFunctionEntryState(200), nullptr);
   EXPECT_EQ(graph.GetOrRegisterNode(9)->GetFunctionEntryId(), 200);
+  EXPECT_TRUE(graph.DeclaresFunction(graph.GetOrRegisterNode(12), 100));
+  EXPECT_FALSE(graph.DeclaresFunction(graph.GetOrRegisterNode(13), 100));
+  EXPECT_FALSE(graph.DeclaresFunction(graph.GetOrRegisterNode(9), 100));
+  EXPECT_FALSE(graph.DeclaresFunction(graph.GetOrRegisterNode(12), 200));
 
   std::remove(path.c_str());
   rmdir(dir);

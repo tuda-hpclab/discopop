@@ -1,10 +1,8 @@
 # std::for_each is library code that calls back into project code: the lambda adds
 # to total, a variable of main, in every iteration. The dependency on total crosses the iterations of the loop on
 # line 10, which must not be suggested as do-all. Only the exclusion is pinned.
-# The dependency is recorded, but in the call path state the lambda gets when entered from code without function
-# entries (library or uninstrumented code), which is not tied to the iterations of the loop. With
-# DP_LIBRARY_ACCESSES=off the loop is reported as do-all as well.
-xfail = "a project function called back from library code loses the loop state of its caller: the loop is reported as do-all"
+# The lambda, entered from library code without a call transition, gets call path states below the state of the
+# call of std::for_each, one per iteration (callpath_runtime_states.txt), so the dependency is tied to the iterations.
 
 [do_all]
 excludes = ["1:10"]

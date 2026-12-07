@@ -30,6 +30,7 @@ The tools of DiscoPoP read a few environment variables. The profiling runtime is
 | `DP_CALLPATH_HOT_DEPTH` | `2` | Calls whose call path states are kept below a hot function. Only read with `DP_CALLPATH_HOTSPOTS`. |
 | `DP_CALLPATH_UNCLASSIFIED` | `keep` | `keep` or `prune`: what happens to functions `Hotspots.json` does not mention. Only read with `DP_CALLPATH_HOTSPOTS`. |
 | `DP_BB_REPORT_CACHE_MB` | not set | Memory allowance in MiB of the caches of the basic block reports, for one run; takes precedence over `BB_REPORT_CACHE_MB` in `dp.conf` (see [Runtime settings](#runtime-settings-dpconf)). |
+| `DP_MAX_RUNTIME_CALLPATH_STATES` | `4194304` | Read by an instrumented program: the most callpath states it creates at runtime for functions entered without a call transition of the calling module (a call into another module, an indirect or virtual call, a callback), about 100 bytes each. Beyond it, such a call enters the root state of the function and loses the context of the call (a warning on stderr). See [callpath_runtime_states.txt](../data/Profiling_and_instrumentation_output.md#callpath-states). |
 | `DOT_DISCOPOP_PROFILER` | `<DOT_DISCOPOP>/profiler` | Set automatically by the instrumentation from `DOT_DISCOPOP`. Do not set it yourself. |
 
 Example:

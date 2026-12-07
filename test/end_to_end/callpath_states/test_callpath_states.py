@@ -17,15 +17,15 @@ entry point of its module's call paths when it contained a loop.
 After an exception was caught, the state stayed in the function that threw it. All iterations of a
 do-while loop shared one state.
 A function of another translation unit (next_value, Table's constructor) or one called indirectly (a virtual method)
-is entered at the root state of its translation unit: its states are not tied to the calling loop iteration, so the
-dependencies between the iterations of a loop calling it are lost (a false do-all; expected failures until the
-profiler gives such calls states of their own per calling context)."""
+was entered at the root state of its translation unit: its states were not tied to the calling loop iteration, so the
+dependencies between the iterations of a loop calling it were lost (a false do-all). Such calls get states of their
+own below the call now, created at runtime (callpath_runtime_states.txt)."""
 
 import os
-import unittest
 import pathlib
 import re
 
+from discopop_explorer.utilities.callpath_states import RUNTIME_STATES_FILE, add_runtime_states
 from test.end_to_end.pipeline import PipelineTestCase
 
 
@@ -42,6 +42,8 @@ class TestCallpathStates(PipelineTestCase):
                 fields = line.split()
                 if len(fields) >= 3 and not line.startswith("#"):
                     tree[fields[0]] = (fields[1], fields[2])
+        # the states the profiler created during the run, as the explorer reads them
+        add_runtime_states(tree, os.path.join(cls.profiler_dir, RUNTIME_STATES_FILE))
 
         def callpath(state_id):
             labels = []
@@ -85,14 +87,13 @@ class TestCallpathStates(PipelineTestCase):
         paths = self.reached_loopstates("_ZN5TableC2Ei")
         self.assertEqual({path[-1] for path in paths}, {"_ZN5TableC2Ei_loopstate" + str(i) for i in range(3)})
 
-    @unittest.expectedFailure
     def test_constructor_of_another_translation_unit_has_states_below_main(self):
         paths = self.reached_loopstates("_ZN5TableC2Ei")
         self.assertTrue(paths)
         for path in paths:
             self.assertEqual(path[0], "main")
         # one call path per constructor call (new and stack object)
-        self.assertEqual(len({tuple(path[:-1]) for path in paths}), 2)
+        self.assertEqual(len({path[1] for path in paths}), 2)
 
     def callee_states(self, function):
         """the used states of the function's own code (not of the functions it calls), with their callpaths"""
@@ -102,7 +103,6 @@ class TestCallpathStates(PipelineTestCase):
             if len(self.callpath(state)) > 0 and self.callpath(state)[-1] == function
         }
 
-    @unittest.expectedFailure
     def test_callee_of_another_translation_unit_lies_below_the_calling_loop(self):
         states = self.callee_states("_Z10next_valuev")
         self.assertTrue(states)
@@ -110,7 +110,6 @@ class TestCallpathStates(PipelineTestCase):
             self.assertEqual(path[0], "main")
             self.assertTrue(any(label.startswith("main_loopstate") for label in path), path)
 
-    @unittest.expectedFailure
     def test_iterations_reach_the_callee_of_another_translation_unit_in_distinct_states(self):
         # the iteration states of the loop, as for a callee of the same translation unit
         self.assertGreater(len(self.callee_states("_Z10next_valuev")), 1)
@@ -127,7 +126,6 @@ class TestCallpathStates(PipelineTestCase):
         paths = self.reached_loopstates("_ZN6Square4areaEPdi")
         self.assertEqual({path[-1] for path in paths}, {"_ZN6Square4areaEPdi_loopstate" + str(i) for i in range(3)})
 
-    @unittest.expectedFailure
     def test_virtual_method_has_states_below_main(self):
         paths = self.reached_loopstates("_ZN6Square4areaEPdi")
         self.assertTrue(paths)
