@@ -196,3 +196,19 @@ def test_the_interpreter_bin_is_put_on_the_path_once() -> None:
 def test_autotuner_command_without_kept_build_trees() -> None:
     assert "--no-kept-build-trees" not in autotuner_command(_autotuner(), "d", "py")
     assert "--no-kept-build-trees" in autotuner_command(_autotuner(kept_build_trees=False), "d", "py")
+
+
+def test_ceiling_search_options_are_passed_for_algorithm_7_only_when_set() -> None:
+    default = autotuner_command(_autotuner(algorithm="7"), "d", "py")
+    assert "--time-budget" not in default and "--correctness-config" not in default
+    command = autotuner_command(
+        _autotuner(algorithm="7", time_budget_s=1800.0, correctness_config="tiny", configuration="large"), "d", "py"
+    )
+    assert command[command.index("--time-budget") + 1] == "1800"
+    assert command[command.index("--correctness-config") + 1] == "tiny"
+    assert command[command.index("-A") + 1] == "7"
+
+
+def test_ceiling_search_options_are_ignored_for_other_algorithms() -> None:
+    command = autotuner_command(_autotuner(algorithm="6", time_budget_s=60.0, correctness_config="tiny"), "d", "py")
+    assert "--time-budget" not in command and "--correctness-config" not in command
