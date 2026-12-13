@@ -48,6 +48,8 @@ def test_explorer_plotting_flags_are_removed(dot_discopop: Path) -> None:
         parse_args(["--path", str(dot_discopop), "--plot-task-graph"])
     with pytest.raises(SystemExit):
         parse_args(["--path", str(dot_discopop), "--plot-context-graph"])
+
+
 def test_all_blocking_dependencies_is_off_by_default(dot_discopop: Path) -> None:
     assert parse_args(["--path", str(dot_discopop)]).all_blocking_dependencies is False
 

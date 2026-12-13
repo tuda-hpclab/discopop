@@ -103,9 +103,10 @@ def _cu_ids(instruction_id: Optional[int], by_line: Set[str]) -> Set[str]:
         return {instructionToCUIdMap[instruction_id]}
     return by_line
 
+
 class PEGraphX(object):  # type: ignore[misc]
-# Deprecated
-# class PEGraphX(Plottable, object):  # type: ignore[misc]
+    # Deprecated
+    # class PEGraphX(Plottable, object):  # type: ignore[misc]
     g: nx.MultiDiGraph
     reduction_vars: List[Dict[str, str]]
     main: Node
@@ -121,15 +122,15 @@ class PEGraphX(object):  # type: ignore[misc]
     callpath_tree: Dict[str, Tuple[str, str]]
 
     def __init__(self, g: nx.MultiDiGraph, reduction_vars: List[Dict[str, str]], pos: Dict[Any, Any]):
-    # Deprecated
-    # def __init__(
-    #     self,
-    #     g: nx.MultiDiGraph,
-    #     reduction_vars: List[Dict[str, str]],
-    #     pos: Dict[Any, Any],
-    #     visualizer: Visualizer | None = None,
-    # ):
-    #     super().__init__(visualizer)
+        # Deprecated
+        # def __init__(
+        #     self,
+        #     g: nx.MultiDiGraph,
+        #     reduction_vars: List[Dict[str, str]],
+        #     pos: Dict[Any, Any],
+        #     visualizer: Visualizer | None = None,
+        # ):
+        #     super().__init__(visualizer)
         self.g = g
         self.reduction_vars = reduction_vars
         for _, node in g.nodes(data="data"):

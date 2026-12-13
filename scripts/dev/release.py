@@ -58,9 +58,9 @@ class Package:
 PACKAGES = (
     Package("hotspot_detection", "discopop-hotspot-detection", "hotspot_detection", "hotspot_detection_v"),
     Package("profiler", "discopop-profiler", "profiler", "profiler_v"),
-    Package("gui", "discopop-gui", "GUI", "gui_v"),
     Package("library", "discopop-library", "library", "library_v"),
     Package("explorer", "discopop-explorer", "explorer", "explorer_v"),
+    Package("gui", "discopop-gui", "GUI", "gui_v"),
     Package("mcp_server", "discopop_mcp_server", "mcp_server", "mcp_server_v"),
     Package("discopop", "discopop", ".", "v"),
 )

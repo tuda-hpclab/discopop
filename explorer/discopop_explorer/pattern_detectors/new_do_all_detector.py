@@ -75,7 +75,7 @@ def run_detection(
     decisions: Optional[PatternDecisionLog] = None,
     all_blocking_dependencies: bool = False,
     unsure: Optional[UnsureSuggestions] = None,
-    gui_dump: bool = False
+    gui_dump: bool = False,
 ) -> List[DoAllInfo | ReductionInfo]:
     """decisions, if given, receives every loop considered and why it was rejected. It is not
     finalized here, since the caller decides which of the returned patterns are reported.
@@ -99,6 +99,7 @@ def run_detection(
     # show_plot(task_graph)
 
     return result
+
 
 # Deprecated
 # def show_plot(tg: TaskGraph) -> None:
@@ -353,7 +354,7 @@ def identify_simple_doall_and_reduction(
     decisions: Optional[PatternDecisionLog] = None,
     all_blocking_dependencies: bool = False,
     unsure: Optional[UnsureSuggestions] = None,
-    gui_dump: bool = False
+    gui_dump: bool = False,
 ) -> List[DoAllInfo | ReductionInfo]:
     """Analyzes the results of the graph simplification and create simple doall patterns.
     Implementation is fundamentally similar to the original doall detector, but implemented in a more maintainable

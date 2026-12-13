@@ -201,7 +201,7 @@ class PatternDetectorX(object):
                     decisions=self.pattern_decisions,
                     all_blocking_dependencies=all_blocking_dependencies,
                     unsure=self.unsure_suggestions,
-                    gui_dump=gui_dump
+                    gui_dump=gui_dump,
                 )
             if "*" in enable_patterns or "doall" in enable_patterns:
                 res.patterns.do_all = [p for p in tmp_result if isinstance(p, DoAllInfo)]

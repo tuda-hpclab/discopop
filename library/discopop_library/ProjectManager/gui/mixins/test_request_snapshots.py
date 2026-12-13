@@ -117,9 +117,15 @@ def test_explorer_snapshot() -> None:
     panel: Dict[str, Any] = dict(
         pattern_types_vars={"reduction": _Var(False), "doall": _Var(False)},
         jobs_var=_Var("auto"),
+        gui_dump_var=_Var(False),
     )
     namespace = SimpleNamespace(**panel, _ignore_dependency_states=lambda: True)
     request = ExplorerIntegrationMixin._snapshot_explorer_request(namespace)  # type: ignore[arg-type]
     assert request.enable_patterns == "reduction,doall"
     assert request.jobs == "auto"
     assert request.ignore_dependency_states is True
+    assert request.gui_dump is False
+
+    namespace.gui_dump_var = _Var(True)
+    request = ExplorerIntegrationMixin._snapshot_explorer_request(namespace)  # type: ignore[arg-type]
+    assert request.gui_dump is True

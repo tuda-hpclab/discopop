@@ -83,9 +83,10 @@ from discopop_library.StatusReporting.console import progress, stage
 
 logger = logging.getLogger("Explorer")
 
+
 class ContextTaskGraph(object):  # type: ignore[misc]
-# Deprecated
-# class ContextTaskGraph(Plottable, object):  # type: ignore[misc]
+    # Deprecated
+    # class ContextTaskGraph(Plottable, object):  # type: ignore[misc]
     pet: PEGraphX
     task_graph: TaskGraph
     graph: nx.DiGraph
@@ -94,9 +95,9 @@ class ContextTaskGraph(object):  # type: ignore[misc]
     inverse_imaginary_replacement_edges: Dict[Context, List[Context]] = dict()
 
     def __init__(self, task_graph: TaskGraph) -> None:
-    # Deprecated
-    # def __init__(self, task_graph: TaskGraph, visualizer: Visualizer | None = None) -> None:
-    #     super().__init__(visualizer)
+        # Deprecated
+        # def __init__(self, task_graph: TaskGraph, visualizer: Visualizer | None = None) -> None:
+        #     super().__init__(visualizer)
 
         self.pet = task_graph.pet
         self.task_graph = task_graph

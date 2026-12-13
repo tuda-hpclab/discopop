@@ -33,6 +33,7 @@ def test_the_detection_result_dump_contains_no_gui_objects() -> None:
 def test_the_pet_dump_contains_no_gui_objects() -> None:
     assert "_visualizer" not in dump_to_pickled_json(_pet())
 
+
 # Deprecated
 # """A visualized detection must not write the visualizer (and its Tk frame) into the dumped results."""
 

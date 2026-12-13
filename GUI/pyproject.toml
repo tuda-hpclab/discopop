@@ -29,7 +29,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dependencies = [
-    "discopop-explorer>=0.0.1a4",
+    "discopop-explorer>=0.0.1",
     "matplotlib",
     "networkx",
 ]

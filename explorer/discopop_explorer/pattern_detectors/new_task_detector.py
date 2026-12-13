@@ -86,6 +86,7 @@ def run_detection(
 
     return result
 
+
 # Deprecated
 # def show_all_plots(context_task_graph: ContextTaskGraph, highlight_nodes: Optional[Set[Context]] = None) -> None:
 #     if not context_task_graph.plottable():
