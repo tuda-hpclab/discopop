@@ -408,7 +408,7 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
             self.explorer_run_button.config(state="disabled", text="⟳ Running...")
 
         if self.explorer_stop_button is not None:
-                    self.explorer_stop_button.config(state="normal")
+            self.explorer_stop_button.config(state="normal")
 
         # Deprecated
         # visualize = self.visualize_var is not None and self.visualize_var.get()

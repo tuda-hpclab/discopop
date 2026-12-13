@@ -149,8 +149,10 @@ def test_the_request_reads_the_widgets(panel: PatternDetectionPanel) -> None:
     panel.mode_buttons["default"].setChecked(True)
     assert not panel.snapshot_request().ignore_dependency_states
 
+
 def test_gui_dump_option_explains_where_task_graphs_are_saved(panel: PatternDetectionPanel) -> None:
     assert ".discopop/explorer/dumps/task_graph" in panel.gui_dump_check.toolTip()
+
 
 # Deprecated
 # def test_the_visualization_option_says_where_the_graphs_open(panel: PatternDetectionPanel) -> None:
@@ -240,6 +242,7 @@ def test_an_explorer_that_cannot_start_is_reported(qtbot: QtBot, panel: PatternD
         qtbot.waitUntil(lambda: not panel.explorer_running, timeout=20000)
     assert "Error:" in panel.console.text() and panel.status.text() == "Pattern detection failed"
 
+
 def test_a_gui_dump_run_is_a_job_with_a_working_stop_button(qtbot: QtBot, panel: PatternDetectionPanel) -> None:
     profile(panel)
     panel.gui_dump_check.setChecked(True)
@@ -256,6 +259,7 @@ def test_a_gui_dump_run_is_a_job_with_a_working_stop_button(qtbot: QtBot, panel:
         panel.run_button.click()
         qtbot.waitUntil(lambda: not panel.explorer_running, timeout=20000)
     assert requests[0].gui_dump and "GUI data dump: enabled" in panel.console.text()
+
 
 # Deprecated
 # def test_a_visualized_run_is_a_job_with_a_working_stop_button(qtbot: QtBot, panel: PatternDetectionPanel) -> None:
@@ -293,7 +297,8 @@ def test_gui_dump_starts_detection_without_visualizer_preflight(qtbot: QtBot, pa
         qtbot.waitUntil(lambda: not panel.explorer_running, timeout=20000)
 
     assert requests[0].gui_dump
-    
+
+
 # Deprecated
 # def test_a_visualized_run_without_the_gui_package_does_not_start(
 #     panel: PatternDetectionPanel, dialog_answers: DialogRecorder
