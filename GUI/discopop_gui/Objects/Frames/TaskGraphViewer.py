@@ -132,7 +132,7 @@ class TaskGraphViewer(Base):
         if serialized_data is None:
             if self._task_graph is None:
                 raise ValueError("Task graph is not set. Cannot create context debug tree frame.")
-            
+
             frame = CanvasViewerWithTrees(self._top_container)
             self._task_graph.new_plot_context_debug_graph(frame)
         else:
@@ -158,42 +158,38 @@ class TaskGraphViewer(Base):
         self._button_strip_layout.addWidget(button)
         self._buttons.append(button)
 
-    def add_task_graph(self, task_graph: TaskGraphForGUI, deserializing : bool = False) -> None:
+    def add_task_graph(self, task_graph: TaskGraphForGUI, deserializing: bool = False) -> None:
         self._task_graph = task_graph
 
         self._add_button(
             "Main graph",
             lambda: self._show_or_create_frame(
-                self._MAIN_GRAPH_FRAME_ID,
-                lambda: self._create_plot_frame(task_graph.plot)
-            )
+                self._MAIN_GRAPH_FRAME_ID, lambda: self._create_plot_frame(task_graph.plot)
+            ),
         )
 
         self._add_button(
             "Context graph",
             lambda: self._show_or_create_frame(
-                self._CONTEXT_GRAPH_FRAME_ID,
-                lambda: self._create_plot_frame(task_graph.plot_context_graph)
-            )
+                self._CONTEXT_GRAPH_FRAME_ID, lambda: self._create_plot_frame(task_graph.plot_context_graph)
+            ),
         )
 
         self._add_button(
             "Context debug graph",
             lambda: self._show_or_create_frame(
-                self._CONTEXT_DEBUG_GRAPH_FRAME_ID,
-                lambda: self._create_plot_frame(task_graph.plot_context_debug_graph)
-            )
+                self._CONTEXT_DEBUG_GRAPH_FRAME_ID, lambda: self._create_plot_frame(task_graph.plot_context_debug_graph)
+            ),
         )
 
         if deserializing:
             return
-        
+
         self._add_button(
             "New context debug graph",
             lambda: self._show_or_create_frame(
-                self._CONTEXT_DEBUG_TREE_FRAME_ID,
-                lambda: self._create_context_debug_tree_frame()
-            )
+                self._CONTEXT_DEBUG_TREE_FRAME_ID, lambda: self._create_context_debug_tree_frame()
+            ),
         )
 
     def delete_frame(self, frame_id: int) -> None:
@@ -211,7 +207,7 @@ class TaskGraphViewer(Base):
             if remaining_frame_ids:
                 next_frame_id = next(
                     (remaining_id for remaining_id in remaining_frame_ids if remaining_id > frame_id),
-                    remaining_frame_ids[0]
+                    remaining_frame_ids[0],
                 )
 
                 self._top_container.setCurrentWidget(self._frames[next_frame_id])
