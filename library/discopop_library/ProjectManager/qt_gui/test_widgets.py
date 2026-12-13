@@ -8,6 +8,7 @@
 
 import logging
 import threading
+from typing import List
 
 from pytestqt.qtbot import QtBot
 from PySide6.QtWidgets import QPushButton, QStyle, QStyleFactory, QStyleOptionTab, QTabWidget, QWidget
@@ -167,3 +168,43 @@ def test_combo_boxes_show_their_text_at_the_right(qtbot: QtBot) -> None:
     assert combo.grab().toImage() != without_text
     line_edit = editable.lineEdit()
     assert line_edit is not None and line_edit.alignment() & Qt.AlignmentFlag.AlignRight
+
+
+def test_the_overflow_button_lists_its_actions_with_tooltips(qtbot: QtBot) -> None:
+    called: List[int] = []
+    button = widgets.OverflowButton("more")
+    qtbot.addWidget(button)
+    action = button.add_action("Reset", lambda: called.append(1), "Deletes things")
+    menu = button.menu()
+    assert menu is not None and menu.toolTipsVisible()
+    assert [a.text() for a in menu.actions()] == ["Reset"] and action.toolTip() == "Deletes things"
+    action.trigger()
+    assert called == [1] and button.text() == "⋯" and button.toolTip() == "more"
+    other = widgets.overflow_button([("A", lambda: None)])
+    qtbot.addWidget(other)
+    other_menu = other.menu()
+    assert other_menu is not None and [a.text() for a in other_menu.actions()] == ["A"]
+
+
+def test_a_form_section_can_omit_its_title(qtbot: QtBot) -> None:
+    with_title = widgets.FormSection("Title")
+    without = widgets.FormSection("Title", show_title=False)
+    qtbot.addWidget(with_title)
+    qtbot.addWidget(without)
+    assert with_title.title_label is not None and without.title_label is None
+
+
+def test_a_collapsible_section_opens_for_a_notice_and_shows_a_computed_summary(qtbot: QtBot) -> None:
+    banner = widgets.WarningBanner()
+    banner.setVisible(False)
+    section = widgets.CollapsibleSection("Advanced", banner)
+    qtbot.addWidget(section)
+    state = {"text": "all default"}
+    section.set_summary_provider(lambda: state["text"])
+    section.watch_notices(banner)
+    assert not section.is_expanded() and section.toggle.text() == "▸ Advanced — all default"
+    state["text"] = "2 ignored paths"
+    section.refresh_summary()
+    assert section.toggle.text() == "▸ Advanced — 2 ignored paths"
+    banner.setVisible(True)
+    assert section.is_expanded() and section._summary == "! 2 ignored paths"

@@ -12,7 +12,9 @@ The control shows the suggestions as a table (ID, type, location, function, hotn
 Select all / Deselect all toggle and an entry for comma-separated IDs and ranges (``1,3,5-8``). It is embedded in
 several places (the Execute tab, the search space and the evaluation of the Autotuning tab); each instance has its own
 ``storage_key``, and all of them persist the set of *de-selected* IDs in ``suggestion_selections.json``, so a newly
-detected suggestion is selected by default. The filters of the table only change what is shown, never what is selected.
+detected suggestion is selected by default. The filters of the table only change what is shown, never what is selected;
+while a filter hides rows, the toggle (*Select shown* / *Deselect shown*) acts on the rows shown only, so that e.g. the
+approvals of one mode can be taken out of a search space at once.
 """
 
 from typing import Callable, List, Optional
@@ -57,6 +59,7 @@ class SuggestionSelector(QWidget):
         for name in ("Function", "Pragma"):
             self.table.view.setColumnHidden(self.table.model.offset + COLUMNS.index(name), True)
         self.table.checks_changed.connect(self._on_checks_changed)
+        self.table.filters_changed.connect(self._update_toggle_label)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -109,9 +112,15 @@ class SuggestionSelector(QWidget):
             self._updating = False
         self._after_change()
 
+    def _toggled_ids(self) -> List[str]:
+        """the ids the toggle acts on: the rows shown while a filter hides some, else all"""
+        return self.table.visible_ids() if self.table.is_filtered() else list(self._ids)
+
     def _on_toggle_all(self) -> None:
-        # all selected -> deselect all; otherwise select all
-        self._set_checked(set() if self.is_all_selected() else set(self._ids))
+        # all of them selected -> deselect them; otherwise select them. The others keep their check marks.
+        ids = set(self._toggled_ids())
+        checked = set(self.table.checked_ids())
+        self._set_checked(checked - ids if ids <= checked else checked | ids)
 
     def _on_apply_entry(self) -> None:
         self._set_checked(set(parse_id_ranges(self.entry.text(), self._ids)))
@@ -128,4 +137,7 @@ class SuggestionSelector(QWidget):
             self._on_change()
 
     def _update_toggle_label(self) -> None:
-        self.toggle_button.setText("Deselect all" if self.is_all_selected() and self._ids else "Select all")
+        ids = self._toggled_ids()
+        which = "shown" if self.table.is_filtered() else "all"
+        selected = bool(ids) and set(ids) <= set(self.table.checked_ids())
+        self.toggle_button.setText(("Deselect " if selected else "Select ") + which)

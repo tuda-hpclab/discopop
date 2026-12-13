@@ -8,7 +8,7 @@
 import json
 import os.path
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from discopop_library.PatchApplicator.PatchApplicatorArguments import PatchApplicatorArguments
 from discopop_library.PatchApplicator.apply import apply_patches
@@ -19,6 +19,7 @@ def load_patches(
     arguments: PatchApplicatorArguments,
     applied_suggestions_file: str,
     patch_generator_dir: str,
+    working_dir: Optional[str] = None,
 ) -> int:
     # check if a saved configuration exists
     if not os.path.exists(applied_suggestions_file + ".save"):
@@ -32,7 +33,7 @@ def load_patches(
 
     # apply all suggestions
     result = apply_patches(
-        suggestions_to_be_applied, file_mapping, arguments, applied_suggestions_file, patch_generator_dir
+        suggestions_to_be_applied, file_mapping, arguments, applied_suggestions_file, patch_generator_dir, working_dir
     )
     if result.failure:
         print("WARNING: " + result.summary())

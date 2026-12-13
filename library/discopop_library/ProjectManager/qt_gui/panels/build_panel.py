@@ -34,7 +34,12 @@ from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.shared_build import SharedBuildSection
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_SETUP
-from discopop_library.ProjectManager.services import build_overview, callpath_pruning
+from discopop_library.ProjectManager.services import (
+    build_overview,
+    build_thread_count,
+    callpath_pruning,
+    fingerprint_ignore,
+)
 from discopop_library.ProjectManager.services.execution_run import PreparationRequest, run_preparation
 from discopop_library.ProjectManager.services.jobs import (
     StatusKind,
@@ -51,6 +56,7 @@ from discopop_library.ProjectManager.services.project_state import (
     CallpathPruningChanged,
     HotspotsChanged,
     ProjectDirectoriesChanged,
+    SourcesChanged,
     ProjectState,
     ResultsChanged,
 )
@@ -125,7 +131,7 @@ class BuildPanel(Panel):
         self.timeout_spin.setValue(3600)
         target = widgets.FormSection("Build")
         target.add_row("Configuration:", self.configuration_label, stretch_field=True)
-        target.add_row("Mode:", self.mode_combo, "the settings file of the mode decides the compiler and its flags")
+        target.add_row("Mode:", self.mode_combo, "The settings file of the mode decides the compiler and its flags.")
         target.add_row("Latest build:", self.build_label, stretch_field=True)
         target.add_row("Compilation timeout (s):", self.timeout_spin, "0 = disabled")
         target.add_widget(widgets.hbox(self.goto_setup_button, None, margins=0))
@@ -155,15 +161,21 @@ class BuildPanel(Panel):
         column_layout = QVBoxLayout(column)
         column_layout.setContentsMargins(0, 0, 0, 0)
         column_layout.setSpacing(widgets.CARD_SPACING)
-        for section in (
-            target,
-            self.shared_build,
-            self.callpath_pruning,
-            self.thread_count,
-            self.builds,
-            self.fingerprint_ignore,
-        ):
-            column_layout.addWidget(section)
+        # what the standard path leaves alone: behind a toggle with a summary
+        advanced = QWidget()
+        advanced_layout = QVBoxLayout(advanced)
+        advanced_layout.setContentsMargins(0, 0, 0, 0)
+        advanced_layout.setSpacing(widgets.CARD_SPACING)
+        for section in (self.callpath_pruning, self.thread_count, self.fingerprint_ignore):
+            advanced_layout.addWidget(section)
+        self.advanced = widgets.CollapsibleSection(
+            "Advanced", advanced, summary="call path pruning, thread count, ignored paths"
+        )
+        self.advanced.set_summary_provider(self._advanced_summary)
+        self.advanced.watch_notices(self.callpath_pruning.notice, self.thread_count.notice)
+        self.thread_count.checkbox.toggled.connect(lambda _checked: self.advanced.refresh_summary())
+        for card in (target, self.shared_build, self.builds, self.advanced):
+            column_layout.addWidget(card)
         column_layout.addStretch(1)
         options = QWidget()
         options_layout = QHBoxLayout(options)
@@ -186,6 +198,7 @@ class BuildPanel(Panel):
         project_state.subscribe(ConfigurationsChanged, lambda _event: self.refresh())
         project_state.subscribe(ResultsChanged, lambda _event: self.refresh())
         project_state.subscribe(ProjectDirectoriesChanged, lambda _event: self.refresh())
+        project_state.subscribe(SourcesChanged, lambda _event: self.refresh())
         project_state.subscribe(HotspotsChanged, lambda _event: self.refresh())
         project_state.subscribe(CallpathPruningChanged, lambda _event: self.refresh())
         self.refresh()
@@ -225,7 +238,21 @@ class BuildPanel(Panel):
             )
         return ""
 
+    def _advanced_summary(self) -> str:
+        """The non-default settings inside the collapsed section (nothing: all at their defaults)."""
+        project_dir = self.arguments.project_dir
+        parts = []
+        if callpath_pruning.load_callpath_pruning(project_dir).enabled:
+            parts.append("call path pruning on")
+        if build_thread_count.load_build_thread_count(project_dir).pass_to_builds:
+            parts.append("thread count passed")
+        ignored = len(fingerprint_ignore.load_fingerprint_ignore(project_dir))
+        if ignored:
+            parts.append(f"{ignored} ignored path" + ("s" if ignored != 1 else ""))
+        return ", ".join(parts) if parts else "call path pruning, thread count, ignored paths (defaults)"
+
     def refresh(self) -> None:
+        self.advanced.refresh_summary()
         config = self.project_state.current_config
         text = "—"
         if config:
@@ -349,6 +376,8 @@ class BuildPanel(Panel):
             self.header.chip.set_status(widgets.CHIP_OK, "Built")
         self.refresh()
         self.set_busy(False)
+        if not stopped and not self._failed:
+            self.run_succeeded.emit()
         if self._run_state_changed is not None:
             self._run_state_changed(False)
 

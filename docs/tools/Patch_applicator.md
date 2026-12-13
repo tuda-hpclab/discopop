@@ -68,3 +68,4 @@ The project of a `.discopop` directory is the directory that contains it. A sugg
 
 ## Use from other tools
 - The [autotuner](Autotuner.md) and the [project manager](Project_manager.md) apply suggestions in a copy of the project.
+- The *Apply Suggestions* stage of the [GUI](GUI.md#apply-suggestions) applies and clears suggestions in the project itself. It saves every file a suggestion patches first and puts them back if a patch is rejected (`patch` alone can leave a half-patched file and a `.rej` file), and it names the `.discopop` directory instead of changing the working directory (`run_with_result(arguments, directory)`), so it can run on a thread.

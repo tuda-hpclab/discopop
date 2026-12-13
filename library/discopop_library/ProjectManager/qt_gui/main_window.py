@@ -8,7 +8,9 @@
 
 """The main window: the workflow sidebar on the left, the panel of the selected stage on the right with the output
 pane below it, the status line at the bottom. The configuration selector is at the top of the stages that work on the
-selected configuration (``tabs.CONFIG_STAGES``), the color theme in a menu at the bottom of the sidebar.
+selected configuration (``tabs.CONFIG_STAGES``), the color theme in a menu at the bottom of the sidebar. The menu bar
+has "View", "Settings" (the update check) and "Help" (versions, check for updates); an available update shows as a
+button in the status line (``updates.py``).
 
 The window assembles the panels and wires them: which panel reacts to which :class:`ProjectState` event, and the
 few callbacks one panel offers another. The panels do not know each other. The window is their :class:`TabHost`:
@@ -17,7 +19,8 @@ the "tabs" of the panels are the stages of the sidebar.
 
 import os
 import time
-from typing import Dict, List, Optional, Tuple
+from functools import partial
+from typing import Dict, List, Optional, Set, Tuple
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QIcon, QKeySequence, QResizeEvent, QShortcut
@@ -35,21 +38,26 @@ from PySide6.QtWidgets import (
 )
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
-from discopop_library.ProjectManager.qt_gui import theme, widgets
+from discopop_library.ProjectManager.qt_gui import dialogs, llm_dialogs, llm_logic, preferences, theme, widgets
 from discopop_library.ProjectManager.qt_gui.output_pane import OutputPane
 from discopop_library.ProjectManager.qt_gui.panel import Panel
+from discopop_library.ProjectManager.qt_gui.mode_settings_dialog import ModeSettingsDialog
+from discopop_library.ProjectManager.qt_gui.prompt_settings_dialog import PromptSettingsDialog
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
 from discopop_library.ProjectManager.qt_gui.panels.config_list_panel import ConfigListPanel
 from discopop_library.ProjectManager.qt_gui.panels.editor_panel import EditorPanel
 from discopop_library.ProjectManager.qt_gui.panels.execute_panel import ExecutePanel
 from discopop_library.ProjectManager.qt_gui.panels.hotspot_panel import HotspotPanel
+from discopop_library.ProjectManager.qt_gui.panels.apply_panel import ApplyPanel
 from discopop_library.ProjectManager.qt_gui.panels.patch_repair_panel import PatchRepairPanel
 from discopop_library.ProjectManager.qt_gui.panels.pattern_detection_panel import PatternDetectionPanel
 from discopop_library.ProjectManager.qt_gui.panels.build_panel import BuildPanel
 from discopop_library.ProjectManager.qt_gui.panels.profiling_panel import ProfilingPanel
 from discopop_library.ProjectManager.qt_gui.panels.report_panel import ReportPanel
 from discopop_library.ProjectManager.qt_gui.panels.setup_panel import SetupPanel
+from discopop_library.ProjectManager.qt_gui.panels.blocker_resolution_panel import BlockerResolutionPanel
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
+from discopop_library.ProjectManager.qt_gui.updates import UpdateController, show_versions
 
 # re-exported: the names were defined here first
 from discopop_library.ProjectManager.qt_gui.tabs import (
@@ -65,7 +73,9 @@ from discopop_library.ProjectManager.qt_gui.tabs import (
     TAB_BUILD as TAB_BUILD,
     TAB_PROFILING as TAB_PROFILING,
     TAB_REPORT as TAB_REPORT,
+    TAB_APPLY as TAB_APPLY,
     TAB_SETUP as TAB_SETUP,
+    TAB_BLOCKER_RESOLUTION as TAB_BLOCKER_RESOLUTION,
 )
 from discopop_library.ProjectManager.qt_gui.workflow_nav import WorkflowNav
 from discopop_library.ProjectManager.services.project_state import (
@@ -74,13 +84,27 @@ from discopop_library.ProjectManager.services.project_state import (
     ConfigChanged,
     ConfigurationsChanged,
     HotspotsChanged,
+    LlmConfigChanged,
     PatternsChanged,
     CallpathPruningChanged,
     ProjectDirectoriesChanged,
+    SourcesChanged,
     ProjectState,
     ResultsChanged,
 )
-from discopop_library.ProjectManager.services.workflow_status import forget_build_states, stage_statuses
+from discopop_library.BlockerResolution.prompt_store import custom_prompt_dir
+from discopop_library.ProjectManager.services.suggestions import suggestions_fingerprint
+from discopop_library.ProjectManager.services.workflow_status import (
+    EXPERT_STAGES,
+    StageStatus,
+    STAGE_BLOCKER_RESOLUTION,
+    StageState,
+    count_blocked_loops,
+    expert_stages_to_show,
+    forget_build_states,
+    recommended_next_stage,
+    stage_statuses,
+)
 
 ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icon.png")
 
@@ -133,6 +157,10 @@ class MainWindow(QMainWindow):
 
         self.status = StatusLine()
         self.statusBar().addWidget(self.status, 1)
+        # set by "Restart now" after an update: run_qt_gui starts the GUI again once the window is closed
+        self.restart_requested = False
+        self.updates = UpdateController(self, self.busy_reason, self.restart)
+        self.statusBar().addPermanentWidget(self.updates.button)
         # the project's path at the right end of the status line: there when needed, without taking the eye
         self.dot_dp_label = ElidedPathLabel(arguments.dot_dp)
         self.dot_dp_label.setMinimumWidth(80)
@@ -160,6 +188,12 @@ class MainWindow(QMainWindow):
         self._statuses_computed_at = 0.0
         # set on close: a job ending afterwards publishes events, the sidebar must not be refreshed any more
         self._closing = False
+        # the expert stages (blocker resolution, patch repair) shown on request: the saved switch of the View menu, and
+        # the ones a ``show_tab`` revealed during this session
+        self._show_expert_stages = preferences.show_expert_stages()
+        self._revealed_stages: Set[str] = set()
+        # the stages whose panel offers "Next: ..." after a successful run
+        self._offered: Set[str] = set()
 
         self._build_panels()
         self._build_frame()
@@ -194,8 +228,10 @@ class MainWindow(QMainWindow):
         self.report_panel = ReportPanel(args, state, status, self.execute_panel.console.append_text)
         self.hotspot_panel = HotspotPanel(args, state, status, self.execute_panel.timeouts)
         self.pattern_detection_panel = PatternDetectionPanel(args, state, status, self)
+        self.blocker_resolution_panel = BlockerResolutionPanel(args, state, status)
         self.patch_repair_panel = PatchRepairPanel(args, state, status)
         self.autotuning_panel = AutotuningPanel(args, state, status, self)
+        self.apply_panel = ApplyPanel(args, state, status, self)
         self.config_list = ConfigListPanel(
             args,
             state,
@@ -212,14 +248,17 @@ class MainWindow(QMainWindow):
             TAB_PROFILING: self.profiling_panel,
             TAB_HOTSPOT: self.hotspot_panel,
             TAB_PATTERN_DETECTION: self.pattern_detection_panel,
+            TAB_BLOCKER_RESOLUTION: self.blocker_resolution_panel,
             TAB_PATCH_REPAIR: self.patch_repair_panel,
             TAB_AUTOTUNING: self.autotuning_panel,
             TAB_EXECUTE: self.execute_panel,
             TAB_REPORT: self.report_panel,
+            TAB_APPLY: self.apply_panel,
         }
         # in the order of the sidebar
         for name in TAB_ORDER:
             self.add_tab(name, panels[name])
+        self.apply_panel.busy_changed.connect(self._apply_state_changed)
 
         # the autotuner records its measurements as execution results
         state.subscribe(AutotuningFinished, lambda _event: self.report_panel.update_display())
@@ -239,21 +278,139 @@ class MainWindow(QMainWindow):
             AutotuningFinished,
             ProjectDirectoriesChanged,
             CallpathPruningChanged,
+            SourcesChanged,
         ):
             state.subscribe(event_type, lambda _event: self._status_timer.start())
         # a measurement or a run can rebuild what the hotspot stage compares with the sources
         state.subscribe(HotspotsChanged, lambda _event: forget_build_states())
+        state.subscribe(SourcesChanged, lambda _event: forget_build_states())
+        # what the suggestion lists showed when they were last told: a change made outside the GUI is noticed when the
+        # window is activated again (_check_suggestions_changed)
+        self._remember_suggestions_fingerprint()
+        state.subscribe(PatternsChanged, lambda _event: self._remember_suggestions_fingerprint())
         state.subscribe(ResultsChanged, lambda _event: forget_build_states())
+        # another configuration: the offers of the last run no longer apply
+        state.subscribe(ConfigChanged, lambda _event: self._withdraw_all_offers())
+        state.subscribe(ConfigurationsChanged, lambda _event: self._withdraw_all_offers())
+        # the connections saved under Settings > LLM connections (or edited by hand and reloaded) are offered at once
+        state.subscribe(LlmConfigChanged, lambda _event: self.blocker_resolution_panel.reload_connections())
+        state.subscribe(LlmConfigChanged, lambda _event: self.patch_repair_panel.reload_connections())
         QShortcut(QKeySequence.StandardKey.Save, self, self.save_shortcut)
 
     def _build_menu_bar(self) -> None:
-        """The menu bar: "View" with "Reset" (the layout as at the start)."""
+        """The menu bar: "View" with "Reset" (the layout as at the start), "Settings" with the LLM configuration
+        (connections, backends, reload), the prompts and the default modes of the blocker resolution and "Updates"
+        (whether to check at the start, the release channel), "Help" with "Version" and "Check for updates"."""
         # in the window, at its top (not in the global menu bar of the desktop)
         self.menuBar().setNativeMenuBar(False)
         self.view_menu = self.menuBar().addMenu("&View")
         self.reset_view_action = self.view_menu.addAction("&Reset")
         self.reset_view_action.setToolTip("Undo manual changes of the layout: box heights, splitters, the output pane")
         self.reset_view_action.triggered.connect(lambda _checked=False: self.reset_view())
+        self.expert_stages_action = self.view_menu.addAction("Show &expert stages")
+        self.expert_stages_action.setCheckable(True)
+        self.expert_stages_action.setChecked(self._show_expert_stages)
+        self.expert_stages_action.setToolTip(
+            "Always show Blocker Resolution and Patch Repair in the sidebar. Otherwise they appear when there are "
+            "blocked loops to check or they have results."
+        )
+        self.expert_stages_action.toggled.connect(self.set_show_expert_stages)
+        self.settings_menu = self.menuBar().addMenu("&Settings")
+        self.llm_connections_action = self.settings_menu.addAction("LLM connections\u2026")
+        self.llm_connections_action.setToolTip(
+            "Edit the LLM connections (agent, model and their settings) of patch repair and the blocker resolution"
+        )
+        self.llm_connections_action.triggered.connect(lambda _checked=False: self.open_llm_dialog("connections"))
+        self.llm_backends_action = self.settings_menu.addAction("LLM backends\u2026")
+        self.llm_backends_action.setToolTip(
+            "Where each coding agent is installed on this machine, and what every connection through it defaults to"
+        )
+        self.llm_backends_action.triggered.connect(lambda _checked=False: self.open_llm_dialog("backends"))
+        self.reload_llm_action = self.settings_menu.addAction("Reload LLM configuration from disk")
+        self.reload_llm_action.setToolTip("Read the LLM configuration again after it was edited outside the GUI")
+        self.reload_llm_action.triggered.connect(lambda _checked=False: self.reload_llm_configuration())
+        self.llm_dialogs: Dict[str, llm_dialogs.LlmDialog] = {}
+        self.settings_menu.addSeparator()
+        self.prompt_settings_action = self.settings_menu.addAction("Blocker resolution prompts\u2026")
+        self.prompt_settings_action.setToolTip("Edit the prompts the blocker resolution sends to the LLM agent")
+        self.prompt_settings_action.triggered.connect(lambda _checked=False: self.open_prompt_settings())
+        self.prompt_settings_dialog: Optional[PromptSettingsDialog] = None
+        self.mode_settings_action = self.settings_menu.addAction("Blocker resolution modes\u2026")
+        self.mode_settings_action.setToolTip("Choose the modes the blocker resolution checks in by default")
+        self.mode_settings_action.triggered.connect(lambda _checked=False: self.open_mode_settings())
+        self.mode_settings_dialog: Optional[ModeSettingsDialog] = None
+        self.settings_menu.addSeparator()
+        self.updates_menu = self.updates.build_settings_menu(self.settings_menu)
+        self.help_menu = self.menuBar().addMenu("&Help")
+        self.version_action = self.help_menu.addAction("&Version")
+        self.version_action.setToolTip("The installed DiscoPoP packages and their versions")
+        self.version_action.triggered.connect(lambda _checked=False: show_versions(self))
+        self.check_updates_action = self.help_menu.addAction("&Check for updates")
+        self.check_updates_action.setToolTip("Ask PyPI for newer versions of the installed DiscoPoP packages")
+        self.check_updates_action.triggered.connect(lambda _checked=False: self.updates.check(manual=True))
+
+    def open_mode_settings(self) -> ModeSettingsDialog:
+        """Open (or raise) the dialog choosing the default modes of the blocker resolution of this project; a save
+        selects them in the Blocker Resolution stage."""
+        dialog = self.mode_settings_dialog
+        if dialog is None:
+            dialog = ModeSettingsDialog(self.arguments.dot_dp, self)
+            self.mode_settings_dialog = dialog
+            dialog.saved.connect(self.blocker_resolution_panel.reload_default_modes)
+            dialog.finished.connect(lambda _result=0: setattr(self, "mode_settings_dialog", None))
+            dialog.finished.connect(dialog.deleteLater)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def open_prompt_settings(self) -> PromptSettingsDialog:
+        """Open (or raise) the dialog editing the prompt templates of the blocker resolution of this project."""
+        dialog = self.prompt_settings_dialog
+        if dialog is None:
+            dialog = PromptSettingsDialog(custom_prompt_dir(self.arguments.dot_dp), self)
+            self.prompt_settings_dialog = dialog
+            dialog.finished.connect(lambda _result=0: setattr(self, "prompt_settings_dialog", None))
+            dialog.finished.connect(dialog.deleteLater)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def open_llm_dialog(self, kind: str) -> Optional[llm_dialogs.LlmDialog]:
+        """Open (or raise) the editor ``kind`` ("connections" / "backends") of the project's LLM configuration; None
+        if the file cannot be read (the reason is shown). A save tells the panels (``LlmConfigChanged``)."""
+        dialog = self.llm_dialogs.get(kind)
+        if dialog is None:
+            dialog = llm_dialogs.open_llm_dialog(self, kind, llm_logic.config_path(self.arguments.dot_dp))
+            if dialog is None:
+                return None
+            self.llm_dialogs[kind] = dialog
+            dialog.saved.connect(lambda: self.project_state.publish(LlmConfigChanged()))
+            dialog.finished.connect(lambda _result=0: self.llm_dialogs.pop(kind, None))
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def reload_llm_configuration(self) -> None:
+        """Read the LLM configuration again (edited outside the GUI) and say what it holds."""
+        self.project_state.publish(LlmConfigChanged())
+        names, error = llm_logic.read_connection_names(self.arguments.dot_dp)
+        if error is not None:
+            self.status.set(error, widgets.STATUS_FAIL)
+        else:
+            self.status.set(f"Reloaded the LLM configuration: {len(names)} connection(s)", reset_ms=5000)
+
+    def busy_reason(self) -> str:
+        """Why the packages cannot be replaced now ("" if they can): a job of a panel runs."""
+        busy = [panel.output_title or type(panel).__name__ for panel in self.panels if panel.is_busy()]
+        return f"A job is running ({', '.join(busy)})." if busy else ""
+
+    def restart(self) -> None:
+        """Close the window and start the GUI again (after an update; see ``app.run_qt_gui``)."""
+        self.restart_requested = True
+        self.close()
 
     def reset_view(self) -> None:
         """Undo the manual changes of the layout: resized boxes, splitter positions, the height of the output pane."""
@@ -298,6 +455,28 @@ class MainWindow(QMainWindow):
         self.profiling_panel.set_blocked(running)
         self.report_panel.set_execution_running(running)
         self.setup_panel.set_blocked(running)
+
+    def _apply_state_changed(self, running: bool) -> None:
+        """The Apply Suggestions stage writes the sources: the stages that build or run them wait."""
+        self.build_panel.set_blocked(running)
+        self._build_state_changed(running)
+        # the others read, copy or regenerate the sources and the patches: the whole page waits
+        for panel in (
+            self.hotspot_panel,
+            self.pattern_detection_panel,
+            self.blocker_resolution_panel,
+            self.patch_repair_panel,
+            self.autotuning_panel,
+        ):
+            panel.setEnabled(not running)
+
+    def _update_apply_blocked(self) -> None:
+        """The sources must not change while a job of another stage runs."""
+        apply_panel = getattr(self, "apply_panel", None)
+        if apply_panel is None:
+            return
+        busy = [p.output_title or type(p).__name__ for p in self.panels if p is not apply_panel and p.is_busy()]
+        apply_panel.set_blocked(bool(busy), f"A job is running ({', '.join(busy)})." if busy else "")
 
     def _run_state_changed(self, other: "ExecutePanel | ProfilingPanel", running: bool) -> None:
         other.set_blocked(running)
@@ -357,10 +536,11 @@ class MainWindow(QMainWindow):
         self._place_config_selector()
 
     def after_show(self) -> None:
-        """Called once the window is visible: the wizard of a fresh project opens on top of it."""
+        """Called once the window is visible: the wizard of a fresh project opens on top of it. The check for
+        updates starts afterwards (once the wizard is closed), so the wizard's opt-out comes first."""
         # the first stage in the sidebar has the keyboard focus, not the first widget of the page
         self.nav.setFocus()
-        self.config_list.maybe_open_wizard(self.was_initialized)
+        self.config_list.maybe_open_wizard(self.was_initialized, then=self.updates.check_at_start)
 
     # --- the stages ---
 
@@ -394,9 +574,12 @@ class MainWindow(QMainWindow):
         self._tab_widgets[name] = widget
         if isinstance(widget, Panel):
             self.panels.append(widget)
+            if widget is not getattr(self, "apply_panel", None):
+                widget.busy_changed.connect(lambda _busy: self._update_apply_blocked())
             self._add_output_of(name, widget)
             if name in self.nav.stages():
-                widget.busy_changed.connect(lambda busy, key=name: self.nav.set_running(key, busy))
+                widget.busy_changed.connect(lambda busy, key=name: self._on_panel_busy(key, busy))
+                widget.run_succeeded.connect(lambda key=name: self._on_run_succeeded(key))
                 self.nav.set_running(name, widget.is_busy())
             # every stage gets the same page margins, whatever its own layout set
             layout = widget.layout()
@@ -449,6 +632,10 @@ class MainWindow(QMainWindow):
     def show_tab(self, name: str) -> None:
         if name not in self._tab_widgets:
             return
+        if name in EXPERT_STAGES and self.nav.is_stage_hidden(name):
+            # a link to a hidden expert stage shows it (until the window closes)
+            self._revealed_stages.add(name)
+            self.nav.set_stage_hidden(name, False)
         self.stack.setCurrentWidget(self._tab_widgets[name])
         if self.nav.current_stage() != name:
             self.nav.select_stage(name)
@@ -498,6 +685,84 @@ class MainWindow(QMainWindow):
         for name, status in statuses.items():
             if name in self._tab_widgets:
                 self.nav.set_status(name, status)
+        self._update_guidance(statuses)
+
+    # --- guidance: the recommended stage, the expert stages ---
+
+    def set_show_expert_stages(self, show: bool) -> None:
+        """The switch "View > Show expert stages" (saved for the next start)."""
+        self._show_expert_stages = show
+        preferences.set_show_expert_stages(show)
+        if self.expert_stages_action.isChecked() != show:
+            self.expert_stages_action.setChecked(show)
+        if not show:
+            self._revealed_stages.clear()
+        self.refresh_stage_statuses()
+
+    def _update_guidance(self, statuses: Dict[str, StageStatus]) -> None:
+        """Hide / show the expert stages, mark the recommended stage and blocked loops, update the "Next" buttons."""
+        shown = expert_stages_to_show(statuses, self._show_expert_stages) | self._revealed_stages
+        current = self.current_tab()
+        if current in EXPERT_STAGES:
+            shown.add(current)  # never hide the page in front
+        for stage in EXPERT_STAGES:
+            if stage in self._tab_widgets:
+                self.nav.set_stage_hidden(stage, stage not in shown)
+        recommended = recommended_next_stage(statuses)
+        self.nav.set_recommended(recommended if recommended in self._tab_widgets else None)
+        blocker = statuses.get(STAGE_BLOCKER_RESOLUTION)
+        blocked = count_blocked_loops(self.arguments.dot_dp)
+        hint = ""
+        if blocker is not None and blocker.state in (StageState.NOT_RUN, StageState.STALE) and blocked:
+            hint = (
+                f"The pattern detection rejected {blocked} loop(s) for a few dependencies between iterations. "
+                "The blocker resolution can check them with an LLM agent."
+            )
+        self.nav.set_attention(STAGE_BLOCKER_RESOLUTION, hint)
+        self._update_next_buttons(statuses, self.nav.recommended_stage())
+
+    def _update_next_buttons(self, statuses: Dict[str, StageStatus], recommended: Optional[str]) -> None:
+        """After a successful run of a stage the panel offers "Next: <stage> →". The offer is re-checked at every
+        refresh: it stays while its own stage is done and some other stage is recommended, and leads to that stage."""
+        for name in sorted(self._offered):
+            panel = self._tab_widgets.get(name)
+            status = statuses.get(name)
+            if (
+                not isinstance(panel, Panel)
+                or status is None
+                or status.state != StageState.DONE
+                or recommended in (None, name)
+            ):
+                self._withdraw_offer(name)
+                continue
+            assert recommended is not None
+            panel.set_next_action(f"Next: {self.nav.default_title(recommended)} \u2192", partial(self._go_next, name))
+
+    def _withdraw_offer(self, name: str) -> None:
+        self._offered.discard(name)
+        panel = self._tab_widgets.get(name)
+        if isinstance(panel, Panel):
+            panel.clear_next_action()
+
+    def _on_run_succeeded(self, name: str) -> None:
+        self._offered.add(name)
+        self._status_timer.start()
+
+    def _withdraw_all_offers(self) -> None:
+        for name in list(self._offered):
+            self._withdraw_offer(name)
+
+    def _go_next(self, name: str) -> None:
+        target = self.nav.recommended_stage()
+        if target is not None and target != name:
+            self.show_tab(target)
+
+    def _on_panel_busy(self, name: str, busy: bool) -> None:
+        self.nav.set_running(name, busy)
+        if busy:
+            self._offered.discard(name)  # the panel clears its own button
+        else:
+            self._status_timer.start()
 
     def event(self, event: QEvent) -> bool:
         if (
@@ -507,7 +772,21 @@ class MainWindow(QMainWindow):
             # the sources may have been edited in another program
             forget_build_states()
             self._status_timer.start()
+        if event.type() == QEvent.Type.WindowActivate:
+            self._check_suggestions_changed()
         return super().event(event)
+
+    def _check_suggestions_changed(self) -> None:
+        """Tell the stages if the suggestions changed outside the GUI (e.g. approvals published or withdrawn by
+        ``discopop_blocker_resolution`` in a terminal): their lists refresh on ``PatternsChanged`` only."""
+        if self._closing:
+            return
+        fingerprint = suggestions_fingerprint(self.arguments.dot_dp)
+        if fingerprint != self._suggestions_fingerprint:
+            self.project_state.publish(PatternsChanged())  # also updates the fingerprint
+
+    def _remember_suggestions_fingerprint(self) -> None:
+        self._suggestions_fingerprint = suggestions_fingerprint(self.arguments.dot_dp)
 
     # --- the output pane ---
 
@@ -544,6 +823,22 @@ class MainWindow(QMainWindow):
             panel.cancel_jobs()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 (Qt's name)
+        # an open prompt editor asks about its unsaved edits first; Cancel there keeps the window open
+        if self.prompt_settings_dialog is not None and not self.prompt_settings_dialog.close():
+            event.ignore()
+            return
+        for dialog in list(self.llm_dialogs.values()):
+            if not dialog.close():
+                event.ignore()
+                return
+        if self.apply_panel.is_writing() and dialogs.ask_yes_no(
+            self,
+            "Apply Suggestions",
+            "The sources are being changed. Closing now may leave them half-changed (restorable at the next start). "
+            "Wait for it to finish?",
+        ):
+            event.ignore()
+            return
         self._closing = True
         self._status_timer.stop()
         self.cancel_running_jobs()

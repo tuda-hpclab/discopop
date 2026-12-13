@@ -29,7 +29,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dependencies = [
-    "discopop-library>=0.0.1a12",
+    "discopop-library>=0.0.1",
     "filelock",
     "jsonpickle",
     "lxml>=4.3.3",

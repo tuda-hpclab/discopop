@@ -15,8 +15,14 @@ from discopop_library.ProjectManager.services.commands import (
     explorer_command,
     hotspot_analyzer_command,
     patch_repair_command,
+    blocker_resolution_command,
 )
-from discopop_library.ProjectManager.services.requests import AutotunerRequest, ExplorerRequest, PatchRepairRequest
+from discopop_library.ProjectManager.services.requests import (
+    AutotunerRequest,
+    ExplorerRequest,
+    PatchRepairRequest,
+    BlockerResolutionRequest,
+)
 
 
 def _autotuner(**changes: object) -> AutotunerRequest:
@@ -46,6 +52,8 @@ def test_explorer_command() -> None:
     # Deprecated
     # visualized = explorer_command(ExplorerRequest("doall", "auto", False, visualize=True), "py")
     # assert visualized == plain + ["--visualize"]
+    unsure = explorer_command(ExplorerRequest("doall", "auto", False, unsure_suggestions=True), "py")
+    assert unsure == plain + ["--unsure-suggestions"]
 
 
 def test_default_autotuner_command_has_no_optional_flags() -> None:
@@ -85,6 +93,96 @@ def test_patch_repair_command() -> None:
     assert command[-7:] == ["--backend", "claude", "--model", "m", "--dry-run", "-s", "3"]
     bare = patch_repair_command(PatchRepairRequest("tiny", "yes", 2, 1, 300, "INFO", "", "", False, None), "d", "py")
     assert bare[-2:] == ["--log", "INFO"]
+    # a stored connection decides the backend and the model
+    stored = PatchRepairRequest("tiny", "yes", 2, 1, 300, "INFO", "claude", "m", False, None, connection="fast")
+    command = patch_repair_command(stored, "d", "py")
+    assert command[-2:] == ["--connection", "fast"]
+    assert "--backend" not in command and "--model" not in command
+
+
+def _check(**changes: object) -> BlockerResolutionRequest:
+    defaults = dict(
+        connection="",
+        prompts=2,
+        retries=1,
+        agent_timeout=600,
+        log_level="WARNING",
+        backend="claude",
+        model="sonnet",
+        review=True,
+        modes=("accurate", "rounding", "relaxed"),
+        discopop_tools=True,
+        max_suggestions=0,
+        suggestion_ids=None,
+    )
+    defaults.update(changes)
+    return BlockerResolutionRequest(**defaults)  # type: ignore[arg-type]
+
+
+def test_blocker_resolution_command() -> None:
+    command = blocker_resolution_command(_check(), "d", "py")
+    assert command == [
+        "py",
+        "-m",
+        "discopop_library.BlockerResolution",
+        "--dot-dp-path",
+        "d",
+        "--prompts",
+        "2",
+        "--retries",
+        "1",
+        "--agent-timeout",
+        "600",
+        "--log",
+        "WARNING",
+        "--hotspot-types",
+        "yes,maybe",
+        "--modes",
+        "accurate,rounding,relaxed",
+        "--backend",
+        "claude",
+        "--model",
+        "sonnet",
+    ]
+    # the project root and the prompts are the check's defaults: never passed
+    assert "--project-root" not in command and "--prompt-dir" not in command
+    off = blocker_resolution_command(
+        _check(
+            backend="",
+            model="",
+            review=False,
+            modes=("accurate", "optimistic"),
+            escalate_yes=False,
+            discopop_tools=False,
+            use_approved=False,
+            max_suggestions=3,
+            suggestion_ids=("4", "12"),
+            hotspot_types="no",
+        ),
+        "d",
+        "py",
+    )
+    assert off[off.index("WARNING") + 1 :] == [
+        "--hotspot-types",
+        "no",
+        "--modes",
+        "accurate,optimistic",
+        "--no-review",
+        "--no-escalate-yes",
+        "--no-discopop-tools",
+        "--no-use-approved",
+        "--max-suggestions",
+        "3",
+        "-s",
+        "4,12",
+    ]
+    assert "--backend" not in off and "--model" not in off
+
+
+def test_a_stored_connection_decides_the_backend_and_the_model() -> None:
+    command = blocker_resolution_command(_check(connection="fast"), "d", "py")
+    assert command[-2:] == ["--connection", "fast"]
+    assert "--backend" not in command and "--model" not in command
 
 
 def test_hotspot_analyzer_command() -> None:
@@ -101,3 +199,19 @@ def test_the_interpreter_bin_is_put_on_the_path_once() -> None:
 def test_autotuner_command_without_kept_build_trees() -> None:
     assert "--no-kept-build-trees" not in autotuner_command(_autotuner(), "d", "py")
     assert "--no-kept-build-trees" in autotuner_command(_autotuner(kept_build_trees=False), "d", "py")
+
+
+def test_ceiling_search_options_are_passed_for_algorithm_7_only_when_set() -> None:
+    default = autotuner_command(_autotuner(algorithm="7"), "d", "py")
+    assert "--time-budget" not in default and "--correctness-config" not in default
+    command = autotuner_command(
+        _autotuner(algorithm="7", time_budget_s=1800.0, correctness_config="tiny", configuration="large"), "d", "py"
+    )
+    assert command[command.index("--time-budget") + 1] == "1800"
+    assert command[command.index("--correctness-config") + 1] == "tiny"
+    assert command[command.index("-A") + 1] == "7"
+
+
+def test_ceiling_search_options_are_ignored_for_other_algorithms() -> None:
+    command = autotuner_command(_autotuner(algorithm="6", time_budget_s=60.0, correctness_config="tiny"), "d", "py")
+    assert "--time-budget" not in command and "--correctness-config" not in command

@@ -270,3 +270,17 @@ def test_records_get_amdahl_bounds_from_regions() -> None:
     assert par[0].amdahl_ceiling == 1 / (0.25 + 0.75 / par[0].thread_count)
     # without regions nothing is claimed
     assert all(r.amdahl_ceiling is None for r in parse_execution_results(data))
+
+
+def test_records_count_regions_nested_through_calls_once_and_cap_loops() -> None:
+    from discopop_library.Amdahl.model import SuggestionRegion
+
+    data = _sample_results()
+    regions = {
+        3: SuggestionRegion(3, 1, 1, 9, 0.5, "1:1", frozenset({"1:100"}), 2),
+        7: SuggestionRegion(7, 1, 120, 130, 0.25, "1:100"),
+    }
+    par = [r for r in parse_execution_results(data, regions) if r.mode == "par" and r.applied_suggestions == [3, 7]]
+    assert par and par[0].parallel_fraction == 0.5
+    assert par[0].amdahl_limit == 1 / (0.5 + 0.25)
+    assert par[0].amdahl_ceiling == 1 / (0.5 + 0.5 / 2 if par[0].thread_count >= 2 else 1.0)

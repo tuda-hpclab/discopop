@@ -15,12 +15,17 @@ complete-object constructor, an alias of the base-object constructor, and a func
 translation unit (Table's constructor), or one reached only indirectly (a virtual method), was no
 entry point of its module's call paths when it contained a loop.
 After an exception was caught, the state stayed in the function that threw it. All iterations of a
-do-while loop shared one state."""
+do-while loop shared one state.
+A function of another translation unit (next_value, Table's constructor) or one called indirectly (a virtual method)
+was entered at the root state of its translation unit: its states were not tied to the calling loop iteration, so the
+dependencies between the iterations of a loop calling it were lost (a false do-all). Such calls get states of their
+own below the call now, created at runtime (callpath_runtime_states.txt)."""
 
 import os
 import pathlib
 import re
 
+from discopop_explorer.utilities.callpath_states import RUNTIME_STATES_FILE, add_runtime_states
 from test.end_to_end.pipeline import PipelineTestCase
 
 
@@ -37,6 +42,8 @@ class TestCallpathStates(PipelineTestCase):
                 fields = line.split()
                 if len(fields) >= 3 and not line.startswith("#"):
                     tree[fields[0]] = (fields[1], fields[2])
+        # the states the profiler created during the run, as the explorer reads them
+        add_runtime_states(tree, os.path.join(cls.profiler_dir, RUNTIME_STATES_FILE))
 
         def callpath(state_id):
             labels = []
@@ -79,9 +86,33 @@ class TestCallpathStates(PipelineTestCase):
     def test_constructor_of_another_translation_unit_has_states(self):
         paths = self.reached_loopstates("_ZN5TableC2Ei")
         self.assertEqual({path[-1] for path in paths}, {"_ZN5TableC2Ei_loopstate" + str(i) for i in range(3)})
-        # the call path starts at the constructor, the entry point of its translation unit
+
+    def test_constructor_of_another_translation_unit_has_states_below_main(self):
+        paths = self.reached_loopstates("_ZN5TableC2Ei")
+        self.assertTrue(paths)
         for path in paths:
-            self.assertEqual(path[0], "_ZN5TableC2Ei")
+            self.assertEqual(path[0], "main")
+        # one call path per constructor call (new and stack object)
+        self.assertEqual(len({path[1] for path in paths}), 2)
+
+    def callee_states(self, function):
+        """the used states of the function's own code (not of the functions it calls), with their callpaths"""
+        return {
+            state: self.callpath(state)
+            for state in self.used_states
+            if len(self.callpath(state)) > 0 and self.callpath(state)[-1] == function
+        }
+
+    def test_callee_of_another_translation_unit_lies_below_the_calling_loop(self):
+        states = self.callee_states("_Z10next_valuev")
+        self.assertTrue(states)
+        for path in states.values():
+            self.assertEqual(path[0], "main")
+            self.assertTrue(any(label.startswith("main_loopstate") for label in path), path)
+
+    def test_iterations_reach_the_callee_of_another_translation_unit_in_distinct_states(self):
+        # the iteration states of the loop, as for a callee of the same translation unit
+        self.assertGreater(len(self.callee_states("_Z10next_valuev")), 1)
 
     def test_loop_after_indirect_call_of_uninstrumented_function_has_its_states(self):
         paths = self.reached_loopstates("_Z19after_indirect_callPdi")
@@ -94,6 +125,12 @@ class TestCallpathStates(PipelineTestCase):
     def test_virtual_method_has_states(self):
         paths = self.reached_loopstates("_ZN6Square4areaEPdi")
         self.assertEqual({path[-1] for path in paths}, {"_ZN6Square4areaEPdi_loopstate" + str(i) for i in range(3)})
+
+    def test_virtual_method_has_states_below_main(self):
+        paths = self.reached_loopstates("_ZN6Square4areaEPdi")
+        self.assertTrue(paths)
+        for path in paths:
+            self.assertEqual(path[0], "main")
 
     def test_states_after_a_caught_exception_leave_the_throwing_function(self):
         paths = self.reached_loopstates("_Z15after_exceptionPdi")

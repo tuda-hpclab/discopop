@@ -11,21 +11,24 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import jsonpickle  # type: ignore
 import pytest
 
 from discopop_library.Amdahl import regions
-from discopop_library.Amdahl.model import SuggestionExtent, SuggestionRegion
+from discopop_library.Amdahl.model import SuggestionExtent, SuggestionRegion, without_iteration_cap
 from discopop_library.HostpotLoader.detailed_hotspot_loader import load_detailed_hotspots
 
 
-class _Loop:
-    """Stands in for a LoopNode: only its positions are used."""
+class _Node:
+    """Stands in for a PET node: positions, an id and (loops) loop data are used."""
 
-    def __init__(self, start: str, end: str) -> None:
+    def __init__(self, start: str, end: str, name: str = "", iterations: Optional[int] = None) -> None:
+        self.id = start + "/" + name
+        self.name = name
         self._start, self._end = start, end
+        self.loop_data = None if iterations is None else SimpleNamespace(average_iteration_count=iterations)
 
     def start_position(self) -> str:
         return self._start
@@ -47,12 +50,34 @@ def _detection_result() -> SimpleNamespace:
     return SimpleNamespace(patterns=patterns, pet="the pet")
 
 
+def _fake_pet(
+    monkeypatch: pytest.MonkeyPatch,
+    loops: List[_Node],
+    functions: Optional[List[_Node]] = None,
+    calls: Optional[List[Tuple[_Node, _Node]]] = None,
+) -> None:
+    """Install the nodes and CALLSNODE edges (call site node -> function) as the PET ``"the pet"``."""
+    from discopop_explorer.functions.PEGraph.queries import edges, nodes
+
+    functions = functions or []
+    calls = calls or []
+    sites = {site for site, _ in calls}
+
+    def all_nodes(pet: Any, node_type: Any) -> List[_Node]:
+        if pet != "the pet":
+            return []
+        return {"LoopNode": loops, "FunctionNode": functions, "Node": list(sites)}.get(node_type.__name__, [])
+
+    def out_edges(pet: Any, node_id: Any, _edge_type: Any) -> List[Tuple[Any, Any, None]]:
+        return [(site.id, function.id, None) for site, function in calls if site.id == node_id]
+
+    monkeypatch.setattr(nodes, "all_nodes", all_nodes)
+    monkeypatch.setattr(edges, "out_edges", out_edges)
+
+
 @pytest.fixture
 def loops(monkeypatch: pytest.MonkeyPatch) -> None:
-    from discopop_explorer.functions.PEGraph.queries import nodes
-
-    found = [_Loop("1:10", "1:20"), _Loop("1:10", "1:15"), _Loop("3:1", "3:2")]
-    monkeypatch.setattr(nodes, "all_nodes", lambda pet, _type: found if pet == "the pet" else [])
+    _fake_pet(monkeypatch, [_Node("1:10", "1:20"), _Node("1:10", "1:15"), _Node("3:1", "3:2")])
 
 
 def _hotspots_entry(fid: int, line: int, typ: str, name: str, max_val: float) -> Dict[str, Any]:
@@ -144,7 +169,7 @@ def test_same_size_but_newer_dump_is_not_current(dot_dp: Path) -> None:
     assert regions.read_suggestion_extents(str(dump)) is None
 
 
-@pytest.mark.parametrize("content", ["not json", "{}", '{"format": 99}', '{"format": 1, "dump": {}}'])
+@pytest.mark.parametrize("content", ["not json", "{}", '{"format": 99}', '{"format": 2, "dump": {}}'])
 def test_unusable_extents_files_are_ignored(dot_dp: Path, content: str) -> None:
     (dot_dp / "explorer" / regions.EXTENTS_NAME).write_text(content)
     assert regions.read_suggestion_extents(str(dot_dp / "explorer" / regions.DUMP_NAME)) is None
@@ -202,3 +227,113 @@ def test_regions_stamp_follows_the_inputs(dot_dp: Path) -> None:
     assert with_extents != before
     _write_hotspots(dot_dp, [_hotspots_entry(1, 1, "FUNCTION", "main", 12345.0)])
     assert regions.regions_stamp(str(dot_dp)) != with_extents
+
+
+# -- nesting through calls and iteration counts -------------------------------------------
+
+
+def _call_world(monkeypatch: pytest.MonkeyPatch, main_name: str = "main") -> SimpleNamespace:
+    """main (1:1-50) calls shared (1:200) at line 5 and, inside the loop of line 20-30, g (1:100) at 25. g calls h
+    (1:300) at 110 and itself at 120; h calls shared at 310."""
+    main = _Node("1:1", "1:50", main_name)
+    g = _Node("1:100", "1:150", "g")
+    shared = _Node("1:200", "1:250", "shared")
+    h = _Node("1:300", "1:350", "h")
+    sites = {name: _Node("1:" + name, "1:" + name, "site" + name) for name in ("5", "25", "110", "120", "310")}
+    calls = [
+        (sites["5"], shared),
+        (sites["25"], g),
+        (sites["110"], h),
+        (sites["120"], g),
+        (sites["310"], shared),
+    ]
+    _fake_pet(monkeypatch, [_Node("1:20", "1:30", "loop", iterations=11)], [main, g, shared, h], calls)
+    patterns = SimpleNamespace(
+        do_all=[
+            _pattern(1, "1:20", "1:22"),  # the loop in main with the call to g
+            _pattern(2, "1:105", "1:108"),  # inside g, no call
+            _pattern(4, "1:210", "1:215"),  # inside shared
+            _pattern(5, "1:115", "1:125"),  # inside g, contains the recursive call
+        ],
+        pipeline=[_pattern(3, "1:20", "1:22")],
+    )
+    return SimpleNamespace(patterns=patterns, pet="the pet")
+
+
+@pytest.mark.parametrize("main_name", ["main", "start"])
+def test_function_exclusive_callees_and_iterations(monkeypatch: pytest.MonkeyPatch, main_name: str) -> None:
+    extents = regions.suggestion_extents(_call_world(monkeypatch, main_name))
+    # g and h are reached only through the loop; shared is also called at line 5, outside it
+    assert extents[1] == SuggestionExtent(1, 1, 20, 30, "1:1", frozenset({"1:100", "1:300"}), 11)
+    assert extents[2] == SuggestionExtent(2, 1, 105, 108, "1:100")
+    assert extents[4] == SuggestionExtent(4, 1, 210, 215, "1:200")
+    # the recursive call inside the region leads to g itself, which is the region's own function
+    assert extents[5].function == "1:100" and extents[5].exclusive_callees == frozenset()
+    # a pipeline on the same loop parallelizes no iterations
+    assert extents[3].iterations is None and extents[3].function == "1:1"
+    assert extents[3].exclusive_callees == frozenset({"1:100", "1:300"})
+
+
+def test_function_called_from_two_regions_is_exclusive_to_neither(monkeypatch: pytest.MonkeyPatch) -> None:
+    main = _Node("1:1", "1:50", "main")
+    f = _Node("1:100", "1:120", "f")
+    sites = [_Node("1:" + str(line), "1:" + str(line), "s") for line in (10, 30)]
+    _fake_pet(monkeypatch, [], [main, f], [(sites[0], f), (sites[1], f)])
+    patterns = SimpleNamespace(do_all=[_pattern(1, "1:8", "1:12"), _pattern(2, "1:28", "1:32")])
+    extents = regions.suggestion_extents(SimpleNamespace(patterns=patterns, pet="the pet"))
+    # either region alone leaves a call from the other one: f is not exclusive to any
+    assert extents[1].exclusive_callees == frozenset()
+    assert extents[2].exclusive_callees == frozenset()
+
+
+def test_extents_scale_to_many_functions(monkeypatch: pytest.MonkeyPatch) -> None:
+    main = _Node("1:1", "1:5", "main")
+    functions = [main] + [_Node("1:" + str(100 * i), "1:" + str(100 * i + 50), "f" + str(i)) for i in range(1, 400)]
+    calls = [(_Node("1:" + str(100 * i + 1), "1:1", "s"), functions[i + 1]) for i in range(1, 399)]
+    _fake_pet(monkeypatch, [], functions, calls)
+    patterns = SimpleNamespace(
+        do_all=[_pattern(i, "1:" + str(100 * i + 1), "1:" + str(100 * i + 2)) for i in range(1, 300)]
+    )
+    extents = regions.suggestion_extents(SimpleNamespace(patterns=patterns, pet="the pet"))
+    # nothing is called from main: every chain of calls is dead code, owned by the region that starts it
+    assert len(extents[1].exclusive_callees) == 398
+
+
+def test_extents_file_round_trip_with_nesting_data(dot_dp: Path) -> None:
+    dump = str(dot_dp / "explorer" / regions.DUMP_NAME)
+    extents = {
+        7: SuggestionExtent(7, 3, 1, 4, "3:1", frozenset({"3:50", "3:90"}), 11),
+        8: SuggestionExtent(8, 3, 6, 9),
+    }
+    regions.write_suggestion_extents(dump, extents)
+    assert json.loads((dot_dp / "explorer" / regions.EXTENTS_NAME).read_text())["format"] == 2
+    assert regions.read_suggestion_extents(dump) == extents
+
+
+def test_format_1_files_are_still_read(dot_dp: Path) -> None:
+    dump = dot_dp / "explorer" / regions.DUMP_NAME
+    identity = os.stat(dump)
+    (dot_dp / "explorer" / regions.EXTENTS_NAME).write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "dump": {"size": identity.st_size, "mtime_ns": identity.st_mtime_ns},
+                "extents": {"1": [1, 10, 20]},
+            }
+        )
+    )
+    assert regions.read_suggestion_extents(str(dump)) == {1: SuggestionExtent(1, 1, 10, 20)}
+    # an old file is current: no slow decode is asked for
+    assert not regions.needs_extraction(str(dot_dp))
+    assert regions.load_regions(str(dot_dp)) == {1: SuggestionRegion(1, 1, 10, 20, 0.4)}
+
+
+def test_regions_carry_the_nesting_data_and_can_drop_iterations(dot_dp: Path) -> None:
+    extents = {1: SuggestionExtent(1, 1, 10, 20, "1:1", frozenset({"1:50"}), 11)}
+    hotspots = load_detailed_hotspots(str(dot_dp))
+    result = regions.regions_from_extents(extents, hotspots)
+    assert result[1] == SuggestionRegion(1, 1, 10, 20, 0.4, "1:1", frozenset({"1:50"}), 11)
+    world = SimpleNamespace(patterns=SimpleNamespace(do_all=[]), pet=None)
+    assert regions.build_regions(world, hotspots, iteration_cap=False) == {}
+    uncapped = without_iteration_cap(result)
+    assert uncapped[1].iterations is None and uncapped[1].exclusive_callees == frozenset({"1:50"})

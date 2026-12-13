@@ -26,7 +26,8 @@ from discopop_library.ProjectManager.services.project_state import (
 
 TITLE = "OpenMP flags"
 TEXT = "Remove OpenMP flags"
-HINT = (
+HINT = "Profile the sequential code: the flags are removed from the profiling and hotspot builds."
+TOOLTIP = (
     "Programs compiled with -fopenmp are profiled with their OpenMP pragmas active: the threads are instrumented as"
     " concurrent code, the dependences depend on the thread schedule and the pattern detection does not know that a"
     " loop is parallel already. Removing the flags from the instrumented (profiling and hotspot) builds profiles the"
@@ -49,13 +50,16 @@ class OpenMPSection(widgets.FormSection):
         project_state: ProjectState,
         status: StatusLine,
         parent: Optional[QWidget] = None,
+        *,
+        show_title: bool = True,
     ) -> None:
-        super().__init__(TITLE, parent)
+        super().__init__(TITLE, parent, show_title=show_title)
         self.arguments = arguments
         self.project_state = project_state
         self.status = status
         self.checkbox = QCheckBox(TEXT)
         self.checkbox.setChecked(openmp_handling.load_openmp_handling(arguments.project_dir).strip)
+        self.checkbox.setToolTip(TOOLTIP)
         self.add_widget(self.checkbox, HINT)
         self.notice = widgets.WarningBanner()
         self.add_widget(self.notice)

@@ -27,7 +27,8 @@ from discopop_library.ProjectManager.configurations.compile_script import (
     resolve_validation_compile_script_path,
     validation_needs_separate_compile,
 )
-from discopop_library.ProjectManager.configurations.execution import execute_configuration
+from discopop_library.ProjectManager.configurations.deadline import limited_timeout
+from discopop_library.ProjectManager.configurations.execution import TIMEOUT_EXIT_CODE, execute_configuration
 
 PATH = str
 
@@ -60,6 +61,9 @@ class ValidationPhaseResult:
     validate_result: Optional[ExecutionOutcome] = None
     #: Whether the phase was cut short by the caller's abort signal.
     aborted: bool = False
+    #: Whether a step was stopped by the deadline given to the phase (not by its own timeout): its failure says
+    #: nothing about the configuration.
+    deadline_expired: bool = False
 
     @property
     def applicable(self) -> bool:
@@ -103,6 +107,7 @@ def run_validation_phase(
     on_validate_start: Optional[Callable[[PATH], None]] = None,
     should_abort: Optional[Callable[[], bool]] = None,
     output_callback: Optional[Callable[[str], None]] = None,
+    deadline: Optional[float] = None,
 ) -> ValidationPhaseResult:
     """Builds for validation if required, then runs validate.sh.
 
@@ -113,7 +118,8 @@ def run_validation_phase(
 
     ``on_compile_start`` / ``on_validate_start`` are invoked with the script
     about to be run so callers can report progress. ``should_abort`` is polled
-    before each step.
+    before each step. ``deadline`` (absolute ``time.time()``) additionally bounds every step; a step stopped by it sets
+    ``deadline_expired``.
     """
     result = ValidationPhaseResult()
 
@@ -136,6 +142,7 @@ def run_validation_phase(
         if on_compile_start is not None:
             on_compile_start(compile_script_path)
 
+        compile_timeout, compile_limited = limited_timeout(timeout_compilation, deadline)
         result.compile_result = execute_configuration(
             arguments,
             project_copy_root_path,
@@ -143,11 +150,12 @@ def run_validation_phase(
             settings_path,
             compile_script_path,
             thread_count,
-            timeout_compilation,
+            compile_timeout,
             process_started_callback=process_started_callback,
             output_callback=output_callback,
         )
         if not result.compile_successful:
+            result.deadline_expired = compile_limited and _timed_out(result.compile_result)
             return result
 
     if should_abort is not None and should_abort():
@@ -157,6 +165,7 @@ def run_validation_phase(
     if on_validate_start is not None:
         on_validate_start(validate_script_path)
 
+    validate_timeout, validate_limited = limited_timeout(timeout_validation, deadline)
     result.validate_result = execute_configuration(
         arguments,
         project_copy_root_path,
@@ -164,8 +173,13 @@ def run_validation_phase(
         settings_path,
         validate_script_path,
         thread_count,
-        timeout_validation,
+        validate_timeout,
         process_started_callback=process_started_callback,
         output_callback=output_callback,
     )
+    result.deadline_expired = validate_limited and _timed_out(result.validate_result)
     return result
+
+
+def _timed_out(outcome: Optional[ExecutionOutcome]) -> bool:
+    return outcome is not None and outcome[0] == TIMEOUT_EXIT_CODE

@@ -88,6 +88,7 @@ from discopop_library.PatchApplicator.PatchApplicatorArguments import PatchAppli
 from discopop_library.PatchApplicator.outside_project import patch_target_paths, read_file_mapping_paths
 from discopop_library.PatchApplicator.patch_applicator import run_with_result as apply_suggestions
 from discopop_library.ProjectManager.services.copy_exclude import load_copy_exclude
+from discopop_library.ProjectManager.configurations.deadline import limited_timeout
 from discopop_library.ProjectManager.configurations.execution import execute_configuration
 from discopop_library.ProjectManager.services import callpath_pruning
 
@@ -201,12 +202,15 @@ def ensure_build(
     message: Callable[[str], None] = lambda _text: None,
     on_application_failure: Optional[Callable[[PATH, PatchApplicationResult], None]] = None,
     output_callback: Optional[Callable[[str], None]] = None,
+    deadline: Optional[float] = None,
 ) -> BuildOutcome:
     """The usable build of ``key``, compiled if the policy and the state of the build require it.
 
     ``arguments.apply_suggestions`` has to hold the suggestions of ``key`` (the caller derives both from the same
     list). The caller holds :func:`build_lock` of ``key``. ``on_application_failure`` is called with the tree and the
     result when the suggestions could not be applied, before the tree (which then holds the original code) is removed.
+    ``deadline`` (absolute ``time.time()``) bounds every compilation script of the call together with ``timeout``: a
+    script that does not end before it is stopped (return code 124), and none runs after it.
     """
     status = build_status(arguments, key, compile_script, settings_path)
 
@@ -288,6 +292,7 @@ def ensure_build(
         return BuildOutcome(BuildResult.COPY_FAILED, key, message="Error copying project: " + str(error))
 
     def compile_with(script: PATH, kind: str) -> Optional[Tuple[int, float, str, str]]:
+        script_timeout, _ = limited_timeout(timeout, deadline)
         return execute_configuration(
             arguments,
             tree,
@@ -295,7 +300,7 @@ def ensure_build(
             settings_path,
             script,
             thread_count,
-            timeout,
+            script_timeout,
             process_started_callback=process_started_callback,
             result_annotations={"build_id": key.build_id, "build_kind": kind},
             output_callback=output_callback,
@@ -528,7 +533,7 @@ def _prepare_kept_tree(
     overrides: Dict[str, PATH] = {}
     try:
         if key.suggestions:
-            overrides, application_result = _apply_in_scratch(arguments, key, scratch)
+            overrides, application_result = apply_in_scratch(arguments, key, scratch)
             if application_result is not None and application_result.failure:
                 logger.error("Suggestion application incomplete: " + application_result.summary())
                 if on_application_failure is not None:
@@ -627,14 +632,14 @@ def check_suggestions(arguments: ProjectManagerArguments, key: BuildKey) -> Opti
     temporary directory (as :func:`ensure_build` does before it touches the tree). None without suggestions."""
     if not key.suggestions:
         return None
-    scratch = tempfile.mkdtemp(prefix="dp_suggestion_check_")
+    scratch = tempfile.mkdtemp(prefix="dp_blocker_resolution_")
     try:
-        return _apply_in_scratch(arguments, key, os.path.join(scratch, "tree"))[1]
+        return apply_in_scratch(arguments, key, os.path.join(scratch, "tree"))[1]
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def _apply_in_scratch(
+def apply_in_scratch(
     arguments: ProjectManagerArguments, key: BuildKey, scratch: PATH
 ) -> Tuple[Dict[str, PATH], Optional[PatchApplicationResult]]:
     """Apply the suggestions of ``key`` to copies of the files they patch, in ``scratch`` (a ``.discopop`` of its own
@@ -687,12 +692,7 @@ def _apply_in_scratch(
         write_log=arguments.write_log,
         allow_outside_project=False,
     )
-    home_dir = os.getcwd()
-    os.chdir(scratch_dot)
-    try:
-        _retval, application_result = apply_suggestions(pa_args)
-    finally:
-        os.chdir(home_dir)
+    _retval, application_result = apply_suggestions(pa_args, scratch_dot)
     return overrides, application_result
 
 
@@ -722,6 +722,7 @@ def _age(record: BuildRecord) -> str:
 
 
 __all__ = [
+    "apply_in_scratch",
     "BuildOutcome",
     "BuildResult",
     "BuildLockAborted",

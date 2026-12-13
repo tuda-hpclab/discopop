@@ -131,7 +131,8 @@ TEST_F(CallStateTransitionsUtilsTest, testUninstrumentedCalleeCallingBackDoesNot
 }
 
 // P2: a function entered without a matching call transition (call from another translation unit,
-// constructor alias, virtual call) switches to its root entry state
+// constructor alias, virtual call) outside a function the tracking knows switches to its root entry state
+// (inside one, it gets states below the call: see CallStateGraftTest)
 TEST_F(CallStateTransitionsUtilsTest, testEnteringWithoutTransitionSwitchesToTheRootEntryState) {
   dp::UpdateCallstate(30);
   dp::RegisterCallForCallstate(77);
@@ -429,4 +430,232 @@ TEST_F(InitializeCurrentCallpathStateTest, testAFileWithNothingUsableFallsBackTo
 
   ASSERT_NE(dp::current_callpath_state, nullptr);
   EXPECT_EQ(dp::current_callpath_state->GetId(), 0);
+}
+
+// A function of another module (draw, entry id 400, root entry state 120) called from the iterations of main's loop:
+//
+//   state 4: main_loopstate0 --600--> 101 (call) --0--> 102: stands for draw (a "D" state)
+//   state 5: main_loopstate1 --600--> 103 (call) --0--> 104: stands for draw
+//   state 120: draw (root entry state, "N" draw) --700--> 121: draw_loopstate0
+//   state 120 --710--> 122 (call) --0--> 123: next (entry id 500), a function of draw's module
+class CallStateGraftTest : public CallStateTransitionsUtilsTest {
+protected:
+  void SetUp() override {
+    CallStateTransitionsUtilsTest::SetUp();
+    AddCrossModuleCall(*graph);
+  }
+
+  static void AddCrossModuleCall(CallStateGraph& g) {
+    g.RegisterTransition(1, 30, 4);
+    g.RegisterTransition(4, 31, 5);
+    g.RegisterTransition(4, 600, 101);
+    g.RegisterTransition(101, 0, 102);
+    g.RegisterDeclaredFunction(102, "_Z4drawv");
+    g.RegisterTransition(5, 600, 103);
+    g.RegisterTransition(103, 0, 104);
+    g.RegisterDeclaredFunction(104, "_Z4drawv");
+    g.RegisterFunctionEntryState(400, 120);
+    g.RegisterFunctionName(400, "_Z4drawv");
+    g.RegisterTransition(120, 700, 121);
+    g.RegisterTransition(120, 710, 122);
+    g.RegisterTransition(122, 0, 123);
+    g.RegisterStateFunction(123, 500);
+  }
+
+  // main entered, in the iteration state of its loop
+  void InIteration(int iteration) {
+    dp::EnterFunctionForCallstate(100);
+    dp::UpdateCallstate(30);
+    if (iteration == 1) {
+      dp::UpdateCallstate(31);
+    }
+  }
+
+  void CallDraw(int32_t call = 600) {
+    dp::RegisterCallForCallstate(call);
+    dp::EnterFunctionForCallstate(400);
+  }
+};
+
+TEST_F(CallStateGraftTest, testACallIntoAnotherModuleEntersTheStateThatStandsForTheFunction) {
+  InIteration(0);
+  CallDraw();
+  EXPECT_EQ(state(), 102);
+  EXPECT_FALSE(dp::CallstateTransitionsFrozen());
+  dp::LeaveFunctionForCallstate();
+  EXPECT_EQ(state(), 4);
+  dp::UpdateCallstate(31);
+  CallDraw();
+  EXPECT_EQ(state(), 104);
+  EXPECT_EQ(graph->RuntimeStateCount(), 0u);
+}
+
+TEST_F(CallStateGraftTest, testAStateWithAReturnTransitionStillStandsForTheFunction) {
+  // the pass adds return transitions to the states of a function
+  graph->RegisterTransition(104, CallState::kReturnTrigger, 5);
+  InIteration(1);
+  CallDraw();
+  EXPECT_EQ(state(), 104);
+  EXPECT_EQ(graph->RuntimeStateCount(), 0u);
+}
+
+TEST_F(CallStateGraftTest, testAStateWithOtherTransitionsGetsAStateBelowIt) {
+  graph->RegisterTransition(104, 801, 5);
+  InIteration(1);
+  CallDraw();
+  EXPECT_NE(state(), 104);
+  EXPECT_NE(state(), 120);
+  EXPECT_EQ(graph->RuntimeStateCount(), 1u);
+}
+
+TEST_F(CallStateGraftTest, testTheCalleesTransitionsGetStatesPerCallingContext) {
+  InIteration(0);
+  CallDraw();
+  dp::UpdateCallstate(700);
+  const int32_t first = state();
+  EXPECT_NE(first, 121);
+  EXPECT_NE(first, 102);
+  dp::LeaveFunctionForCallstate();
+  dp::UpdateCallstate(31);
+  CallDraw();
+  dp::UpdateCallstate(700);
+  const int32_t second = state();
+  EXPECT_NE(second, first);
+  EXPECT_NE(second, 121);
+  dp::LeaveFunctionForCallstate();
+  EXPECT_EQ(state(), 5);
+  EXPECT_EQ(graph->RuntimeStateCount(), 2u);
+}
+
+TEST_F(CallStateGraftTest, testTheSameContextGetsTheSameStatesAgain) {
+  InIteration(0);
+  CallDraw();
+  dp::UpdateCallstate(700);
+  const int32_t first = state();
+  dp::LeaveFunctionForCallstate();
+  CallDraw();
+  EXPECT_EQ(state(), 102);
+  dp::UpdateCallstate(700);
+  EXPECT_EQ(state(), first);
+  EXPECT_EQ(graph->RuntimeStateCount(), 1u);
+}
+
+TEST_F(CallStateGraftTest, testACallOfTheCalleesOwnModuleFollowsItsTransitionBelowTheContext) {
+  InIteration(0);
+  CallDraw();
+  dp::RegisterCallForCallstate(710);
+  dp::EnterFunctionForCallstate(500);
+  EXPECT_NE(state(), 123);
+  EXPECT_NE(state(), 102);
+  EXPECT_FALSE(dp::CallstateTransitionsFrozen());
+  dp::LeaveFunctionForCallstate();
+  EXPECT_EQ(state(), 102);
+}
+
+TEST_F(CallStateGraftTest, testACallWithoutTransitionGetsAStateBelowTheCaller) {
+  // e.g. an indirect call: no transition, no state that stands for the function
+  InIteration(0);
+  CallDraw(999);
+  const int32_t first = state();
+  EXPECT_NE(first, 120);
+  EXPECT_NE(first, 4);
+  dp::LeaveFunctionForCallstate();
+  CallDraw(999);
+  EXPECT_EQ(state(), first);
+  dp::LeaveFunctionForCallstate();
+  dp::UpdateCallstate(31);
+  CallDraw(999);
+  EXPECT_NE(state(), first);
+  EXPECT_NE(state(), 120);
+}
+
+TEST_F(CallStateGraftTest, testACallbackFromLibraryCodeGetsAStateBelowTheLibraryCall) {
+  // main calls a library function (call 50 -> 9, standing for no instrumented function), which calls draw
+  dp::EnterFunctionForCallstate(100);
+  CallDraw(50);
+  EXPECT_NE(state(), 120);
+  EXPECT_NE(state(), 9);
+  EXPECT_FALSE(dp::CallstateTransitionsFrozen());
+}
+
+TEST_F(CallStateGraftTest, testRecursionEntersTheActiveInstanceAgain) {
+  InIteration(0);
+  CallDraw();
+  dp::UpdateCallstate(700);
+  CallDraw(999);  // draw calls itself, e.g. through a pointer
+  EXPECT_EQ(state(), 102);
+  CallDraw(999);
+  EXPECT_EQ(state(), 102);
+  EXPECT_EQ(dp::CallstateFrameCount(), 4u);
+  dp::LeaveFunctionForCallstate();
+  dp::LeaveFunctionForCallstate();
+  EXPECT_NE(state(), 102);  // back in draw's loop
+  dp::LeaveFunctionForCallstate();
+  EXPECT_EQ(state(), 4);
+}
+
+TEST_F(CallStateGraftTest, testAFunctionEnteredOutsideAKnownFunctionGetsItsRootEntryState) {
+  // e.g. a global constructor, before main
+  CallDraw(999);
+  EXPECT_EQ(state(), 120);
+  EXPECT_EQ(graph->RuntimeStateCount(), 0u);
+}
+
+TEST_F(CallStateGraftTest, testAFrozenCallerEntersTheRootEntryState) {
+  dp::EnterFunctionForCallstate(100);
+  dp::RegisterCallForCallstate(77);
+  dp::EnterFunctionForCallstate(555);  // unknown function: frozen
+  CallDraw(999);
+  EXPECT_EQ(state(), 120);
+  EXPECT_EQ(graph->RuntimeStateCount(), 0u);
+}
+
+TEST_F(CallStateGraftTest, testBeyondTheLimitTheRootEntryStateIsEntered) {
+  setenv("DP_MAX_RUNTIME_CALLPATH_STATES", "1", 1);
+  auto limited = std::make_unique<CallStateGraph>();
+  unsetenv("DP_MAX_RUNTIME_CALLPATH_STATES");
+  limited->RegisterFunctionEntryState(100, 1);
+  AddCrossModuleCall(*limited);
+  dp::call_state_graph = limited.get();
+  dp::ResetCallstateTracking(limited->GetOrRegisterNode(1));
+  InIteration(0);
+  CallDraw(999);  // the one state
+  const int32_t first = state();
+  EXPECT_NE(first, 120);
+  dp::LeaveFunctionForCallstate();
+  dp::UpdateCallstate(31);
+  CallDraw(999);
+  EXPECT_EQ(state(), 120);
+  EXPECT_EQ(limited->RuntimeStateCount(), 1u);
+  dp::ResetCallstateTracking(nullptr);
+  dp::call_state_graph = graph.get();
+}
+
+TEST_F(CallStateGraftTest, testTheRuntimeStatesAreWrittenWithTheirCallpaths) {
+  InIteration(0);
+  CallDraw();
+  dp::UpdateCallstate(700);
+  const int32_t grafted = state();
+  dp::LeaveFunctionForCallstate();
+  CallDraw(999);
+  const int32_t anchor = state();
+  const std::string path = std::filesystem::temp_directory_path() / "discopop_ut_runtime_states.txt";
+  graph->WriteRuntimeStates(path);
+  std::ifstream file(path);
+  std::string header;
+  std::getline(file, header);
+  EXPECT_EQ(header.rfind("# Format:", 0), 0u);
+  std::string line;
+  std::getline(file, line);
+  EXPECT_EQ(line, std::to_string(grafted) + " 102 121 0");
+  std::getline(file, line);
+  EXPECT_EQ(line, std::to_string(anchor) + " 4 120 1");
+  std::filesystem::remove(path);
+}
+
+TEST_F(CallStateGraftTest, testRuntimeStateIdsFollowTheStaticOnes) {
+  InIteration(0);
+  CallDraw();
+  dp::UpdateCallstate(700);
+  EXPECT_GE(state(), 124);
 }

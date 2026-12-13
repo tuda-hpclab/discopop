@@ -1,0 +1,4 @@
+# the callee in other.cpp has locals of its own (scalars, an array, a helper with a local): the calling loop at 1:9
+# stays a do-all
+[do_all]
+lines = ["1:6", "1:9"]

@@ -46,7 +46,7 @@ Then install either the stable release or the pre-release:
 | Installs | the newest final release | the newest version, pre-releases included |
 | Choose it | for a tested release | for the newest features and fixes |
 
-**There is no stable release of the current version yet:** `pip install discopop` installs 5.0.2, an outdated release that cannot be built. Install the pre-release until the first stable release is published. To install from a checkout of this repository, see the [installation page](https://tuda-hpclab.github.io/discopop/setup/discopop/).
+To install from a checkout of this repository, see the [installation page](https://tuda-hpclab.github.io/discopop/setup/discopop/).
 
 ## Starting the GUI
 Your project has to build with the compilers and flags given in `$CC`/`$CXX` and `$CFLAGS`/`$CXXFLAGS`. Start the GUI in the project directory:

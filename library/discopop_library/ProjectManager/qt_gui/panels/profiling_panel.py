@@ -53,6 +53,7 @@ from discopop_library.ProjectManager.services.project_state import (
     ConfigurationsChanged,
     CallpathPruningChanged,
     ProjectDirectoriesChanged,
+    SourcesChanged,
     ProjectState,
     ResultsChanged,
 )
@@ -198,6 +199,7 @@ class ProfilingPanel(Panel):
         project_state.subscribe(ConfigurationsChanged, lambda _event: self.refresh())
         project_state.subscribe(ResultsChanged, lambda _event: self.refresh())
         project_state.subscribe(ProjectDirectoriesChanged, lambda _event: self.refresh())
+        project_state.subscribe(SourcesChanged, lambda _event: self.refresh())
         project_state.subscribe(CallpathPruningChanged, lambda _event: self.refresh())
         self.refresh()
 
@@ -363,6 +365,8 @@ class ProfilingPanel(Panel):
             self.header.chip.set_status(widgets.CHIP_OK, "Profiled")
         self.refresh()
         self.set_busy(False)
+        if not stopped and not self._run_failed:
+            self.run_succeeded.emit()
         if self._run_state_changed is not None:
             self._run_state_changed(False)
 

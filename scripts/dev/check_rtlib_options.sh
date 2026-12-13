@@ -35,7 +35,9 @@ CONFIGURATIONS=(
   "pthread_compatibility|-DDP_PTHREAD_COMPATIBILITY_MODE=1"
   "verbose_timer|-DDP_RTLIB_VERBOSE=1 -DDP_INTERNAL_TIMER=1"
   "debug|-DDP_DEBUG=1"
-  "all|-DDP_PTHREAD_COMPATIBILITY_MODE=1 -DDP_RTLIB_VERBOSE=1 -DDP_INTERNAL_TIMER=1 -DDP_DEBUG=1"
+  "no_stack_frames|-DDP_STACK_FRAMES=OFF"
+  "shared_runtime_symbols|-DDP_PRIVATE_RUNTIME_SYMBOLS=OFF"
+  "all|-DDP_PTHREAD_COMPATIBILITY_MODE=1 -DDP_RTLIB_VERBOSE=1 -DDP_INTERNAL_TIMER=1 -DDP_DEBUG=1 -DDP_STACK_FRAMES=OFF -DDP_PRIVATE_RUNTIME_SYMBOLS=OFF"
 )
 
 mkdir -p "${BASE_DIR}"
@@ -51,7 +53,7 @@ for entry in "${CONFIGURATIONS[@]}"; do
   # the options are split on purpose
   # shellcheck disable=SC2086
   if ! cmake -S "${REPO_ROOT}" -B "${build_dir}" -DCMAKE_BUILD_TYPE=Release ${options} >"${build_dir}.log" 2>&1 \
-    || ! cmake --build "${build_dir}" --target DiscoPoP_RT -j "$(nproc)" >>"${build_dir}.log" 2>&1; then
+    || ! cmake --build "${build_dir}" --target DiscoPoP_RT_Linked -j "$(nproc)" >>"${build_dir}.log" 2>&1; then
     echo "FAILED: ${name}, errors:"
     grep -E "error|Error" "${build_dir}.log" | head -n 20
     FAILED+=("${name}")

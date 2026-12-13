@@ -13,7 +13,9 @@ from discopop_library.LineMapping.load import load_line_mapping
 from discopop_library.LineMapping.save import save_line_mapping
 
 
-def apply_line_mapping_modifications_from_files(file_id: int, original_file: str, modified_file: str) -> None:
+def apply_line_mapping_modifications_from_files(
+    file_id: int, original_file: str, modified_file: str, discopop_path: str = ""
+) -> None:
     """Calculates diff between original_file and modified_file and applied modifications from the diff to the
     line_mapping"""
     if not os.path.exists(original_file):
@@ -43,10 +45,10 @@ def apply_line_mapping_modifications_from_files(file_id: int, original_file: str
     else:
         diff = ""
 
-    apply_line_mapping_modifications_from_diff(file_id, diff)
+    apply_line_mapping_modifications_from_diff(file_id, diff, discopop_path)
 
 
-def apply_line_mapping_modifications_from_diff(file_id: int, diff: str) -> None:
+def apply_line_mapping_modifications_from_diff(file_id: int, diff: str, discopop_path: str = "") -> None:
     """parse diff, apply line num modifications according to c,a,d values"""
     # get cleaned diff
     cleaned_diff: List[str] = []
@@ -63,7 +65,7 @@ def apply_line_mapping_modifications_from_diff(file_id: int, diff: str) -> None:
         cleaned_diff.append(line)
 
     # get line_mapping
-    line_mapping: Dict[str, Dict[str, int]] = load_line_mapping()
+    line_mapping: Dict[str, Dict[str, int]] = load_line_mapping(discopop_path)
 
     deletions: Set[str] = set()
     shifts: Dict[str, int] = dict()
@@ -151,6 +153,6 @@ def apply_line_mapping_modifications_from_diff(file_id: int, diff: str) -> None:
         line_mapping[str(file_id)][key] = line_mapping[str(file_id)][key] + shifts[key]
 
     # save updated line mapping
-    save_line_mapping(line_mapping)
+    save_line_mapping(line_mapping, discopop_path)
 
     pass

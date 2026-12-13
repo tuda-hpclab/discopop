@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -47,6 +47,7 @@ def _loop(
     build_task_graph: Callable[..., TaskGraph],
     make_tg_node: Callable[..., Any],
     iterations: int = 2,
+    extra_vars: Sequence[Variable] = (),
 ) -> Tuple[TaskGraph, str, List[WorkContext], FunctionContext]:
     """``while (cursor) { f(cursor); cursor = cursor->next; }`` on lines 5-8 of a function; instruction 9 is on the
     header line, 10 and 11 on the line of the call, 12 on the line of the update."""
@@ -64,6 +65,7 @@ def _loop(
             _variable("cursor", "RW", "1:3"),
             _variable("local", "W", CALL),
             _variable("n", "R", "1:3"),
+            *extra_vars,
         ],
     )
     pet = build_pet_graph(
@@ -220,3 +222,16 @@ def test_war_dependences_between_the_iterations_do_not_matter(
     works[0].register_outgoing_dependency(works[1], _dependency("cursor", UPDATE, CALL))
     works[0].register_outgoing_dependency(works[1], _dependency("tmp", CALL, UPDATE, DepType.WAR))
     assert len(find_cursor_loops(tg, set())) == 1
+
+
+def test_a_variable_without_a_name_is_ignored(
+    isolated_pattern_id_cwd: Any, make_node: MakeNode, build_pet_graph: Any, build_task_graph: Any, make_tg_node: Any
+) -> None:
+    # NPB/BT: sorting the accessed names failed with "'<' not supported between 'str' and 'NoneType'"
+    unnamed = Variable(type="int", name=None, defLine="1:3", accessMode="R")  # type: ignore[arg-type]
+    tg, _, works, _ = _loop(make_node, build_pet_graph, build_task_graph, make_tg_node, extra_vars=[unnamed])
+    works[0].register_outgoing_dependency(works[1], _dependency("cursor", UPDATE, CALL))
+    works[0].register_outgoing_dependency(works[1], _dependency("cursor", UPDATE, UPDATE))
+    loops = find_cursor_loops(tg, set())
+    assert len(loops) == 1
+    assert [v.name for v in loops[0].first_private] == ["cursor", "n"]

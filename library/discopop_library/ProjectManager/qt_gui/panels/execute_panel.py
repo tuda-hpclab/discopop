@@ -211,6 +211,15 @@ class ExecutePanel(Panel):
         self.advanced_section = widgets.CollapsibleSection(
             "Advanced", advanced, summary="timeouts, log level, builds, in-place"
         )
+        self.advanced_section.set_summary_provider(self._advanced_summary)
+        for spin in (self.timeout_execution_spin, self.timeout_compilation_spin, self.timeout_validation_spin):
+            spin.valueChanged.connect(lambda _value: self.advanced_section.refresh_summary())
+        self.log_level_combo.currentTextChanged.connect(lambda _text: self.advanced_section.refresh_summary())
+        self.build_options.policy_combo.currentIndexChanged.connect(
+            lambda _index: self.advanced_section.refresh_summary()
+        )
+        for check in (self.inplace_check, self.skip_cleanup_check):
+            check.toggled.connect(lambda _checked: self.advanced_section.refresh_summary())
 
         # ── apply suggestions ────────────────────────────────────────────────
         self.none_radio = QRadioButton("None (apply no suggestions)")
@@ -298,6 +307,26 @@ class ExecutePanel(Panel):
         return spin
 
     # ── what the other panels read ───────────────────────────────────────────
+
+    def _advanced_summary(self) -> str:
+        """The settings inside the collapsed section that differ from their defaults."""
+        parts = []
+        for label, spin in (
+            ("execution", self.timeout_execution_spin),
+            ("compilation", self.timeout_compilation_spin),
+            ("validation", self.timeout_validation_spin),
+        ):
+            if spin.value() != 3600:
+                parts.append(f"{label} timeout " + (f"{spin.value()} s" if spin.value() else "off"))
+        if self.log_level_combo.currentText() != "WARNING":
+            parts.append("log level " + self.log_level_combo.currentText())
+        if self.inplace_check.isChecked():
+            parts.append("in-place")
+        elif self.build_options.policy_combo.currentIndex() != 0:
+            parts.append(self.build_options.policy_combo.currentText().lower())
+        if self.skip_cleanup_check.isChecked():
+            parts.append("failed builds kept")
+        return ", ".join(parts) if parts else "timeouts, log level, builds, in-place (defaults)"
 
     def output_console(self) -> widgets.OutputConsole:
         return self.console
@@ -563,6 +592,8 @@ class ExecutePanel(Panel):
             self.header.chip.set_status(widgets.CHIP_OK, "Finished")
         self._update_modes()
         self.set_busy(False)
+        if not stopped and not self._run_failed:
+            self.run_succeeded.emit()
         if self._run_state_changed is not None:
             self._run_state_changed(False)
 

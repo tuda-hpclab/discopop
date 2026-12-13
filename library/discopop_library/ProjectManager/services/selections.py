@@ -71,6 +71,11 @@ def _load_all(dot_dp_path: str) -> Dict[str, Any]:
     return {}
 
 
+def has_selection(dot_dp_path: str, storage_key: str) -> bool:
+    """Whether the selector stored under ``storage_key`` has saved a selection yet (else all ids count as selected)."""
+    return storage_key in _load_all(dot_dp_path)
+
+
 def load_deselected(dot_dp_path: str, storage_key: str) -> Set[str]:
     """The ids the user de-selected in the selector stored under ``storage_key``."""
     entry = _load_all(dot_dp_path).get(storage_key, {})

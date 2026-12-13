@@ -8,7 +8,7 @@
 import json
 import shutil
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from discopop_library.PatchApplicator.PatchApplicatorArguments import PatchApplicatorArguments
 from discopop_library.PatchApplicator.rollback import rollback_patches
@@ -19,6 +19,7 @@ def clear_patches(
     arguments: PatchApplicatorArguments,
     applied_suggestions_file: str,
     patch_generator_dir: str,
+    working_dir: Optional[str] = None,
 ) -> int:
     # save the currently applied suggestions. Overwrites old saves
     shutil.copyfile(applied_suggestions_file, applied_suggestions_file + ".save")
@@ -30,7 +31,7 @@ def clear_patches(
     # rollback all suggestions in inverse order
     applied_suggestions.reverse()
     retval = rollback_patches(
-        applied_suggestions, file_mapping, arguments, applied_suggestions_file, patch_generator_dir
+        applied_suggestions, file_mapping, arguments, applied_suggestions_file, patch_generator_dir, working_dir
     )
 
     return retval

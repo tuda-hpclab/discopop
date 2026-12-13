@@ -46,12 +46,12 @@ from discopop_library.StatusReporting.console import banner, stage, success, war
 from discopop_explorer.classes.PEGraph.PEGraphX import PEGraphX
 from discopop_explorer.json_serializer import PatternBaseSerializer
 from discopop_explorer.utilities.PEGraphConstruction.parser import parse_inputs
-from discopop_explorer.utilities.callpath_states import read_callpath_tree
+from discopop_explorer.utilities.callpath_states import add_runtime_states, read_callpath_tree, RUNTIME_STATES_FILE
 from discopop_explorer.pattern_detection import PatternDetectorX
+from discopop_explorer.classes.patterns.UnsureSuggestions import DEFAULT_MAX_BLOCKERS, UnsureSuggestions
 from discopop_explorer.classes.patterns.PatternDecisions import PatternDecisionLog
 
 from discopop_library.HostpotLoader.hostpot_loader import run as load_hotspots
-from discopop_library.tools.update_notifications.update_notifier import run as check_for_updates
 
 
 @dataclass
@@ -93,6 +93,12 @@ class ExplorerArguments(GeneralArguments):
     enable_pattern_decisions_file: Optional[str] = None
     # add default(none) to the pragmas of the do-all and reduction suggestions
     doall_default_none: bool = True
+    # record every dependency preventing a do-all loop in the pattern decisions, not only the first one
+    all_blocking_dependencies: bool = False
+    # None means no file, otherwise the path. Loops which are parallelizable only if a few dependencies between their
+    # iterations are harmless, see design/blocker_resolution.md
+    enable_unsure_suggestions_file: Optional[str] = None
+    unsure_max_blockers: int = DEFAULT_MAX_BLOCKERS
 
     def __post_init__(self) -> None:
         self.__validate()
@@ -149,23 +155,13 @@ def __run(
     ignore_dependency_states: bool = False,
     pattern_decisions: Optional[PatternDecisionLog] = None,
     doall_default_none: bool = True,
+    all_blocking_dependencies: bool = False,
+    unsure_suggestions: Optional[UnsureSuggestions] = None,
 ) -> DetectionResult:
     """pattern_decisions, if given, receives which candidates the pattern detection considered and
     why it rejected them. It stays empty when existing patterns are loaded."""
-    # check for updates
-    module_name = "discopop"
-    module_api_url = "https://api.github.com/repos/tuda-hpclab/DiscoPoP/releases/latest"
-    module_release_url = "https://github.com/tuda-hpclab/DiscoPoP/releases"
-    with stage("Checking for updates"):
-        check_for_updates(module_name, module_api_url, module_release_url)
-
     # Deprecated
     # visualizer = None
-    
-    # if gui_dump:
-    #     # Imported lazily because Qt GUI dependencies may be unavailable
-    #     # (e.g. on a headless server) when the visualizer is not requested.
-    #     from discopop_gui.Visualizers.WithSidebar import WithSidebar as Visualizer
 
     #     visualizer = Visualizer(visualize_on)
 
@@ -176,6 +172,7 @@ def __run(
         pet.callpath_tree = read_callpath_tree(
             os.path.join(os.path.dirname(dep_file), "stateID_to_callpath_mapping.txt")
         )
+        add_runtime_states(pet.callpath_tree, os.path.join(os.path.dirname(dep_file), RUNTIME_STATES_FILE))
         pet.validate()
 
     # pet.show()
@@ -190,7 +187,7 @@ def __run(
         with stage(f"Running plugin: {plugin_name}"):
             pet = p.run_before(pet)
 
-    pattern_detector = PatternDetectorX(pet, pattern_decisions)
+    pattern_detector = PatternDetectorX(pet, pattern_decisions, unsure_suggestions)
 
     if load_existing_doall_and_reduction_patterns:
         res: DetectionResult = pattern_detector.load_existing_doall_and_reduction_patterns(
@@ -225,6 +222,7 @@ def __run(
             # visualizer,
             ignore_dependency_states=ignore_dependency_states,
             doall_default_none=doall_default_none,
+            all_blocking_dependencies=all_blocking_dependencies,
         )
 
     for plugin_name in plugins:
@@ -275,6 +273,12 @@ def run(arguments: ExplorerArguments) -> None:
 
         start = time.time()
         pattern_decisions = PatternDecisionLog() if arguments.enable_pattern_decisions_file is not None else None
+        unsure_suggestions = (
+            UnsureSuggestions(arguments.unsure_max_blockers)
+            if arguments.enable_unsure_suggestions_file is not None
+            and not arguments.load_existing_doall_and_reduction_patterns
+            else None
+        )
 
         with stage("Detecting patterns"):
             res = __run(
@@ -300,6 +304,8 @@ def run(arguments: ExplorerArguments) -> None:
                 ignore_dependency_states=arguments.ignore_dependency_states,
                 pattern_decisions=pattern_decisions,
                 doall_default_none=arguments.doall_default_none,
+                all_blocking_dependencies=arguments.all_blocking_dependencies,
+                unsure_suggestions=unsure_suggestions,
             )
 
         end = time.time()
@@ -350,6 +356,10 @@ def run(arguments: ExplorerArguments) -> None:
         if pattern_decisions is not None and decisions_file is not None:
             if not arguments.load_existing_doall_and_reduction_patterns:
                 pattern_decisions.save(decisions_file)
+
+        # read by the patch generator below, so written before it runs
+        if unsure_suggestions is not None and arguments.enable_unsure_suggestions_file is not None:
+            unsure_suggestions.save(arguments.enable_unsure_suggestions_file)
 
         # create applicable patch files from the found suggestions
         # The patch generator reports its own stages and progress bars on the console. They are not captured, and

@@ -36,10 +36,11 @@ jobs:
     permissions:
       contents: read
       actions: read # the CI runs of a manually released commit
-    # a successful CI run of a push to master, or a manual run on master
+    # a successful CI run of a push to master, or a manual run on master; workflow_run matches workflows by name, so
+    # the path makes sure that the run was the CI (update_wiki.yml was once called "DiscoPoP CI", too)
     if: >-
       ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
-      && github.event.workflow_run.event == 'push')
+      && github.event.workflow_run.event == 'push' && github.event.workflow_run.path == '.github/workflows/ci.yml')
       || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') }}
     outputs:
       sha: ${{ steps.commit.outputs.sha }}

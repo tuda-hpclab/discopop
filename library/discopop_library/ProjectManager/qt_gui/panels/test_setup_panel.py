@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List
 from unittest import mock
 
 import pytest
+from PySide6.QtGui import QShowEvent
 from pytestqt.qtbot import QtBot
 
 from discopop_library.ProjectManager.qt_gui import widgets
@@ -118,6 +119,74 @@ def test_a_missing_file_is_reported_in_its_editor(editor: SetupPanel) -> None:
     assert editor.editors["compile.sh"].text() == f"File not found: {comp_dir(editor) / 'compile.sh'}"
 
 
+def test_only_compile_sh_is_shown_until_more_files_is_opened(editor: SetupPanel) -> None:
+    editor.show()
+    assert not editor.more_files.is_expanded() and not editor.notebook.tabBar().isVisible()
+    assert editor.notebook.currentIndex() == editor.tab_index["compile.sh"]
+    editor.more_files.set_expanded(True)
+    assert editor.notebook.tabBar().isVisible() and editor.notebook.count() == len(editor.editors)
+    editor.notebook.setCurrentIndex(editor.tab_index["seq_settings.json"])
+    editor.more_files.set_expanded(False)
+    assert editor.notebook.currentIndex() == editor.tab_index["compile.sh"]
+
+
+def test_selecting_or_changing_another_file_opens_more_files(editor: SetupPanel) -> None:
+    editor.notebook.setCurrentIndex(editor.tab_index["dp_settings.json"])
+    assert editor.more_files.is_expanded()
+    editor.more_files.set_expanded(False)
+    editor.editors["hd_settings.json"].document().setModified(True)
+    assert editor.more_files.is_expanded()
+
+
+def test_the_directories_and_the_openmp_flags_are_collapsed_with_a_summary(editor: SetupPanel) -> None:
+    for section in (editor.project_code, editor.openmp_section):
+        assert not section.is_expanded()
+    assert "everything in the project" in editor.project_code.toggle.text()
+    assert "excluded" not in editor.project_code.toggle.text()
+    assert editor.openmp_section.toggle.text().endswith("kept")
+    editor.excluded_directories.set_excluded("build/_deps", True)
+    editor.included_directories._store([str(Path(editor.arguments.project_root).parent)])
+    assert editor.project_code.toggle.text().endswith("everything in the project, 1 excluded, 1 included")
+    editor.openmp.checkbox.setChecked(True)
+    assert "removed" in editor.openmp_section.toggle.text()
+
+
+def test_more_files_stays_open_while_a_hidden_file_has_unsaved_changes(editor: SetupPanel) -> None:
+    write_files(editor)
+    editor.show()
+    editor.more_files.set_expanded(True)
+    type_into(editor, "seq_settings.json", '{"CC": "clang"}')
+    assert "unsaved: seq_settings.json" in editor.more_files._summary
+    assert editor.header.chip.text() == "Unsaved changes: seq_settings.json"
+    editor.more_files.set_expanded(False)
+    assert editor.more_files.is_expanded() and editor.notebook.tabBar().isVisible()
+    editor.save()
+    editor.more_files.set_expanded(False)
+    assert not editor.more_files.is_expanded()
+
+
+def test_project_code_opens_while_the_instrumented_data_is_stale(editor: SetupPanel) -> None:
+    with mock.patch.object(setup_panel, "stale_directories_message", return_value="stale"):
+        editor.showEvent(QShowEvent())
+        assert editor.project_code.is_expanded()
+        assert "instrumented data is stale" in editor.project_code._summary
+
+
+def test_an_openmp_override_notice_opens_its_section(editor: SetupPanel) -> None:
+    assert not editor.openmp_section.is_expanded()
+    editor.arguments.strip_openmp = True
+    editor.openmp.reload()
+    assert editor.openmp_section.is_expanded() and editor.openmp_section._summary.startswith("!")
+
+
+def test_the_lower_area_grows_when_a_section_opens(editor: SetupPanel) -> None:
+    editor.resize(1200, 900)
+    editor.show()
+    before = editor.splitter.sizes()[1]
+    editor.project_code.set_expanded(True)
+    assert editor.splitter.sizes()[1] > before
+
+
 def test_the_buttons_follow_the_tab_in_front(editor: SetupPanel) -> None:
     editor.show()
     assert editor.test_compilation_button.isVisible() and not editor.derive_button.isVisible()
@@ -137,7 +206,7 @@ def test_unsaved_changes_mark_the_tab_and_block_deriving(editor: SetupPanel) -> 
     type_into(editor, "compile.sh", "$CC x.c")
     assert tab_titles(editor)[0] == "compile.sh *" and editor.has_unsaved_changes()
     assert isinstance(editor.tabs, FakeTabs) and editor.tabs.titles["Setup"] == "Setup *"
-    assert editor.header.chip.text() == "Unsaved changes"
+    assert editor.header.chip.text() == "Unsaved changes: compile.sh"
     assert not editor.derive_button.isEnabled()
     assert editor.derive_button.toolTip() == "Save all changes before deriving settings"
 
@@ -400,21 +469,32 @@ def reset_fixture(editor: SetupPanel) -> List[Any]:
     return events
 
 
-def test_the_resets_are_red_buttons_in_a_danger_zone(editor: SetupPanel) -> None:
-    for button in (editor.reset_results_button, editor.reset_project_button):
-        assert button.objectName() == widgets.VARIANT_DANGER_OUTLINE and button.isEnabled()
-    assert editor.danger_zone.objectName() == widgets.DANGER_ZONE_NAME
-    assert editor.reset_results_button.text() == "Reset Execution Results…"
-    assert editor.reset_project_button.text() == "Reset Project…"
+def test_the_resets_are_in_the_overflow_menu_of_the_header(editor: SetupPanel) -> None:
+    assert editor.overflow.text() == "⋯" and editor.overflow.parent() is not None
+    assert [action.text() for action in editor.overflow.menu().actions()] == [
+        "Reset Execution Results…",
+        "Reset Project…",
+    ]
+    assert editor.reset_results_action.isEnabled() and editor.reset_project_action.isEnabled()
+    assert not hasattr(editor, "danger_zone")
+
+
+def test_the_reset_questions_say_what_is_deleted(editor: SetupPanel, dialog_answers: DialogRecorder) -> None:
+    dialog_answers.answer("ask_yes_no", False, False)
+    editor.reset_results_action.trigger()
+    editor.reset_project_action.trigger()
+    questions = dialog_answers.messages("ask_yes_no")
+    assert any("measured runs of all configurations and the reports" in question for question in questions)
+    assert any("except the configurations, compile.sh and the settings" in question for question in questions)
 
 
 def test_reset_execution_results_asks_first(editor: SetupPanel, dialog_answers: DialogRecorder) -> None:
     events = reset_fixture(editor)
     dot_dp = Path(editor.arguments.dot_dp)
     dialog_answers.answer("ask_yes_no", False, True)
-    editor.reset_results_button.click()
+    editor.reset_results_action.trigger()
     assert (dot_dp / "project" / "execution_results.json").exists() and events == []
-    editor.reset_results_button.click()
+    editor.reset_results_action.trigger()
     assert not (dot_dp / "project" / "execution_results.json").exists()
     assert not (dot_dp / "project" / "reports").exists()
     assert (dot_dp / "profiler" / "dynamic_dependencies.txt").exists()
@@ -427,7 +507,7 @@ def test_reset_project_keeps_the_configurations(editor: SetupPanel, dialog_answe
     events = reset_fixture(editor)
     dot_dp = Path(editor.arguments.dot_dp)
     dialog_answers.answer("ask_yes_no", True)
-    editor.reset_project_button.click()
+    editor.reset_project_action.trigger()
     assert not (dot_dp / "profiler").exists() and not (dot_dp / "project" / "execution_results.json").exists()
     assert (comp_dir(editor) / "compile.sh").exists()
     assert events == [ResultsChanged(), PatternsChanged(), HotspotsChanged(), AutotuningChanged()]
@@ -436,10 +516,13 @@ def test_reset_project_keeps_the_configurations(editor: SetupPanel, dialog_answe
 
 def test_no_reset_while_a_run_is_in_progress(editor: SetupPanel) -> None:
     editor.set_blocked(True)
-    assert not editor.reset_results_button.isEnabled() and not editor.reset_project_button.isEnabled()
-    assert editor.reset_project_button.toolTip() == "Not while a run is in progress."
+    assert not editor.reset_results_action.isEnabled() and not editor.reset_project_action.isEnabled()
+    assert editor.reset_project_action.toolTip() == "Not while a run is in progress."
     editor.set_blocked(False)
-    assert editor.reset_results_button.isEnabled() and editor.reset_project_button.toolTip() == ""
+    assert (
+        editor.reset_results_action.isEnabled()
+        and editor.reset_project_action.toolTip() != "Not while a run is in progress."
+    )
 
 
 def test_excluded_directories_card(editor: SetupPanel, qtbot: QtBot) -> None:

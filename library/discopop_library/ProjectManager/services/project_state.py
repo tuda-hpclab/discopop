@@ -58,8 +58,20 @@ class CallpathPruningChanged:
 
 
 @dataclass(frozen=True)
+class SourcesChanged:
+    """The project's source files were changed by the GUI (suggestions applied or undone): builds, profiling data and
+    detection results were made from other sources."""
+
+
+@dataclass(frozen=True)
 class AutotuningChanged:
     """The autotuner's suggestions, or what it can work on, changed."""
+
+
+@dataclass(frozen=True)
+class LlmConfigChanged:
+    """The LLM configuration shared by patch repair and the blocker resolution (``patch_repair/llm_config.json``) was
+    saved under Settings, or is to be read again from disk: lists of its connections are not current."""
 
 
 @dataclass(frozen=True)

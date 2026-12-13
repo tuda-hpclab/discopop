@@ -35,6 +35,7 @@ _QT_GUI_DIR = Path(__file__).parent
 
 _QUESTIONS = {
     "ask_yes_no",
+    "ask_save_discard",
     "ask_string",
     "ask_choice",
     "ask_open_file",
@@ -115,6 +116,22 @@ def theme_settings_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, qapp:
     yield
     if theme.current_theme() != theme.THEME_SYSTEM:
         theme.apply_theme(qapp, theme.THEME_SYSTEM)
+
+
+@pytest.fixture(autouse=True)
+def update_settings_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The update settings are stored in a temporary file (never in the user's), and PyPI is never contacted: a
+    test that checks for updates replaces ``update_notifier.check_for_updates`` (or the fetch) itself."""
+    from discopop_library.tools.update_notifications import update_notifier
+
+    path = tmp_path / "update_settings" / "settings.json"
+    monkeypatch.setattr(update_notifier, "settings_path", lambda: str(path))
+
+    def no_network(name: str) -> List[str]:
+        raise ConnectionError(f"the tests do not contact PyPI (asked for {name})")
+
+    monkeypatch.setattr(update_notifier, "fetch_release_versions", no_network)
+    return path
 
 
 @pytest.fixture(autouse=True)

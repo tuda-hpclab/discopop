@@ -29,6 +29,7 @@
 
 #include "Immortal.hpp"
 #include "memory/AbstractShadow.hpp"
+#include "memory/StackFrames.hpp"
 #include "runtimeFunctionsTypes.hpp"
 #include "static_callstate_transitions/CallStateGraph.hpp"
 #include "timer.hpp"
@@ -96,6 +97,36 @@ extern RuntimeState runtime_state;
 
 // The question every instrumented callback asks: may it do its work?
 inline bool ProfilingActive() noexcept { return runtime_state == RuntimeState::kRunning; }
+
+// Whether the calling thread is executing the runtime itself: __dp_init, the output of __dp_finalize, or a worker
+// thread of the runtime (for its whole lifetime), and, without DP_PRIVATE_RUNTIME_SYMBOLS, any callback. Callbacks
+// reached from there return at once: the runtime reaches instrumented code through global functions the program defines
+// (a replaced operator new), and, without DP_PRIVATE_RUNTIME_SYMBOLS, through the inline functions and template
+// instantiations it shares with the program. These are linkonce_odr (e.g. std::vector<unsigned>::_M_default_append),
+// the linker keeps one copy for the program and the statically linked runtime, and that copy may be the program's,
+// instrumented as project or as library code. LoopCounter::IncrLoopCounter in __dp_loop_incr then called __dp_read and
+// __dp_loop_incr in the middle of resizing its own vector, and the worker threads recorded accesses into the buffer of
+// the main thread, both of which corrupted the heap. DP_PRIVATE_RUNTIME_SYMBOLS (profiler/rtlib/CMakeLists.txt) makes
+// the runtime's copies local instead, so a callback need not mark its thread, which costs time in every callback.
+// Constant initialized and trivially destructible, like stack_frames, so the check needs no TLS wrapper and
+// works in the global destructors as well.
+extern constinit thread_local bool inside_runtime;
+
+#ifndef DP_PRIVATE_RUNTIME_SYMBOLS
+#define DP_PRIVATE_RUNTIME_SYMBOLS 1
+#endif
+
+// Marks the calling thread as executing the runtime for the lifetime of the object, see inside_runtime.
+class RuntimeSection {
+ public:
+  RuntimeSection() noexcept : outer_(inside_runtime) { inside_runtime = true; }
+  ~RuntimeSection() { inside_runtime = outer_; }
+  RuntimeSection(const RuntimeSection&) = delete;
+  RuntimeSection& operator=(const RuntimeSection&) = delete;
+
+ private:
+  bool outer_;
+};
 
 // Runtime merging structures
 extern DepMap* all_deps;

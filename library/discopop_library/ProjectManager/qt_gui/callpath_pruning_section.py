@@ -27,7 +27,8 @@ from discopop_library.ProjectManager.services.project_state import (
 
 TITLE = "Call path pruning"
 TEXT = "Prune the call path states with the hotspot detection results"
-HINT = (
+HINT = "Folds the call path states of cold functions: faster profiling, smaller data. Saved at once."
+TOOLTIP = (
     "The profiling build folds the call path states of functions that are neither hot nor lead to a hot function"
     " into the state of their caller: faster profiling and smaller data, with the call paths of the hot code kept."
     " Needs current hotspot detection results (Hotspot Detection stage). Applies to the mode dp. Saved at once;"
@@ -62,6 +63,7 @@ class CallpathPruningSection(widgets.FormSection):
         stored = callpath_pruning.load_callpath_pruning(arguments.project_dir)
         self.checkbox = QCheckBox(TEXT)
         self.checkbox.setChecked(stored.enabled)
+        self.checkbox.setToolTip(TOOLTIP)
         self.add_widget(self.checkbox, HINT)
         self.depth_spin = QSpinBox()
         self.depth_spin.setRange(0, callpath_pruning.MAX_HOT_DEPTH)

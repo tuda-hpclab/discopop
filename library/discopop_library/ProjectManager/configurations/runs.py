@@ -68,7 +68,12 @@ _REWRITTEN_SUFFIXES = (".txt", ".json", ".xml", ".dot")
 # what an instrumented program writes: never carried into a run. The compilation may have run instrumented programs
 # (configure tests), which leave such files in the build; a run must start without them (and a link to them would let
 # every run overwrite the others' results)
-_RESULT_FILES = ("dynamic_dependencies.txt", "loop_counter_output.txt", "cu_taken_branch_counter_output.txt")
+_RESULT_FILES = (
+    "dynamic_dependencies.txt",
+    "loop_counter_output.txt",
+    "cu_taken_branch_counter_output.txt",
+    "callpath_runtime_states.txt",
+)
 _RESULT_FILE_PREFIXES = ("hotspot_result_",)
 
 # the top level files and directories of a ``.discopop`` that a profiling run needs / produces, per mode

@@ -13,12 +13,16 @@
 #include "CallStateGraph.hpp"
 
 #include <algorithm>
+#include <climits>
+#include <cstdlib>
 #include <chrono>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "output_paths.hpp"
 
@@ -113,6 +117,7 @@ CallStateGraph::CallStateGraph() {
     RegisterImplicitReturnTransition(source_callstate_id, target_callstate_id);
   }
   ReadFunctionEntries(dp::ProfilerOutputPath("callpath_function_entries.txt"));
+  InitializeRuntimeStates(dp::ProfilerOutputPath("DP_CallpathStateIDCounter.txt"));
 #ifdef DP_RTLIB_VERBOSE
   // The instrumented program writes its own output to this stream, so a measurement of the runtime's
   // own startup does not belong there unconditionally. It stays behind the switch the rest of the
@@ -133,8 +138,12 @@ void CallStateGraph::ReadFunctionEntries(const std::string& path) {
     std::cerr << "DiscoPoP: could not open " << path << ". Reported call states will be incorrect!\n";
     return;
   }
+  // the "D" states, kept only if a module has the function's code (an "N" line, in any order): the other ones (calls
+  // of library code) are never entered, and a program has many of them
+  std::vector<std::pair<std::int32_t, std::string>> declared;
   std::string kind;
   std::int32_t first;
+  std::string second_text;
   std::int32_t second;
   std::string line;
   while (std::getline(file, line)) {
@@ -142,14 +151,197 @@ void CallStateGraph::ReadFunctionEntries(const std::string& path) {
       continue;
     }
     std::istringstream fields(line);
-    if (!(fields >> kind >> first >> second)) {
+    if (!(fields >> kind >> first >> second_text)) {
       continue;
     }
-    if (kind == "S") {
+    if (kind == "N") {
+      RegisterFunctionName(first, second_text);
+    } else if (kind == "D") {
+      declared.emplace_back(first, second_text);
+    } else if (!ParseId(second_text, second)) {
+      continue;
+    } else if (kind == "S") {
       RegisterStateFunction(first, second);
     } else if (kind == "E") {
       RegisterFunctionEntryState(first, second);
     }
+  }
+  for (const auto& [state_id, function_name] : declared) {
+    const auto name = function_names_.find(function_name);
+    if (name != function_names_.end()) {
+      GetOrRegisterNode(state_id)->SetDeclaredFunction(name->second);
+    }
+  }
+}
+
+std::int32_t CallStateGraph::FunctionNameIndex(const std::string& name) {
+  const auto inserted = function_names_.emplace(name, static_cast<std::int32_t>(function_names_.size()) + 1);
+  return inserted.first->second;
+}
+
+void CallStateGraph::RegisterDeclaredFunction(std::int32_t call_state_id, const std::string& function_name) {
+  GetOrRegisterNode(call_state_id)->SetDeclaredFunction(FunctionNameIndex(function_name));
+}
+
+void CallStateGraph::RegisterFunctionName(std::int32_t function_entry_id, const std::string& function_name) {
+  entry_function_names_[function_entry_id] = FunctionNameIndex(function_name);
+}
+
+bool CallStateGraph::DeclaresFunction(const CallState* state, std::int32_t function_entry_id) const {
+  if (state == nullptr || state->GetDeclaredFunction() == 0) {
+    return false;
+  }
+  const auto name = entry_function_names_.find(function_entry_id);
+  return name != entry_function_names_.end() && name->second == state->GetDeclaredFunction();
+}
+
+// The ids of the states created at runtime follow those of the static states of all modules: the pass counts them
+// in DP_CallpathStateIDCounter.txt (the next free id), which also covers states without transitions, which the
+// graph does not know. DP_MAX_RUNTIME_CALLPATH_STATES bounds their number (and so their memory, about 100 bytes
+// each): calls beyond it are entered at the root entry state of their function, as without these states.
+void CallStateGraph::InitializeRuntimeStates(const std::string& counter_path) {
+  std::ifstream counter(counter_path);
+  std::string text;
+  std::int32_t counted = 0;
+  if (counter >> text && ParseId(text, counted) && counted > 0) {
+    next_state_id_ = counted;
+  }
+  max_runtime_states_ = kDefaultMaxRuntimeStates;
+  const char* limit = std::getenv("DP_MAX_RUNTIME_CALLPATH_STATES");
+  std::int32_t parsed = 0;
+  if (limit != nullptr && ParseId(limit, parsed) && parsed >= 0) {
+    max_runtime_states_ = static_cast<std::size_t>(parsed);
+  }
+}
+
+bool CallStateGraph::RuntimeStatesExhausted() {
+  if (runtime_states_.size() < max_runtime_states_ && next_state_id_ < INT32_MAX) {
+    return false;
+  }
+  if (!limit_reported_) {
+    limit_reported_ = true;
+    std::cerr << "DiscoPoP: " << runtime_states_.size()
+              << " callpath states were created at runtime, the limit (DP_MAX_RUNTIME_CALLPATH_STATES). Further "
+                 "calls without a call transition are not tied to the state of their call.\n";
+  }
+  return true;
+}
+
+CallState* CallStateGraph::NewRuntimeState(std::int32_t base, std::int32_t static_state, bool include_root) {
+  if (runtime_states_.empty()) {
+    // after the states registered so far, also those registered after the graph was read
+    next_state_id_ = static_cast<std::int32_t>(
+        std::min<std::size_t>(std::max(StateIdBound(), static_cast<std::size_t>(next_state_id_)), INT32_MAX));
+  }
+  CallState* state = new CallState(next_state_id_++);
+  node_map_[state->GetId()] = state;
+  runtime_states_.push_back({state, base, static_state, include_root});
+  return state;
+}
+
+namespace {
+std::uint64_t PairKey(std::int32_t first, std::int32_t second) {
+  return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(first)) << 32) | static_cast<std::uint32_t>(second);
+}
+}  // namespace
+
+CallState* CallStateGraph::Resolve(CallState* anchor, CallState* static_state) {
+  if (anchor == nullptr || static_state == nullptr) {
+    return static_state;
+  }
+  if (static_state == anchor->GetTemplate()) {
+    return anchor;
+  }
+  const std::uint64_t key = PairKey(anchor->GetId(), static_state->GetId());
+  const auto found = grafted_states_.find(key);
+  if (found != grafted_states_.end()) {
+    return found->second;
+  }
+  if (RuntimeStatesExhausted()) {
+    return nullptr;
+  }
+  CallState* state = NewRuntimeState(anchor->GetId(), static_state->GetId(), false);
+  state->MakeGrafted(static_state, anchor);
+  grafted_states_.emplace(key, state);
+  return state;
+}
+
+CallState* CallStateGraph::TransitionTarget(CallState* state, std::int32_t instruction_id) {
+  CallState* target = state->GetTransitionTarget(instruction_id);
+  if (state->GetTemplate() == nullptr) {
+    // a static state: its transitions, a fall-through of the target followed
+    if (target != nullptr && target->GetFallthroughTransitionTarget() != nullptr) {
+      target = target->GetFallthroughTransitionTarget();
+    }
+    return target;
+  }
+  if (target != nullptr) {
+    return target;  // resolved before, fall-through included
+  }
+  CallState* static_target = state->GetTemplate()->GetTransitionTarget(instruction_id);
+  if (static_target == nullptr) {
+    return nullptr;
+  }
+  if (static_target->GetFallthroughTransitionTarget() != nullptr) {
+    static_target = static_target->GetFallthroughTransitionTarget();
+  }
+  target = Resolve(state->GetAnchor(), static_target);
+  // remembered in the state's own transitions; the triggers 0 and 1 are kept as pointers there, not looked up
+  if (target != nullptr && instruction_id != CallState::kFallthroughTrigger &&
+      instruction_id != CallState::kReturnTrigger) {
+    state->RegisterTransition(instruction_id, target);
+  }
+  return target;
+}
+
+CallState* CallStateGraph::Graft(CallState* caller, CallState* call_target, CallState* root,
+                                 std::int32_t function_entry_id) {
+  // an instance of the function that is still active: its state again, as for recursion in a module
+  for (CallState* anchor = caller->GetAnchor(); anchor != nullptr; anchor = anchor->GetContextAnchor()) {
+    if (anchor->GetTemplate() == root) {
+      return anchor;
+    }
+  }
+  // the call leads to the state that stands for the function in the caller's module: it becomes the function's
+  // root entry state in this context, which keeps the callpath the same as for a call in one module
+  if (call_target != nullptr && DeclaresFunction(call_target, function_entry_id)) {
+    if (call_target->GetAnchor() == call_target && call_target->GetTemplate() == root) {
+      return call_target;
+    }
+    const bool static_state = call_target->GetTemplate() == nullptr;
+    const bool unused_runtime_state = !static_state && call_target->GetAnchor() != call_target;
+    if ((static_state || unused_runtime_state) && !call_target->HasTransitionsBesidesReturn()) {
+      call_target->MakeAnchor(root, call_target->GetAnchor());
+      return call_target;
+    }
+  }
+  // else: a new state below the call (or below the caller, if the call has no transition) stands for the root
+  CallState* context = call_target != nullptr ? call_target : caller;
+  const std::uint64_t key = PairKey(context->GetId(), root->GetId());
+  const auto found = anchors_.find(key);
+  if (found != anchors_.end()) {
+    return found->second;
+  }
+  if (RuntimeStatesExhausted()) {
+    return nullptr;
+  }
+  CallState* anchor = NewRuntimeState(context->GetId(), root->GetId(), true);
+  anchor->MakeAnchor(root, context->GetAnchor());
+  anchor->SetFunctionEntryId(function_entry_id);
+  anchors_.emplace(key, anchor);
+  return anchor;
+}
+
+// callpath_runtime_states.txt: the states created at runtime, one line "<state id> <base state id> <static state id>
+// <include root>": the callpath of the state is that of the base state, followed by the callpath of the static state
+// from the root entry state of its function on (the root's label left out if include root is 0). Written by every
+// profiling run, so a run without such states leaves no stale ones behind.
+void CallStateGraph::WriteRuntimeStates(const std::string& path) const {
+  std::ofstream file(path, std::ios::out | std::ios::trunc);
+  file << "# Format: <state_id> <base_state_id> <static_state_id> <include_root 0|1>\n";
+  for (const auto& entry : runtime_states_) {
+    file << entry.state->GetId() << " " << entry.base << " " << entry.static_state << " "
+         << (entry.include_root ? 1 : 0) << "\n";
   }
 }
 

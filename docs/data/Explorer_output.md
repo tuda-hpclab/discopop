@@ -64,8 +64,12 @@ The `version` field is not maintained at the moment and always contains the text
 }
 ```
 
-For a rejected region, `outcome` says so and `reasons` explains why.
+For a rejected region, `outcome` says so and `reasons` explains why. A do-all loop is rejected at the first dependency between its iterations that is found; with `--all-blocking-dependencies`, `reasons` lists all of them.
 <!-- UNVERIFIED: exact outcome values and reason texts of rejected regions (not produced by the example) -->
+
+## unsure_suggestions.json
+
+`explorer/unsure_suggestions.json` (option `--unsure-suggestions`) lists the loops that were rejected only because of a few dependencies between their iterations. Each entry has the fields of a do-all or reduction pattern of `patterns.json`, the `type` it would have, and its `blockers`: the dependencies, grouped by type, source line, sink line and origin, with the variables and memory regions involved (`accesses`). For a source or sink line outside the loop, `source_calls` / `sink_calls` give the shortest chain of calls from the loop to the function holding it, in the static call graph of the PET (calls to functions of other translation units linked to their definitions by name): a list of `{line, function, definition}`, i.e. the line of the call, the called function (demangled if a `c++filt` is found) and the line its definition starts at (the first line of its body), from the call inside the loop to the function holding the line; `null` if no chain of at most 8 calls is known. A line inside the loop has neither field. `region` is the code the loop covers (`file_id`, `start_line`, `end_line`, `kind`), as in `pattern_decisions.json`: unlike `end_line`, which is that of the loop's entry CU, it ends at the last line of the loop. These loops are **not** parallelization suggestions, and their pattern ids are allocated after those of all suggestions. They are checked by the [blocker resolution](../tools/Blocker_resolution.md).
 
 ## detection_result_dump.json
 
@@ -75,10 +79,10 @@ Most of the dump can be the callpath tree of the program execution graph (`callp
 
 ## suggestion_extents.json
 
-`explorer/suggestion_extents.json` is written next to the detection result dump, whenever the dump is written. It holds the source range of every suggestion (`extents`: pattern id -> `[file id, first line, last line]`; a suggestion on a loop reaches to the end of the loop) and the size and modification time of the dump it was made from (`dump`), so that a reader can tell whether it is current. The Amdahl ceilings of the [project manager](../tools/Project_manager.md) and the [GUI](../tools/GUI.md) are computed from it and `hotspot_detection/Hotspots.json` without decoding the dump. For a dump of an older explorer, `python -m discopop_library.Amdahl.regions --extract-extents <.discopop directory>` writes it.
+`explorer/suggestion_extents.json` is written next to the detection result dump, whenever the dump is written. It holds the source range of every suggestion (`extents`: pattern id -> `[file id, first line, last line, function, exclusive callees, iterations]`; a suggestion on a loop reaches to the end of the loop). `function` is the key (`file:line` of the first line) of the function containing the suggestion; `exclusive callees` are the functions that are reached from the suggestion's region through calls and only through them (not from `main`, or from the program's other entry points, once the calls inside the region are removed), so a suggestion in such a function is part of the region; `iterations` is the average iteration count of the loop of a do-all or reduction suggestion (null otherwise). The counts come from the dependence profiling input, which is usually the smallest configuration: a loop whose trip count grows with the input is under-counted when profiled on a small input, which lowers its ceiling and the size and modification time of the dump it was made from (`dump`), so that a reader can tell whether it is current. The Amdahl ceilings of the [project manager](../tools/Project_manager.md) and the [GUI](../tools/GUI.md) are computed from it and `hotspot_detection/Hotspots.json` without decoding the dump. A file of format 1 (three numbers per suggestion, an older explorer) is still read; the ceilings then neither see nesting through calls nor cap loops by their iteration count. For a dump of an older explorer, `python -m discopop_library.Amdahl.regions --extract-extents <.discopop directory>` writes it.
 
 ```json
-{"format": 1, "dump": {"size": 1240552796, "mtime_ns": 1795186958053583856}, "extents": {"0": [148, 49, 50]}}
+{"format": 2, "dump": {"size": 1240552796, "mtime_ns": 1795186958053583856}, "extents": {"0": [148, 49, 50, "148:40", ["148:300"], 11]}}
 ```
 
 ## side_effects.json.gz

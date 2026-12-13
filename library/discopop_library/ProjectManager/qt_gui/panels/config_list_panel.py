@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QLabel, QMenu, QSizePolicy, QTabBar, QToolButton, 
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
-from discopop_library.ProjectManager.qt_gui.tabs import TAB_PROFILING
+from discopop_library.ProjectManager.qt_gui.tabs import TAB_EDITOR, TAB_PROFILING
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.wizard import ConfigurationWizard
@@ -120,6 +120,8 @@ class ConfigListPanel(Panel):
         self._updating = False
         self._shown_config: Optional[str] = None
         self._wizard: Optional[ConfigurationWizard] = None
+        # called once the wizard is closed (maybe_open_wizard)
+        self._after_wizard: Optional[Callable[[], None]] = None
 
         self.caption_label = QLabel(CAPTION)
         caption_font = QFont(self.caption_label.font())
@@ -138,13 +140,12 @@ class ConfigListPanel(Panel):
         self.new_button = widgets.create_button("+", self.new_config, tooltip="New configuration")
         self.new_button.setObjectName(widgets.COMPACT_NAME)
         self.new_button.setFixedWidth(_NEW_BUTTON_WIDTH)
-        self.menu_button = QToolButton()
-        self.menu_button.setObjectName(widgets.FLAT_NAME)
-        self.menu_button.setText("⋯")
-        self.menu_button.setToolTip("New with the wizard, copy, rename or delete the configuration; the color theme")
-        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._menu = QMenu(self.menu_button)
-        self.menu_button.setMenu(self._menu)
+        self.menu_button = widgets.OverflowButton(
+            "New with the wizard, copy, rename or delete the configuration; the color theme"
+        )
+        menu = self.menu_button.menu()
+        assert menu is not None
+        self._menu = menu
         self._fill_menu()
         # as wide as its content (as a card of a page), up to the width of the page, where the tabs scroll
         layout = widgets.hbox(
@@ -327,6 +328,8 @@ class ConfigListPanel(Panel):
         self.status.set(text, widgets.STATUS_FAIL)
 
     def new_config(self) -> None:
+        if not self._confirm_leave_config():
+            return
         name = dialogs.ask_string(self, "New Configuration", "Enter configuration name:")
         if not name:
             return
@@ -344,6 +347,7 @@ class ConfigListPanel(Panel):
             self.project_state.current_config = config_name
             self.project_state.publish(ConfigurationsChanged())
             self._done(f"Created configuration '{config_name}'")
+            self._tabs.show_tab(TAB_EDITOR)
         except Exception as e:
             dialogs.show_error(self, "Error", f"Failed to create configuration: {e}")
             self._failed("Error creating config")
@@ -352,6 +356,8 @@ class ConfigListPanel(Panel):
         current = self.project_state.current_config
         if not current:
             dialogs.show_warning(self, "No selection", "Please select a configuration to copy")
+            return
+        if not self._confirm_leave_config():
             return
         name = dialogs.ask_string(self, "Copy Configuration", f"Enter new name for copy of '{current}':")
         if not name:
@@ -366,8 +372,10 @@ class ConfigListPanel(Panel):
             self._failed("Error copying config")
             return
         try:
+            self.project_state.current_config = config_name
             self.project_state.publish(ConfigurationsChanged())
             self._done(f"Copied configuration to '{config_name}'")
+            self._tabs.show_tab(TAB_EDITOR)
         except Exception as e:
             dialogs.show_error(self, "Error", f"Failed to copy configuration: {e}")
             self._failed("Error copying config")
@@ -420,10 +428,16 @@ class ConfigListPanel(Panel):
 
     # --- the wizard ---
 
-    def maybe_open_wizard(self, was_initialized: bool) -> None:
-        """Offer the configuration wizard if the project has no real configuration; call once the window is shown."""
+    def maybe_open_wizard(self, was_initialized: bool, then: Optional[Callable[[], None]] = None) -> None:
+        """Offer the configuration wizard if the project has no real configuration; call once the window is shown.
+
+        ``then`` is called once the wizard is closed, or at once if it is not needed.
+        """
         if has_real_configuration(self.config_dir):
+            if then is not None:
+                then()
             return
+        self._after_wizard = then
         if was_initialized:
             dialogs.show_message(
                 self,
@@ -448,6 +462,9 @@ class ConfigListPanel(Panel):
         if result and result in self.names():
             self._tabs.show_tab(TAB_PROFILING)
         wizard.deleteLater()
+        after, self._after_wizard = self._after_wizard, None
+        if after is not None:
+            after()
 
     def cancel_jobs(self) -> None:
         if self._wizard is not None:

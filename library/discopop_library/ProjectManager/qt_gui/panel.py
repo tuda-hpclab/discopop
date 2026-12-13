@@ -13,12 +13,13 @@ A panel owns its widgets. It gets what it shares with the others in its construc
 callbacks the main window passes in, never through attributes of the main window.
 """
 
-from typing import Optional, Protocol
+from typing import Callable, Optional, Protocol
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
+from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.widgets import OutputConsole
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.services.project_state import ProjectState
@@ -54,6 +55,8 @@ class Panel(QWidget):
     output_requested = Signal()
     #: True when the panel starts a job, False when it ended (any way); the sidebar shows a spinner meanwhile
     busy_changed = Signal(bool)
+    #: a run of the panel ended successfully (not stopped, not failed); the main window then offers the next stage
+    run_succeeded = Signal()
 
     def __init__(
         self,
@@ -67,9 +70,44 @@ class Panel(QWidget):
         self.project_state = project_state
         self.status = status
         self._busy = False
+        self._next_action: Optional[QPushButton] = None
+
+    def set_next_action(self, title: str, callback: Callable[[], None]) -> None:
+        """Offer an action in the header (e.g. "Next: Profiling →"), replacing an earlier one; a panel without a
+        :class:`widgets.PanelHeader` ignores it. It goes away when the panel runs again (or :meth:`clear_next_action`).
+        """
+        header = getattr(self, "header", None)
+        if not isinstance(header, widgets.PanelHeader):
+            return
+        if self._next_action is None:
+            self._next_action = widgets.create_button("")
+            self._next_action.setObjectName(widgets.FLAT_NAME)
+            header.add_action(self._next_action, 0)
+        else:
+            self._next_action.clicked.disconnect()
+        self._next_action.clicked.connect(lambda _checked=False: callback())
+        self._next_action.setText(title)
+        self._next_action.setToolTip("Open the recommended next step")
+        self._next_action.setVisible(True)
+
+    def clear_next_action(self) -> None:
+        if self._next_action is not None:
+            self._next_action.setVisible(False)
+
+    def next_action_title(self) -> str:
+        """The text of the visible next action ("" if none)."""
+        button = self._next_action
+        return button.text() if button is not None and not button.isHidden() else ""
+
+    def click_next_action(self) -> None:
+        """Trigger the visible next action (for tests and shortcuts)."""
+        if self._next_action is not None and not self._next_action.isHidden():
+            self._next_action.click()
 
     def set_busy(self, busy: bool) -> None:
         """Tell the main window that a job of this panel runs / ended (emits :attr:`busy_changed` on a change)."""
+        if busy:
+            self.clear_next_action()
         if busy != self._busy:
             self._busy = busy
             self.busy_changed.emit(busy)

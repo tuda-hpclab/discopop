@@ -13,5 +13,10 @@ from typing import Dict
 def save_line_mapping(line_mapping_dict: Dict[str, Dict[str, int]], discopop_path: str = "") -> None:
     """dumps line_mapping_dict to line_mapping.json"""
     # dump line mapping to json file
-    with open(os.path.join(discopop_path, "line_mapping.json"), "w+") as f:
+    # written next to the file and moved over it: a process that is killed meanwhile leaves the old file, not half of
+    # the new one
+    path = os.path.join(discopop_path, "line_mapping.json")
+    temporary = path + ".tmp"
+    with open(temporary, "w") as f:
         json.dump(line_mapping_dict, f)
+    os.replace(temporary, path)

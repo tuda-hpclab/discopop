@@ -178,18 +178,16 @@ def header_button_texts(panel: BuildPanel) -> List[str]:
     return [button.text() for button in panel.header.findChildren(QPushButton)]
 
 
-def test_the_pruning_section_follows_the_shared_build_section(panel: BuildPanel) -> None:
-    sections = [
-        panel.findChildren(type(panel.shared_build))[0],
-        panel.callpath_pruning,
-        panel.builds,
-    ]
+def test_the_rare_settings_are_in_the_collapsed_advanced_section(panel: BuildPanel) -> None:
+    sections = [panel.shared_build, panel.builds, panel.advanced]
     parent = panel.shared_build.parentWidget()
     assert parent is not None
     layout = parent.layout()
     assert layout is not None
     indices = [layout.indexOf(section) for section in sections]
-    assert indices == sorted(indices) and indices[1] == indices[0] + 1
+    assert indices == sorted(indices) and -1 not in indices
+    for section in (panel.callpath_pruning, panel.thread_count, panel.fingerprint_ignore):
+        assert panel.advanced.content.isAncestorOf(section)
 
 
 def test_the_explanation_is_behind_a_help_button_not_on_the_page(panel: BuildPanel, qtbot: QtBot) -> None:
@@ -204,6 +202,18 @@ def test_the_explanation_is_behind_a_help_button_not_on_the_page(panel: BuildPan
     dialogs = [child for child in panel.children() if isinstance(child, HelpDialog)]
     assert len(dialogs) == 1 and "Nothing is run" in dialogs[0].text.toPlainText()
     qtbot.addWidget(dialogs[0])
+
+
+def test_the_advanced_summary_shows_non_default_settings_and_notices(panel: BuildPanel) -> None:
+    panel.advanced.set_expanded(False)
+    callpath_pruning.save_callpath_pruning(panel.arguments.project_dir, callpath_pruning.CallpathPruning(enabled=True))
+    panel.thread_count.notice.setVisible(False)
+    panel.callpath_pruning.notice.setVisible(False)
+    panel.advanced.refresh_summary()
+    assert "call path pruning on" in panel.advanced._summary
+    assert not panel.advanced.is_expanded()
+    panel.thread_count.notice.setVisible(True)
+    assert panel.advanced.is_expanded() and panel.advanced._summary.startswith("!")
 
 
 def sections_of(panel: BuildPanel) -> List[widgets.FormSection]:

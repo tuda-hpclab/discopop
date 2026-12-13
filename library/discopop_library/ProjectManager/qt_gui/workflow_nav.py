@@ -37,6 +37,14 @@ _DETAIL_ROLE = Qt.ItemDataRole.UserRole + 1
 _STATE_ROLE = Qt.ItemDataRole.UserRole + 2
 _SECTION_ROLE = Qt.ItemDataRole.UserRole + 3
 _RUNNING_ROLE = Qt.ItemDataRole.UserRole + 4
+_MARK_ROLE = Qt.ItemDataRole.UserRole + 5  # (kind, text) of the pill after the title, or None
+
+# the pills after a title: the recommended next stage (quiet, in the accent color) and a stage that wants attention
+# (e.g. blocked loops to check)
+MARK_NEXT = "next"
+MARK_ATTENTION = "attention"
+NEXT_TEXT = "NEXT"
+ATTENTION_TEXT = "CHECK"
 
 # the spinner of a running stage: an arc of this many degrees, turned by _SPINNER_STEP every _SPINNER_INTERVAL_MS
 _SPINNER_SPAN = 270
@@ -186,6 +194,9 @@ class _StageDelegate(QStyledItemDelegate):
 
             text_left = badge_rect.right() + 6
             title_rect = QRect(text_left, rect.top() + 5, rect.right() - text_left - 8, rect.height() // 2 - 3)
+            mark = index.data(_MARK_ROLE)
+            if mark and enabled and not running:
+                title_rect.setRight(title_rect.right() - self._paint_mark(painter, title_rect, font, mark, selected))
             detail_rect = QRect(text_left, rect.top() + rect.height() // 2, title_rect.width(), rect.height() // 2 - 5)
             title_font = QFont(font)
             title_font.setBold(selected)
@@ -214,6 +225,32 @@ class _StageDelegate(QStyledItemDelegate):
         finally:
             painter.restore()
 
+    @staticmethod
+    def _paint_mark(painter: QPainter, title_rect: QRect, font: QFont, mark: Tuple[str, str], selected: bool) -> int:
+        """A small outlined pill at the right end of the title row; returns the width it took (with a gap)."""
+        kind, text = mark
+        palette = QApplication.palette()
+        if kind == MARK_ATTENTION:
+            color = QColor(widgets.STATUS_STOP)
+        else:
+            color = widgets.accent_text_color(palette)
+        mark_font = QFont(font)
+        mark_font.setBold(True)
+        mark_font.setPointSize(max(font.pointSize() - 2, 6))
+        painter.setFont(mark_font)
+        width = painter.fontMetrics().horizontalAdvance(text) + 12
+        pill = QRect(title_rect.right() - width + 1, title_rect.top() + 2, width, title_rect.height() - 4)
+        fill = QColor(color)
+        fill.setAlpha(40)
+        outline = QColor(color)
+        outline.setAlpha(150)
+        painter.setPen(QPen(outline, 1))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QRectF(pill).adjusted(0.5, 0.5, -0.5, -0.5), pill.height() / 2, pill.height() / 2)
+        painter.setPen(color)
+        painter.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), text)
+        return width + 6
+
 
 class WorkflowNav(QListWidget):
     """The stages as a list; ``stage_selected`` carries the key of the stage the user picked.
@@ -239,6 +276,8 @@ class WorkflowNav(QListWidget):
         self._titles: Dict[str, str] = {}
         self._enabled: Dict[str, bool] = {}
         self._locked_reason: Dict[str, str] = {}
+        self._recommended: Optional[str] = None
+        self._attention: Dict[str, str] = {}
         for heading, stages in sections:
             section = QListWidgetItem(heading)
             section.setData(_SECTION_ROLE, True)
@@ -284,7 +323,66 @@ class WorkflowNav(QListWidget):
         item = self.currentItem()
         return str(item.data(_NAME_ROLE)) if item is not None and item.data(_NAME_ROLE) else ""
 
+    def is_stage_hidden(self, key: str) -> bool:
+        return self._items[key].isHidden()
+
+    def visible_stages(self) -> List[str]:
+        return [key for key, item in self._items.items() if not item.isHidden()]
+
+    def recommended_stage(self) -> Optional[str]:
+        return self._recommended
+
+    def mark_text(self, key: str) -> str:
+        """The text of the pill after the title of ``key`` ("" if none)."""
+        mark = self._items[key].data(_MARK_ROLE)
+        return str(mark[1]) if mark else ""
+
     # --- changes ---
+
+    def set_stage_hidden(self, key: str, hidden: bool) -> None:
+        """Hide / show a stage in the list (the stage keeps its state and can be shown again)."""
+        item = self._items[key]
+        if item.isHidden() == hidden:
+            return
+        if hidden and self.currentItem() is item:
+            # leaving a hidden stage is the caller's business; just stop selecting it
+            self.setCurrentRow(-1)
+        item.setHidden(hidden)
+
+    def set_recommended(self, key: Optional[str]) -> None:
+        """Mark ``key`` as the recommended next stage (None: no stage)."""
+        self._recommended = key
+        self._update_marks()
+
+    def set_attention(self, key: str, hint: str) -> None:
+        """Mark stage ``key`` as wanting attention, with ``hint`` as its tooltip ("": no mark)."""
+        if hint:
+            self._attention[key] = hint
+        else:
+            self._attention.pop(key, None)
+        self._update_marks()
+
+    def _update_marks(self) -> None:
+        for key, item in self._items.items():
+            mark = None
+            if key in self._attention:
+                mark = (MARK_ATTENTION, ATTENTION_TEXT)
+            elif key == self._recommended:
+                mark = (MARK_NEXT, NEXT_TEXT)
+            if item.data(_MARK_ROLE) != mark:
+                item.setData(_MARK_ROLE, mark)
+            self._apply_tooltip(key)
+
+    def _apply_tooltip(self, key: str) -> None:
+        item = self._items[key]
+        if not self._enabled[key]:
+            return
+        parts = [str(item.data(_DETAIL_ROLE) or "")]
+        if key in self._attention:
+            parts.append(self._attention[key])
+        elif key == self._recommended:
+            parts.append("Recommended next step")
+        item.setToolTip("\n".join(part for part in parts if part))
 
     def select_stage(self, key: str) -> None:
         self.setCurrentItem(self._items[key])
@@ -311,7 +409,7 @@ class WorkflowNav(QListWidget):
             return
         item.setData(_STATE_ROLE, status.state)
         item.setData(_DETAIL_ROLE, status.detail)
-        item.setToolTip(status.detail)
+        self._apply_tooltip(key)
 
     def set_running(self, key: str, running: bool) -> None:
         """Show a spinner on stage ``key`` while a job of it runs; the timer only runs while some stage does."""

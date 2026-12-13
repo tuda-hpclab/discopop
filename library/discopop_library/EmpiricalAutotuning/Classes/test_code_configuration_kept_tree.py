@@ -107,6 +107,34 @@ def test_without_kept_trees_every_candidate_gets_a_copy(project: Dict[str, Path]
     assert candidate.execution_result is not None and candidate.execution_result.result_valid
 
 
+def _project_files(project: Dict[str, Path]) -> Dict[str, int]:
+    """The files of the project outside ``.discopop`` with their mtimes."""
+    root = project["root"]
+    return {
+        str(path.relative_to(root)): path.stat().st_mtime_ns
+        for path in root.rglob("*")
+        if path.is_file() and ".discopop" not in path.relative_to(root).parts
+    }
+
+
+@pytest.mark.parametrize("kept_build_trees", [True, False])
+def test_the_reference_is_never_compiled_in_the_project(project: Dict[str, Path], kept_build_trees: bool) -> None:
+    """A build in the project rewrote its outputs, which count in the fingerprints of its builds: the hd build was
+    reported stale ("sources changed") after every search."""
+    before = _project_files(project)
+    arguments = _arguments(project, kept_build_trees=kept_build_trees)
+    reference = CodeConfiguration.reference(arguments, lambda: 1)
+    assert (reference.kept_key is not None) == kept_build_trees
+    if kept_build_trees:
+        assert reference.kept_key is not None and reference.kept_key.suggestions == ()
+    reference.execute(arguments, timeout=None, thread_count=1, is_initial=True)
+    assert reference.execution_result is not None and reference.execution_result.result_valid
+    assert os.path.realpath(reference.root_path) != os.path.realpath(project["root"])
+    assert (Path(reference.root_path) / "prog.out").read_text() == "main 0\nother 0\n"
+    reference.deleteFolder()
+    assert _project_files(project) == before
+
+
 def test_hd_candidates_and_skip_cleanup_keep_copies_of_their_own(project: Dict[str, Path]) -> None:
     from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import uses_kept_build_trees
 
