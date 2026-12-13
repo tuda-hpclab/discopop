@@ -58,7 +58,10 @@ class Context(object):
     def __hash__(self) -> int:
         # not the address: the contexts are kept in sets (contained contexts, dependencies, successions), whose
         # iteration order follows the hashes and would differ from run to run. The creation order is deterministic.
-        return self.creation_index
+        try:
+            return self.creation_index
+        except AttributeError:
+            return object.__hash__(self)
 
     def get_contained_nodes(self, inclusive: bool = False) -> List[TGNode]:
         """

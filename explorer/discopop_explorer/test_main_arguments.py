@@ -35,3 +35,16 @@ def test_default_none_can_be_switched_off(dot_discopop: Path) -> None:
 
 def test_default_none_can_still_be_requested_explicitly(dot_discopop: Path) -> None:
     assert parse_args(["--path", str(dot_discopop), "--doall-default-none"]).doall_default_none is True
+
+
+def test_gui_dump_flag_is_enabled(dot_discopop: Path) -> None:
+    assert parse_args(["--path", str(dot_discopop), "--gui-dump"]).gui_dump is True
+
+
+def test_explorer_plotting_flags_are_removed(dot_discopop: Path) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(["--path", str(dot_discopop), "--visualize"])
+    with pytest.raises(SystemExit):
+        parse_args(["--path", str(dot_discopop), "--plot-task-graph"])
+    with pytest.raises(SystemExit):
+        parse_args(["--path", str(dot_discopop), "--plot-context-graph"])

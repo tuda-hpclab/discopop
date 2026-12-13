@@ -36,7 +36,7 @@ import logging
 import json
 from typing import Any, List, Sequence, Tuple
 
-import jsonpickle
+import jsonpickle  # type: ignore[import-untyped]
 import networkx as nx
 import pytest
 
@@ -70,20 +70,32 @@ def test_dump_creates_numbered_task_graph_files(tmp_path: Any, build_task_graph:
     first_dump = task_graph.dump(full=False)
     second_dump = task_graph.dump(full=True)
 
-    assert first_dump == dot_discopop / "explorer" / "dumps" / "task_graph" / "a_0"
-    assert second_dump == dot_discopop / "explorer" / "dumps" / "task_graph" / "a_1"
+    assert first_dump == dot_discopop / "explorer" / "dumps" / "task_graph" / "a_0.json"
+    assert second_dump == dot_discopop / "explorer" / "dumps" / "task_graph" / "a_1.json"
     partial_payload = json.loads(first_dump.read_text(encoding="utf-8"))
     full_payload = json.loads(second_dump.read_text(encoding="utf-8"))
+    assert partial_payload["parse_type"] == "graph"
     assert partial_payload["full"] is False
-    assert partial_payload["is_task_graph"] is False
-    assert partial_payload["content_encoding"] == "jsonpickle"
-    partial_content = jsonpickle.decode(partial_payload["content"], keys=True)
+    assert partial_payload["type"] == "task_graph"
+    partial_content = jsonpickle.decode(partial_payload["data"], keys=True)
     assert partial_content["graph"].number_of_nodes() == 0
+    assert full_payload["parse_type"] == "graph"
     assert full_payload["full"] is True
-    assert full_payload["is_task_graph"] is True
-    assert full_payload["content_encoding"] == "jsonpickle"
-    full_content = jsonpickle.decode(full_payload["content"], keys=True)
+    assert full_payload["type"] == "task_graph"
+    full_content = jsonpickle.decode(full_payload["data"], keys=True)
     assert full_content.graph.number_of_nodes() == 0
+
+
+def test_dump_uses_first_missing_number(tmp_path: Any, build_task_graph: Any) -> None:
+    dot_discopop = tmp_path / ".discopop"
+    dump_directory = dot_discopop / "explorer" / "dumps" / "task_graph"
+    dump_directory.mkdir(parents=True)
+    (dump_directory / "a_0").touch()
+    (dump_directory / "a_2.json").touch()
+    task_graph = build_task_graph(None)
+    task_graph.dot_discopop_path = dot_discopop
+    dump_file = task_graph.dump(full=False)
+    assert dump_file == dump_directory / "a_1.json"
 
 
 def test_dump_requires_dot_discopop_to_be_an_existing_directory(tmp_path: Any, build_task_graph: Any) -> None:
@@ -98,7 +110,7 @@ def test_dump_requires_dot_discopop_to_be_an_existing_directory(tmp_path: Any, b
     assert not missing_directory.exists()
 
 
-def test_plot_serialization_contains_nodes_edges_and_context_relations(
+def test_serialize_contains_nodes_edges_and_context_relations(
     make_node: Any, build_pet_graph: Any, build_task_graph: Any, make_tg_node: Any
 ) -> None:
     pet_nodes = [
@@ -124,11 +136,14 @@ def test_plot_serialization_contains_nodes_edges_and_context_relations(
     child_context.add_node(task_nodes[1])
     task_graph.contexts.extend([context, child_context])
 
-    payload = task_graph.to_json(full=False)
+    work_context_labels = task_graph.get_work_context_labels()
+    assert work_context_labels == {context.creation_index: "Work\n 1:1\nstate_ids: []"}
+
+    payload = task_graph.serialize(full=False)
+    assert payload["parse_type"] == "graph"
     assert payload["full"] is False
-    assert payload["is_task_graph"] is False
-    assert payload["content_encoding"] == "jsonpickle"
-    content = jsonpickle.decode(payload["content"], keys=True)
+    assert payload["type"] == "task_graph"
+    content = jsonpickle.decode(payload["data"], keys=True)
     assert content["graph"].number_of_nodes() == 2
     assert content["graph"].number_of_edges() == 1
     assert set(content["positions"]) == set(content["graph"].nodes)
@@ -139,9 +154,7 @@ def test_plot_serialization_contains_nodes_edges_and_context_relations(
     assert restored_child_context in restored_context.contained_contexts
     assert restored_context.successor is restored_child_context
     assert next(iter(restored_context.outgoing_dependencies))[0] is restored_child_context
-    assert content["work_context_labels"] == [
-        {"creation_index": context.creation_index, "label": "Work\n 1:1\nstate_ids: []"}
-    ]
+    assert content["work_context_labels"] == work_context_labels
     assert json.dumps(content["work_context_labels"])
 
 

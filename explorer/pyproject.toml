@@ -43,8 +43,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Deprecated
 # the graph visualizers (--enable-visualizer, Plottable graphs); without it they are unavailable
-gui = ["discopop-gui>=0.0.1a4"]
+# gui = ["discopop-gui>=0.0.1a4"]
 dev = ["mypy", "black", "data-science-types", "pre-commit"]
 ci = ["mypy", "black", "data-science-types"]
 

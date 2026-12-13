@@ -22,10 +22,10 @@ from PySide6.QtWidgets import (
 )
 
 from discopop_gui.Objects.Frames.Base import Base
-from discopop_gui.Objects.Canvases.RoundedSquareButtons.Mouse import Mouse as MouseButton
-from discopop_gui.Objects.Canvases.RoundedSquareButtons.Magnifier import Magnifier as MagnifierButton
-from discopop_gui.Objects.Canvases.RoundedSquareButtons.Cross import Cross as CrossButton
-from discopop_gui.Objects.Canvases.RoundedSquareButtons.Plus import Plus as PlusButton
+from discopop_gui.Objects.RoundedSquareButtons.Mouse import Mouse as MouseButton
+from discopop_gui.Objects.RoundedSquareButtons.Magnifier import Magnifier as MagnifierButton
+from discopop_gui.Objects.RoundedSquareButtons.Cross import Cross as CrossButton
+from discopop_gui.Objects.RoundedSquareButtons.Plus import Plus as PlusButton
 from discopop_gui.Enums.ViewerMode import ViewerMode
 from discopop_gui.utils.TreeNode import TreeNode
 from discopop_gui.Enums.EdgeType import EdgeType
@@ -33,7 +33,7 @@ from discopop_gui.Objects.Canvases.Viewables.WithTrees import WithTrees as Viewa
 
 
 class CanvasViewerWithTrees(Base):
-    def __init__(self, parent: QWidget | None = None, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, parent: QWidget, *args: Any, **kwargs: Any) -> None:
         super().__init__(parent, *args, **kwargs)
 
         self._selected_option: ViewerMode = ViewerMode.MAIN
@@ -52,9 +52,6 @@ class CanvasViewerWithTrees(Base):
 
         self._top_container = QStackedWidget(self)
         root_layout.addWidget(self._top_container, 1)
-
-        self._canvas_container = QStackedWidget(self._top_container)
-        self._top_container.addWidget(self._canvas_container)
 
         self._saved_canvases_loaders_container = QWidget(self)
         saved_container_layout = QVBoxLayout(self._saved_canvases_loaders_container)
@@ -173,10 +170,10 @@ class CanvasViewerWithTrees(Base):
         self._canvas_id_counter += 1
         canvas_id = str(self._canvas_id_counter)
         new_canvas = canvas_builder(
-            self._canvas_container, self, self._selected_option, self._nodes, self._highest_managed_dependencies
+            self._top_container, self, self._selected_option, self._nodes, self._highest_managed_dependencies
         )
         self._canvases[canvas_id] = new_canvas
-        self._canvas_container.addWidget(new_canvas)
+        self._top_container.addWidget(new_canvas)
 
         selector_button = QPushButton(canvas_id, self._switcher_frame)
         selector_button.clicked.connect(lambda: self.show_canvas(canvas_id))
@@ -194,7 +191,7 @@ class CanvasViewerWithTrees(Base):
             return
 
         canvas = self._canvases.pop(canvas_id)
-        self._canvas_container.removeWidget(canvas)
+        self._top_container.removeWidget(canvas)
         canvas.deleteLater()
         selector = self._canvas_selectors.pop(canvas_id)
         self._switcher_layout.removeWidget(selector)
@@ -213,7 +210,7 @@ class CanvasViewerWithTrees(Base):
 
     def show_canvas(self, canvas_id: str) -> None:
         if canvas_id in self._canvases:
-            self._canvas_container.setCurrentWidget(self._canvases[canvas_id])
+            self._top_container.setCurrentWidget(self._canvases[canvas_id])
             self._active_canvas_id = canvas_id
             self._canvases[canvas_id].set_viewer_mode(self._selected_option)
 

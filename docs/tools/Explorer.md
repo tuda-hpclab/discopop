@@ -78,7 +78,9 @@ Further options:
 | `--profiling [path]` | off | Write profiling statistics of the explorer itself (`explorer/profiling_stats.txt` if no path is given). |
 | `--plugins [name ...]` | none | Plugins to execute. |
 | `--dp-build-path` | `build` folder next to the package | Path to the DiscoPoP build folder. <!-- UNVERIFIED: whether this value is still used --> |
-| `--visualize` | off | Enable the visualizer. |
+| `--gui-dump` | off | Save TaskGraph data for rendering by `discopop-gui` under `.discopop/explorer/dumps/task_graph/`. This writes graph data; the Explorer does not open a visualization window. |
+<!-- Deprecated -->
+<!-- | `--visualize` | off | Enable the visualizer. | -->
 
 ### Pattern types
 `--enable-patterns` accepts `reduction`, `doall`, `task`, `pipeline`, `geodec` and `simplegpu`.
@@ -96,8 +98,9 @@ These options may change or be removed.
 | `--enable-statistics` | off | Calculate and store statistics for the code and the generated suggestions. |
 | `--ignore-dependency-states` | off | Ignore the callpath state markers (`@<state_id>`) in the dependency data. The affected dependencies are then reclassified from dynamic to static. The explorer writes no `side_effects.json.gz` in this mode. |
 | `--plot-pet [path]` | off | Write the program execution graph as GEXF file (`explorer/pet_plot.gexf` if no path is given). |
-| `--plot-task-graph` | off | Plot the task graph interactively. |
-| `--plot-context-graph` | off | Plot the context graph interactively. |
+<!-- Deprecated -->
+<!-- | `--plot-task-graph` | off | Plot the task graph interactively. |
+| `--plot-context-graph` | off | Plot the context graph interactively. | -->
 
 ## Use from other tools
 - The [GUI](GUI.md) runs the explorer in its Pattern Detection tab.

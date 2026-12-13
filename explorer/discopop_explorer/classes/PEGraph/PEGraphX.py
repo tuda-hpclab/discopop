@@ -35,19 +35,20 @@ from discopop_explorer.enums.DepType import DepType
 from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.enums.NodeType import NodeType
 
-try:
-    from discopop_gui.Extendables.Plottable import Plottable
-    from discopop_gui.Visualizers.Base import Base as Visualizer
-except (ImportError, ModuleNotFoundError):
+# Deprecated
+# try:
+#     from discopop_gui.Extendables.Plottable import Plottable
+#     from discopop_gui.Visualizers.Base import Base as Visualizer
+# except (ImportError, ModuleNotFoundError):
 
-    class Plottable:  # type: ignore[no-redef]
-        def __init__(self, visualizer: object = None) -> None:
-            pass
+#     class Plottable:  # type: ignore[no-redef]
+#         def __init__(self, visualizer: object = None) -> None:
+#             pass
 
-        def plottable(self) -> bool:
-            return False
+#         def plottable(self) -> bool:
+#             return False
 
-    Visualizer = object  # type: ignore[assignment, misc]
+#     Visualizer = object  # type: ignore[assignment, misc]
 
 from discopop_explorer.utilities.PEGraphConstruction.parser import (
     instructionToCUIdMap,
@@ -102,8 +103,9 @@ def _cu_ids(instruction_id: Optional[int], by_line: Set[str]) -> Set[str]:
         return {instructionToCUIdMap[instruction_id]}
     return by_line
 
-
-class PEGraphX(Plottable, object):  # type: ignore[misc]
+class PEGraphX(object):  # type: ignore[misc]
+# Deprecated
+# class PEGraphX(Plottable, object):  # type: ignore[misc]
     g: nx.MultiDiGraph
     reduction_vars: List[Dict[str, str]]
     main: Node
@@ -118,14 +120,16 @@ class PEGraphX(Plottable, object):  # type: ignore[misc]
     # empty if the profile has none. Dependences carry state ids of their ends.
     callpath_tree: Dict[str, Tuple[str, str]]
 
-    def __init__(
-        self,
-        g: nx.MultiDiGraph,
-        reduction_vars: List[Dict[str, str]],
-        pos: Dict[Any, Any],
-        visualizer: Visualizer | None = None,
-    ):
-        super().__init__(visualizer)
+    def __init__(self, g: nx.MultiDiGraph, reduction_vars: List[Dict[str, str]], pos: Dict[Any, Any]):
+    # Deprecated
+    # def __init__(
+    #     self,
+    #     g: nx.MultiDiGraph,
+    #     reduction_vars: List[Dict[str, str]],
+    #     pos: Dict[Any, Any],
+    #     visualizer: Visualizer | None = None,
+    # ):
+    #     super().__init__(visualizer)
         self.g = g
         self.reduction_vars = reduction_vars
         for _, node in g.nodes(data="data"):
@@ -155,7 +159,8 @@ class PEGraphX(Plottable, object):  # type: ignore[misc]
         dependencies_list: List[DependenceItem],
         loop_data: Dict[str, LoopData],
         reduction_vars: List[Dict[str, str]],
-        visualizer: Visualizer | None = None,
+        # Deprecated
+        # visualizer: Visualizer | None = None,
     ) -> PEGraphX:
         """Constructor for making a PETGraphX from the output of parser.parse_inputs()"""
         g = nx.MultiDiGraph()
@@ -243,7 +248,9 @@ class PEGraphX(Plottable, object):  # type: ignore[misc]
                     #                        continue
                     if sink_cu_id and source_cu_id:
                         g.add_edge(sink_cu_id, source_cu_id, data=parse_dependency(dep))
-        pet = cls(g, reduction_vars, pos, visualizer)
+        pet = cls(g, reduction_vars, pos)
+        # Deprecated
+        # pet = cls(g, reduction_vars, pos, visualizer)
         pet.instruction_lines = {str(i): line for i, line in instructionToLineMap.items()}
         lines_with_other_instructions = {
             line for instruction_id, line in instructionToLineMap.items() if instruction_id not in jumpInstructionIds

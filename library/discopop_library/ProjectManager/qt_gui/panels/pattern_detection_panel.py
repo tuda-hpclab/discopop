@@ -6,12 +6,18 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""The Pattern Detection tab: runs ``discopop_explorer`` on the profiling data and opens the suggestions.
+"""The Pattern Detection tab: runs ``discopop_explorer`` on profiling data and opens the suggestions.
 
-Ported from ``gui/mixins/explorer_integration.py``. A run with "Show graph visualization" is a subprocess like a
-plain run (``discopop_explorer --visualize``): the explorer opens its own visualizer window, so this window stays
-responsive and Stop works.
+The optional GUI data dump is written by the Explorer as TaskGraph data; ``discopop-gui`` renders it separately.
 """
+
+# Deprecated
+# """The Pattern Detection tab: runs ``discopop_explorer`` on the profiling data and opens the suggestions.
+
+# Ported from ``gui/mixins/explorer_integration.py``. A run with "Show graph visualization" is a subprocess like a
+# plain run (``discopop_explorer --visualize``): the explorer opens its own visualizer window, so this window stays
+# responsive and Stop works.
+# """
 
 import importlib.util
 import os
@@ -92,15 +98,16 @@ _NONE_FOUND_TEXT = "No patterns found."
 # the width of the settings column
 _SETTINGS_WIDTH = 340
 _SELECT_HINT = "Select a suggestion to see its details and patch."
-_VISUALIZER_MISSING = (
-    "Graph visualization needs the package discopop_gui, which is not installed.\n"
-    "Install it (pip install discopop-gui) or run the detection without 'Show graph visualization'."
-)
+# Deprecated
+# _VISUALIZER_MISSING = (
+#     "Graph visualization needs the package discopop_gui, which is not installed.\n"
+#     "Install it (pip install discopop-gui) or run the detection without 'Show graph visualization'."
+# )
 
 
-def visualizer_available() -> bool:
-    """Whether ``discopop_explorer --visualize`` can import its visualizer."""
-    return importlib.util.find_spec("discopop_gui") is not None
+# def visualizer_available() -> bool:
+#     """Whether ``discopop_explorer --visualize`` can import its visualizer."""
+#     return importlib.util.find_spec("discopop_gui") is not None
 
 
 class PatternDetectionPanel(Panel):
@@ -236,10 +243,15 @@ class PatternDetectionPanel(Panel):
             mode_group.addButton(button)
             self.mode_buttons[mode_value] = button
             mode_column.addWidget(button)
-        self.visualize_check = QCheckBox("Show graph visualization")
-        self.visualize_check.setToolTip(
-            "The explorer opens the graphs in a window of its own; this window stays responsive while it runs."
+        self.gui_dump_check = QCheckBox("Dump GUI data")
+        self.gui_dump_check.setToolTip(
+            "Write task-graph dumps under .discopop/explorer/dumps/task_graph for rendering by discopop-gui."
         )
+        # Deprecated
+        # self.visualize_check = QCheckBox("Show graph visualization")
+        # self.visualize_check.setToolTip(
+        #     "The explorer opens the graphs in a window of its own; this window stays responsive while it runs."
+        # )
         advanced = widgets.FormSection()
         advanced.add_row(
             "Dependency data:",
@@ -248,8 +260,11 @@ class PatternDetectionPanel(Panel):
             "dependencies from dynamic to static. Re-running detection in either mode replaces the existing "
             "suggestions.",
         )
-        advanced.add_widget(self.visualize_check, "The graphs open in a window of their own.")
-        self.advanced = widgets.CollapsibleSection("Advanced", advanced, summary="dependency data, graph visualization")
+        advanced.add_widget(self.gui_dump_check, "Save task-graph dumps for rendering in the GUI.")
+        self.advanced = widgets.CollapsibleSection("Advanced", advanced, summary="dependency data, GUI data dump")
+        # Deprecated
+        # advanced.add_widget(self.visualize_check, "The graphs open in a window of their own.")
+        # self.advanced = widgets.CollapsibleSection("Advanced", advanced, summary="dependency data, graph visualization")
 
         column = QWidget()
         column_layout = QVBoxLayout(column)
@@ -389,7 +404,9 @@ class PatternDetectionPanel(Panel):
             enable_patterns=",".join(selected) if selected else ",".join(_DEFAULT_PATTERN_TYPES),
             jobs=self.jobs_selector.value(),
             ignore_dependency_states=self.mode_buttons[NO_STATES_DETECTION_MODE].isChecked(),
-            visualize=self.visualize_check.isChecked(),
+            gui_dump=self.gui_dump_check.isChecked(),
+            # Deprecated
+            # visualize=self.visualize_check.isChecked(),
         )
 
     # ── running ─────────────────────────────────────────────────────────────
@@ -406,10 +423,11 @@ class PatternDetectionPanel(Panel):
             dialogs.show_error(self, "Already Running", "Pattern detection is already running.")
             return
         request = self.snapshot_request()
-        if request.visualize and not visualizer_available():
-            self.console.set_text(_VISUALIZER_MISSING + "\n")
-            dialogs.show_warning(self, "Graph Visualization Not Available", _VISUALIZER_MISSING)
-            return
+        # Deprecated
+        # if request.visualize and not visualizer_available():
+        #     self.console.set_text(_VISUALIZER_MISSING + "\n")
+        #     dialogs.show_warning(self, "Graph Visualization Not Available", _VISUALIZER_MISSING)
+        #     return
 
         self.explorer_running = True
         self._explorer_stopped = False
@@ -441,8 +459,11 @@ class PatternDetectionPanel(Panel):
         self.console.append_text(f"  Patterns: {request.enable_patterns}\n")
         self.console.append_text(f"  Threads: {request.jobs}\n")
         self.console.append_text(f"  Dependency data: {mode}\n")
-        if request.visualize:
-            self.console.append_text("  Graph visualization: enabled (opens in a window of its own)\n")
+        if request.gui_dump:
+            self.console.append_text("  GUI data dump: enabled (.discopop/explorer/dumps/task_graph)\n")
+        # Deprecated
+        # if request.visualize:
+        #     self.console.append_text("  Graph visualization: enabled (opens in a window of its own)\n")
         self.console.append_text("\nRunning pattern detection...\n\n")
 
         events: "queue.Queue[JobEvent]" = queue.Queue()

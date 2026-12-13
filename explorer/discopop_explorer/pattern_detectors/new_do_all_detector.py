@@ -71,6 +71,7 @@ def run_detection(
     task_graph: TaskGraph,
     ast_helper: ASTPatternDetectionHelper,
     decisions: Optional[PatternDecisionLog] = None,
+    gui_dump: bool = False
 ) -> List[DoAllInfo | ReductionInfo]:
     """decisions, if given, receives every loop considered and why it was rejected. It is not
     finalized here, since the caller decides which of the returned patterns are reported."""
@@ -80,45 +81,50 @@ def run_detection(
     data_edges = DataEdgeIndex(pet)
 
     with stage("Identifying doall and reduction loops", 1, total=2):
-        result += identify_simple_doall_and_reduction(task_graph, ast_helper, data_edges, decisions)
+        result += identify_simple_doall_and_reduction(task_graph, ast_helper, data_edges, decisions, gui_dump)
+        # Deprecated
+        # result += identify_simple_doall_and_reduction(task_graph, ast_helper, data_edges, decisions)
     # collapsible nests are derived from the identified patterns, so this must run afterwards
     with stage("Identifying collapsible loop nests", 2, total=2):
         result += identify_collapsible_loop_nests(task_graph, ast_helper, result)
 
-    show_plot(task_graph)
+    if gui_dump:
+        task_graph.dump(full=False)
+    # Deprecated
+    # show_plot(task_graph)
 
     return result
 
+# Deprecated
+# def show_plot(tg: TaskGraph) -> None:
+#     if not tg.plottable():
+#         return
 
-def show_plot(tg: TaskGraph) -> None:
-    if not tg.plottable():
-        return
+#     def draw_plots() -> None:
+#         ax = tg.create_plot("Context Graph")
+#         logger.debug("Plotting task graph (context graph)...")
+#         if len(tg.graph.nodes()) < 500:
+#             tg.plot_context_graph(ax)
 
-    def draw_plots() -> None:
-        ax = tg.create_plot("Context Graph")
-        logger.debug("Plotting task graph (context graph)...")
-        if len(tg.graph.nodes()) < 500:
-            tg.plot_context_graph(ax)
+#         ax2 = tg.create_plot("Context Debug Graph")
+#         logger.debug("Plotting task graph (context debug graph)...")
+#         if len(tg.graph.nodes()) < 500:
+#             tg.plot_context_debug_graph(ax2)
 
-        ax2 = tg.create_plot("Context Debug Graph")
-        logger.debug("Plotting task graph (context debug graph)...")
-        if len(tg.graph.nodes()) < 500:
-            tg.plot_context_debug_graph(ax2)
+#         ax3 = tg.create_plot("Task Graph")
+#         logger.debug("Plotting task graph...")
+#         if len(tg.graph.nodes()) < 500:
+#             tg.update_plot(ax3)
 
-        ax3 = tg.create_plot("Task Graph")
-        logger.debug("Plotting task graph...")
-        if len(tg.graph.nodes()) < 500:
-            tg.update_plot(ax3)
+#     def on_filter(filter_text: str) -> None:
+#         logger.debug("Filter text: " + filter_text)
 
-    def on_filter(filter_text: str) -> None:
-        logger.debug("Filter text: " + filter_text)
+#         # Extra processing here
 
-        # Extra processing here
-
-    tg.clear_visualizer()
-    tg.set_filter_callback(on_filter)
-    draw_plots()
-    tg.run_visualizer()
+#     tg.clear_visualizer()
+#     tg.set_filter_callback(on_filter)
+#     draw_plots()
+#     tg.run_visualizer()
 
 
 def collect_reduction_variables(
@@ -340,6 +346,7 @@ def identify_simple_doall_and_reduction(
     ast_helper: ASTPatternDetectionHelper,
     data_edges: DataEdgeIndex,
     decisions: Optional[PatternDecisionLog] = None,
+    gui_dump: bool = False
 ) -> List[DoAllInfo | ReductionInfo]:
     """Analyzes the results of the graph simplification and create simple doall patterns.
     Implementation is fundamentally similar to the original doall detector, but implemented in a more maintainable
@@ -356,7 +363,10 @@ def identify_simple_doall_and_reduction(
     known_pattern_tags: Dict[str, DoAllInfo | ReductionInfo] = dict()
     logger.info("Identifying trivial doall suggestions.")
 
-    show_plot(tg)
+    if gui_dump:
+        tg.dump(full=False)
+    # Deprecated
+    # show_plot(tg)
 
     prevented_loops: Set[NodeID] = set()
     # the region of each loop, for recording decisions. The task graph holds several copies of a

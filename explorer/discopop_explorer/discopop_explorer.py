@@ -14,10 +14,12 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+# Deprecated
+# from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
-if TYPE_CHECKING:
-    from PySide6.QtWidgets import QWidget
+# if TYPE_CHECKING:
+#     from PySide6.QtWidgets import QWidget
 
 import pstats2  # type: ignore
 from pluginbase import PluginBase  # type: ignore
@@ -81,10 +83,12 @@ class ExplorerArguments(GeneralArguments):
     ignore_dependency_states: bool
     collect_statistics: bool
     enable_pet_plot_file: Optional[str]  # None means no dump, otherwise the path
-    enable_task_graph_plot: bool
-    enable_context_graph_plot: bool
-    enable_visualizer: bool
-    visualize_on: Optional["QWidget"]
+    gui_dump: bool
+    # Deprecated
+    # enable_task_graph_plot: bool
+    # enable_context_graph_plot: bool
+    # enable_visualizer: bool
+    # visualize_on: Optional["QWidget"]
     # None means no file, otherwise the path. Why candidates were (not) suggested, see PatternDecisions
     enable_pattern_decisions_file: Optional[str] = None
     # add default(none) to the pragmas of the do-all and reduction suggestions
@@ -136,10 +140,12 @@ def __run(
     hotspot_functions: Optional[Dict[HotspotType, List[Tuple[int, int, HotspotNodeType, str, float]]]] = None,
     load_existing_doall_and_reduction_patterns: bool = False,
     jobs: Optional[int] = None,
-    enable_task_graph_plot: bool = False,
-    enable_context_graph_plot: bool = False,
-    enable_visualizer: bool = False,
-    visualize_on: Optional["QWidget"] = None,
+    gui_dump: bool = False,
+    # Deprecated
+    # enable_task_graph_plot: bool = False,
+    # enable_context_graph_plot: bool = False,
+    # enable_visualizer: bool = False,
+    # visualize_on: Optional["QWidget"] = None,
     ignore_dependency_states: bool = False,
     pattern_decisions: Optional[PatternDecisionLog] = None,
     doall_default_none: bool = True,
@@ -153,17 +159,20 @@ def __run(
     with stage("Checking for updates"):
         check_for_updates(module_name, module_api_url, module_release_url)
 
-    visualizer = None
+    # Deprecated
+    # visualizer = None
+    
+    # if gui_dump:
+    #     # Imported lazily because Qt GUI dependencies may be unavailable
+    #     # (e.g. on a headless server) when the visualizer is not requested.
+    #     from discopop_gui.Visualizers.WithSidebar import WithSidebar as Visualizer
 
-    if enable_visualizer:
-        # Imported lazily because Qt GUI dependencies may be unavailable
-        # (e.g. on a headless server) when the visualizer is not requested.
-        from discopop_gui.Visualizers.WithSidebar import WithSidebar as Visualizer
-
-        visualizer = Visualizer(visualize_on)
+    #     visualizer = Visualizer(visualize_on)
 
     with stage("Constructing PET graph"):
-        pet = PEGraphX.from_parsed_input(*parse_inputs(cu_xml, dep_file, reduction_file, file_mapping), visualizer=visualizer)  # type: ignore  # noqa: E501
+        pet = PEGraphX.from_parsed_input(*parse_inputs(cu_xml, dep_file, reduction_file, file_mapping))  # type: ignore  # noqa: E501
+        # Deprecated
+        # pet = PEGraphX.from_parsed_input(*parse_inputs(cu_xml, dep_file, reduction_file, file_mapping), visualizer=visualizer)  # type: ignore  # noqa: E501
         pet.callpath_tree = read_callpath_tree(
             os.path.join(os.path.dirname(dep_file), "stateID_to_callpath_mapping.txt")
         )
@@ -209,9 +218,11 @@ def __run(
             enable_detection_of_scheduling_clauses,
             hotspot_functions,
             jobs,
-            enable_task_graph_plot,
-            enable_context_graph_plot,
-            visualizer,
+            gui_dump,
+            # Deprecated
+            # enable_task_graph_plot,
+            # enable_context_graph_plot,
+            # visualizer,
             ignore_dependency_states=ignore_dependency_states,
             doall_default_none=doall_default_none,
         )
@@ -280,10 +291,12 @@ def run(arguments: ExplorerArguments) -> None:
                 hotspot_functions=hotspots,
                 load_existing_doall_and_reduction_patterns=arguments.load_existing_doall_and_reduction_patterns,
                 jobs=arguments.jobs,
-                enable_task_graph_plot=arguments.enable_task_graph_plot,
-                enable_context_graph_plot=arguments.enable_context_graph_plot,
-                enable_visualizer=arguments.enable_visualizer,
-                visualize_on=arguments.visualize_on,
+                gui_dump=arguments.gui_dump,
+                # Deprecated
+                # enable_task_graph_plot=arguments.enable_task_graph_plot,
+                # enable_context_graph_plot=arguments.enable_context_graph_plot,
+                # enable_visualizer=arguments.enable_visualizer,
+                # visualize_on=arguments.visualize_on,
                 ignore_dependency_states=arguments.ignore_dependency_states,
                 pattern_decisions=pattern_decisions,
                 doall_default_none=arguments.doall_default_none,

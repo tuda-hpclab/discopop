@@ -46,10 +46,11 @@ from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
 from discopop_library.HostpotLoader.HotspotType import HotspotType
 from discopop_library.StatusReporting.console import progress, stage
 
-try:
-    from discopop_gui.Visualizers.Base import Base as Visualizer
-except (ImportError, ModuleNotFoundError):
-    Visualizer = object  # type: ignore[assignment, misc]
+# Deprecated
+# try:
+#     from discopop_gui.Visualizers.Base import Base as Visualizer
+# except (ImportError, ModuleNotFoundError):
+#     Visualizer = object  # type: ignore[assignment, misc]
 
 logger = logging.getLogger("Explorer").getChild("Tasking")
 
@@ -57,13 +58,17 @@ logger = logging.getLogger("Explorer").getChild("Tasking")
 def run_detection(
     pet: PEGraphX,
     task_graph: TaskGraph,
-    visualizer: Visualizer | None,
+    gui_dump: bool = False,
+    # Deprecated
+    # visualizer: Visualizer | None,
     ast_helper: Optional[ASTPatternDetectionHelper] = None,
 ) -> List[PatternInfo]:
     logger.info("Starting task detection...")
     result: List[PatternInfo] = []
 
-    context_task_graph = ContextTaskGraph(task_graph, visualizer)
+    context_task_graph = ContextTaskGraph(task_graph)
+    # Deprecated
+    # context_task_graph = ContextTaskGraph(task_graph, visualizer)
     with stage("Simplifying ContextTaskGraph"):
         simplification_result = context_task_graph.simplify_graph()
 
@@ -72,74 +77,78 @@ def run_detection(
         result += identify_simple_tasking(
             context_task_graph, simplification_result, observed_dependences(task_graph), ast_helper
         )
-    if visualizer:
-        show_all_plots(context_task_graph)
+
+    if gui_dump:
+        context_task_graph.task_graph.dump(full=False)
+    # Deprecated
+    # if visualizer:
+    #     show_all_plots(context_task_graph)
 
     return result
 
+# Deprecated
+# def show_all_plots(context_task_graph: ContextTaskGraph, highlight_nodes: Optional[Set[Context]] = None) -> None:
+#     if not context_task_graph.plottable():
+#         return
 
-def show_all_plots(context_task_graph: ContextTaskGraph, highlight_nodes: Optional[Set[Context]] = None) -> None:
-    if not context_task_graph.plottable():
-        return
+#     def draw_plots() -> None:
+#         # [ax1, ax2, ax3, ax4] = context_task_graph.create_multi_plot(
+#         #     "Graphs",
+#         #     ["Task Graph", "Task graph (context graph)", "Task graph (context debug graph)", "Context task graph"],
+#         #     2,
+#         #     2,
+#         # )
 
-    def draw_plots() -> None:
-        # [ax1, ax2, ax3, ax4] = context_task_graph.create_multi_plot(
-        #     "Graphs",
-        #     ["Task Graph", "Task graph (context graph)", "Task graph (context debug graph)", "Context task graph"],
-        #     2,
-        #     2,
-        # )
+#         # print("Plotting task graph...")
+#         # if len(context_task_graph.task_graph.graph.nodes()) < 500:
+#         #     context_task_graph.task_graph.update_plot(ax1)
 
-        # print("Plotting task graph...")
-        # if len(context_task_graph.task_graph.graph.nodes()) < 500:
-        #     context_task_graph.task_graph.update_plot(ax1)
+#         # print("Plotting task graph (context graph)...")
+#         # if len(context_task_graph.task_graph.graph.nodes()) < 500:
+#         #     context_task_graph.task_graph.plot_context_graph(ax2)
 
-        # print("Plotting task graph (context graph)...")
-        # if len(context_task_graph.task_graph.graph.nodes()) < 500:
-        #     context_task_graph.task_graph.plot_context_graph(ax2)
+#         # print("Plotting task graph (context debug graph)...")
+#         # if len(context_task_graph.task_graph.graph.nodes()) < 500:
+#         #     context_task_graph.task_graph.plot_context_debug_graph(ax3)
 
-        # print("Plotting task graph (context debug graph)...")
-        # if len(context_task_graph.task_graph.graph.nodes()) < 500:
-        #     context_task_graph.task_graph.plot_context_debug_graph(ax3)
+#         # print("Plotting context task graph...")
+#         # context_task_graph.update_plot(
+#         #     ax4, highlight_nodes=list(highlight_nodes) if highlight_nodes is not None else None
+#         # )
 
-        # print("Plotting context task graph...")
-        # context_task_graph.update_plot(
-        #     ax4, highlight_nodes=list(highlight_nodes) if highlight_nodes is not None else None
-        # )
+#         # ax1 = context_task_graph.create_plot("Task Graph")
+#         # ax2 = context_task_graph.create_plot("Task graph (context graph)")
+#         # ax3 = context_task_graph.create_plot("Task graph (context debug graph)")
+#         # ax4 = context_task_graph.create_plot("Context task graph")
 
-        # ax1 = context_task_graph.create_plot("Task Graph")
-        # ax2 = context_task_graph.create_plot("Task graph (context graph)")
-        # ax3 = context_task_graph.create_plot("Task graph (context debug graph)")
-        # ax4 = context_task_graph.create_plot("Context task graph")
+#         # print("Plotting separate task graph...")
+#         # if len(context_task_graph.task_graph.graph.nodes()) < 500:
+#         #     context_task_graph.task_graph.update_plot(ax1)
 
-        # print("Plotting separate task graph...")
-        # if len(context_task_graph.task_graph.graph.nodes()) < 500:
-        #     context_task_graph.task_graph.update_plot(ax1)
+#         # print("Plotting separate task graph (context graph)...")
+#         # if len(context_task_graph.task_graph.graph.nodes()) < 500:
+#         #     context_task_graph.task_graph.plot_context_graph(ax2)
 
-        # print("Plotting separate task graph (context graph)...")
-        # if len(context_task_graph.task_graph.graph.nodes()) < 500:
-        #     context_task_graph.task_graph.plot_context_graph(ax2)
+#         # print("Plotting separate task graph (context debug graph)...")
+#         # if len(context_task_graph.task_graph.graph.nodes()) < 500:
+#         #     context_task_graph.task_graph.plot_context_debug_graph(ax3)
 
-        # print("Plotting separate task graph (context debug graph)...")
-        # if len(context_task_graph.task_graph.graph.nodes()) < 500:
-        #     context_task_graph.task_graph.plot_context_debug_graph(ax3)
+#         # print("Plotting separate context task graph...")
+#         # context_task_graph.update_plot(
+#         #     ax4, highlight_nodes=list(highlight_nodes) if highlight_nodes is not None else None
+#         # )
 
-        # print("Plotting separate context task graph...")
-        # context_task_graph.update_plot(
-        #     ax4, highlight_nodes=list(highlight_nodes) if highlight_nodes is not None else None
-        # )
+#         context_task_graph.task_graph.new_plot_context_debug_graph(context_task_graph.create_plottable("Main graph"))
 
-        context_task_graph.task_graph.new_plot_context_debug_graph(context_task_graph.create_plottable("Main graph"))
+#     def on_filter(filter_text: str) -> None:
+#         logger.debug("Filter text: " + filter_text)
 
-    def on_filter(filter_text: str) -> None:
-        logger.debug("Filter text: " + filter_text)
+#         # Extra processing here
 
-        # Extra processing here
-
-    context_task_graph.clear_visualizer()
-    context_task_graph.set_filter_callback(on_filter)
-    draw_plots()
-    context_task_graph.run_visualizer()
+#     context_task_graph.clear_visualizer()
+#     context_task_graph.set_filter_callback(on_filter)
+#     draw_plots()
+#     context_task_graph.run_visualizer()
 
 
 def _cus_of_task(ctg: ContextTaskGraph, task: Context) -> List[CUNode]:

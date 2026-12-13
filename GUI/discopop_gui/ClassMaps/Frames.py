@@ -12,4 +12,6 @@ FramesMap = {
     "Base": FrameType.BASE,
     "MultiFrame": FrameType.MULTI_FRAME,
     "CanvasViewerWithTrees": FrameType.CANVAS_VIEWER_WITH_TREES,
+    "TaskGraphViewer": FrameType.TASK_GRAPH_VIEWER,
+    "CanvasViewer": FrameType.CANVAS_VIEWER,
 }

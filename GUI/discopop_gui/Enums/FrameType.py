@@ -13,3 +13,5 @@ class FrameType(Enum):
     BASE = auto()
     MULTI_FRAME = auto()
     CANVAS_VIEWER_WITH_TREES = auto()
+    TASK_GRAPH_VIEWER = auto()
+    CANVAS_VIEWER = auto()
