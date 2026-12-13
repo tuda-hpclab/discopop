@@ -34,9 +34,7 @@ import warnings
 import networkx as nx  # type: ignore
 import jsonpickle  # type: ignore
 import matplotlib
-from matplotlib.axes import Axes
 from networkx import Graph
-import matplotlib.lines as mlines
 
 from discopop_explorer.aliases.LineID import LineID
 from discopop_explorer.aliases.MemoryRegion import MemoryRegion
@@ -106,8 +104,6 @@ else:
     # no display available (e.g. headless server via ssh): avoid an interactive
     # backend, which would crash as soon as a figure is created
     matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # type: ignore
-from matplotlib.patches import Rectangle
 
 from discopop_explorer.classes.PEGraph.FunctionNode import FunctionNode
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
@@ -761,7 +757,7 @@ class TaskGraph(object):  # type: ignore[misc]
 
     #     axis.legend(
     #         loc="upper left", handles=[black_line, red_line, blue_line, green_line]
-    #     )  # labels=["control", "data", "control + data", "imaginary"], labelcolor=["black", "red", "blue", "green"], )
+    #     )  # labels=["control", "data", "control + data", "imaginary"], labelcolor=["black", "red", "blue", "green"],)
 
     # def plot_context_debug_graph(self, axis: Axes) -> None:
     #     logger.info("Plotting context debug graph...")
@@ -1509,20 +1505,20 @@ class TaskGraph(object):  # type: ignore[misc]
             added_copies: Set[TGNode] = set()  # do not allow the re-copying of copies
             already_considered: Set[TGNode] = set()  # do not allo the re-copying of nodes
             modification_found = True
-            # plotting progress
-            if plot_progress:
-                original_descendants = self.get_descendants(function_node)
-                # Depreacted
-                # self.update_plot(self.graph.subgraph(original_descendants))
-                original_start_iteration_nodes = [
-                    cast(TGNode, d) for d in original_descendants if isinstance(d, TGStartIterationNode)
-                ]
-                original_end_iteration_nodes = [
-                    cast(TGNode, d) for d in original_descendants if isinstance(d, TGEndIterationNode)
-                ]
-                # Deprecated
-                # self.update_plot_node_color(original_start_iteration_nodes, color="orange")
-                # self.update_plot_node_color(original_end_iteration_nodes, color="orange")
+            # Depreacted
+            # # plotting progress
+            # if plot_progress:
+            # original_descendants = self.get_descendants(function_node)
+            # self.update_plot(self.graph.subgraph(original_descendants))
+            # original_start_iteration_nodes = [
+            #     cast(TGNode, d) for d in original_descendants if isinstance(d, TGStartIterationNode)
+            # ]
+            # original_end_iteration_nodes = [
+            #     cast(TGNode, d) for d in original_descendants if isinstance(d, TGEndIterationNode)
+            # ]
+            # Deprecated
+            # self.update_plot_node_color(original_start_iteration_nodes, color="orange")
+            # self.update_plot_node_color(original_end_iteration_nodes, color="orange")
 
             # retry duplication of loop iterations until each iteration in the function is followied by a duplicate
             # multiple tries are necessary, as every occurence of a loop needs to be duplicated

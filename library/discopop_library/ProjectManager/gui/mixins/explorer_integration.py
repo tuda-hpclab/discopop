@@ -8,7 +8,6 @@
 
 import logging
 import queue
-import sys
 import tkinter as tk
 from tkinter import scrolledtext, ttk
 from typing import Any, Callable, Dict, List, Optional
@@ -597,7 +596,9 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
     #     output_callback("Configuration:\n")
     #     output_callback(f"  Patterns: {enable_patterns}\n")
     #     output_callback(f"  Threads: {jobs_value}\n")
-    #     output_callback(f"  Dependency data: {NO_STATES_DETECTION_MODE if ignore_states else DEFAULT_DETECTION_MODE}\n")
+    #     output_callback(
+    #         f"  Dependency data: {NO_STATES_DETECTION_MODE if ignore_states else DEFAULT_DETECTION_MODE}\n"
+    #     )
     #     output_callback("  Graph visualization: enabled\n\n")
 
     #     # discard widgets from a previous visualized run; WithSidebar always builds
