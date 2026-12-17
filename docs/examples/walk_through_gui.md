@@ -105,7 +105,9 @@ Open the stage **Pattern Detection**. It is enabled after profiling data exists 
 - **Pattern Types**: `reduction` and `doall` are selected, `task` (experimental) is not.
 - **Threads**: `auto` or a number.
 - In "Advanced", **Dependency Data**: "default (full states)" or "no_states (states ignored)".
-- In "Advanced", "Show graph visualization" runs the explorer with `--visualize`, which opens the graphs in a window of its own; the GUI stays responsive meanwhile. (The Tk version runs the explorer inside the GUI instead and shows the graphs on the sub-tab "Graph Visualization".)
+- In "Advanced", "Dump GUI data" runs the explorer with `--gui-dump`, which writes TaskGraph data under `.discopop/explorer/dumps/task_graph/`. The Explorer does not display graphs; load a dump in `discopop-gui` to render it.
+<!-- Deprecated -->
+<!-- - In "Advanced", "Dump GUI data" runs the explorer with `--gui-dump`, which writes TaskGraph data under `.discopop/explorer/dumps/task_graph/`. The Explorer does not display graphs; load a dump in `discopop-gui` to render it. -->
 
 The card "Profiling run" names the profiling run the detection reads (or says that the data is not a kept run, e.g. because the program was profiled in place); "Choose another run" lists the profiling runs and uses the selected one. Click "Run Pattern Detection". The output of the [explorer](../tools/Explorer.md) appears in the output pane. Afterwards the stage shows the suggestions as a table with the columns ID, Type, Location, Function, Hotness and Pragma (the chip shows their number, or "No suggestions found"). Select a row to see its details and its patch with the changes highlighted on the right. For the example you see suggestion 0 (`#pragma omp parallel for firstprivate(N)`) and 1 (`... reduction(+:sum)`). You can edit a patch and save it with "Save File" in the window "Browse Parallelization Suggestions" (opened with "Browse / Edit →"). "Open in VSCode" opens the source file of the selected suggestion; "Show suggestions in VSCode" in the "⋯" menu opens the project in VS Code for the [extension](walk_through_vscode.md).
 

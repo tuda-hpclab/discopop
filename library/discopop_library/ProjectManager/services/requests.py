@@ -23,8 +23,12 @@ class ExplorerRequest:
     enable_patterns: str
     jobs: str
     ignore_dependency_states: bool
-    # open the explorer's own graph visualizer (``--visualize``); the Tk GUI runs a visualized run in-process instead
-    visualize: bool = False
+    # write task-graph dumps for rendering by discopop-gui (``--gui-dump``)
+    gui_dump: bool = False
+    # Deprecated
+    # # open the explorer's own graph visualizer (``--visualize``); the Tk GUI runs a visualized run in-process instead
+    # visualize: bool = False
+
     # also write explorer/unsure_suggestions.json (``--unsure-suggestions``), the input of the blocker resolution
     unsure_suggestions: bool = False
 

@@ -8,6 +8,7 @@
 
 import copy
 from collections import deque
+import json
 import os
 from pathlib import Path
 import re
@@ -31,10 +32,9 @@ from typing import (
 )
 import warnings
 import networkx as nx  # type: ignore
+import jsonpickle  # type: ignore
 import matplotlib
-from matplotlib.axes import Axes
 from networkx import Graph
-import matplotlib.lines as mlines
 
 from discopop_explorer.aliases.LineID import LineID
 from discopop_explorer.aliases.MemoryRegion import MemoryRegion
@@ -104,8 +104,6 @@ else:
     # no display available (e.g. headless server via ssh): avoid an interactive
     # backend, which would crash as soon as a figure is created
     matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # type: ignore
-from matplotlib.patches import Rectangle
 
 from discopop_explorer.classes.PEGraph.FunctionNode import FunctionNode
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
@@ -121,22 +119,23 @@ from discopop_explorer.classes.TaskGraph.TGNode import TGNode
 from discopop_explorer.enums.NodeType import NodeType
 from discopop_explorer.functions.PEGraph.queries.nodes import all_nodes
 
-try:
-    from discopop_gui.Enums.EdgeType import EdgeType as TreeEdgeType
-    from discopop_gui.Extendables.Plottable import Plottable
-    from discopop_gui.Visualizers.Base import Base as Visualizer
-    from discopop_gui.Objects.Frames.CanvasViewerWithTrees import CanvasViewerWithTrees
-except (ImportError, ModuleNotFoundError):
+# Deprecated
+# try:
+#     from discopop_gui.Enums.EdgeType import EdgeType as TreeEdgeType
+#     from discopop_gui.Extendables.Plottable import Plottable
+#     from discopop_gui.Visualizers.Base import Base as Visualizer
+#     from discopop_gui.Objects.Frames.CanvasViewerWithTrees import CanvasViewerWithTrees
+# except (ImportError, ModuleNotFoundError):
 
-    class Plottable:  # type: ignore[no-redef]
-        def __init__(self, visualizer: object = None) -> None:
-            pass
+#     class Plottable:  # type: ignore[no-redef]
+#         def __init__(self, visualizer: object = None) -> None:
+#             pass
 
-        def plottable(self) -> bool:
-            return False
+#         def plottable(self) -> bool:
+#             return False
 
-    Visualizer = object  # type: ignore[assignment, misc]
-    CanvasViewerWithTrees = object  # type: ignore[assignment, misc]
+#     Visualizer = object  # type: ignore[assignment, misc]
+#     CanvasViewerWithTrees = object  # type: ignore[assignment, misc]
 
 logger = logging.getLogger("Explorer")
 
@@ -239,9 +238,12 @@ def _instruction_id(location: str) -> Optional[int]:
     return int(location) if location.isdigit() else None
 
 
-class TaskGraph(Plottable, object):  # type: ignore[misc]
+class TaskGraph(object):  # type: ignore[misc]
+    # Deprecated
+    # class TaskGraph(Plottable, object):  # type: ignore[misc]
     pet: PEGraphX
     graph: nx.MultiDiGraph
+    dot_discopop_path: Optional[Path] = None
     # class-level default so instances created without __init__ (e.g. the test
     # fixtures, which bypass it) still read as "states are interpreted"
     ignore_dependency_states: bool = False
@@ -301,13 +303,17 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
         pet: PEGraphX,
         dynamic_dependency_file: Optional[str] = None,
         static_dependency_file: Optional[str] = None,
-        visualizer: Visualizer | None = None,
+        # Deprecated
+        # visualizer: Visualizer | None = None,
         ignore_dependency_states: bool = False,
+        dot_discopop_path: Optional[str] = None,
     ) -> None:
-        super().__init__(visualizer)
+        # Deprecated
+        # super().__init__(visualizer)
 
         self.pet = pet
         self.graph = nx.MultiDiGraph()
+        self.dot_discopop_path = Path(dot_discopop_path) if dot_discopop_path is not None else None
         self.ignore_dependency_states = ignore_dependency_states
         # kept for map_dynamic_dependency_records (side effect export)
         self.dynamic_dependency_file = dynamic_dependency_file
@@ -404,6 +410,75 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
             return
         self.graph.add_edge(source, target)
 
+    def get_work_context_labels(self) -> Dict[int, str]:
+        return {
+            context.creation_index: context.get_label_with_defined_vars(self.pet)
+            for context in self.contexts
+            if isinstance(context, WorkContext)
+        }
+
+    def serialize(self, full: bool) -> Dict[str, Union[bool, str]]:
+        data: Union[TaskGraph, Dict[str, Any]]
+
+        if full:
+            data = self
+        else:
+            positions = self.quick_layout(self.graph)
+
+            data = {
+                "graph": self.graph,
+                "positions": positions,
+                "contexts": self.contexts,
+                "work_context_labels": self.get_work_context_labels(),
+            }
+
+        return {
+            "parse_type": "graph",
+            "full": full,
+            "type": "task_graph",
+            "data": cast(str, jsonpickle.encode(data, keys=True)),
+        }
+
+    def dump(self, full: bool) -> Path:
+        if self.dot_discopop_path is None:
+            raise RuntimeError("Cannot dump TaskGraph: .discopop path was not provided.")
+
+        dot_discopop = self.dot_discopop_path
+
+        if not dot_discopop.is_dir():
+            raise NotADirectoryError(
+                f"Cannot dump TaskGraph: .discopop path is not an existing directory: {dot_discopop}"
+            )
+
+        dump_directory = dot_discopop
+
+        for directory_name in ("explorer", "dumps", "task_graph"):
+            dump_directory = dump_directory / directory_name
+            dump_directory.mkdir(exist_ok=True)
+
+            if not dump_directory.is_dir():
+                raise NotADirectoryError(f"Cannot create TaskGraph dump directory: {dump_directory}")
+
+        numbered_file_pattern = re.compile(r"a_(\d+)(?:\.json)?$")
+
+        existing_numbers = {
+            int(match.group(1))
+            for entry in dump_directory.iterdir()
+            if (match := numbered_file_pattern.fullmatch(entry.name)) is not None
+        }
+
+        next_number = 0
+
+        while next_number in existing_numbers:
+            next_number += 1
+
+        dump_file = dump_directory / f"a_{next_number}.json"
+
+        with dump_file.open("x", encoding="utf-8") as file:
+            json.dump(self.serialize(full), file, indent=4)
+
+        return dump_file
+
     def __get_next_level(self) -> LevelIndex:
         buffer = self.current_level
         self.current_level += 1
@@ -417,12 +492,6 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
         buffer = self.current_position[self.current_level]
         self.current_position[self.current_level] += 1
         return buffer
-
-    def plot(self, highlight_nodes: Optional[List[TGNode]] = None) -> None:
-        ax = plt.gca()  # type: ignore[attr-defined]
-        self.update_plot(ax, self.graph, highlight_nodes=highlight_nodes)
-        print("Waiting for user to close the Window...")
-        plt.show()
 
     def quick_layout(self, subgraph: Optional[Graph] = None) -> Dict[TGNode, Tuple[float, float]]:
         logger.info("----> generating quick layout...")
@@ -463,303 +532,311 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
                     queue.append((target, current_level + 1))
         return positions
 
-    def update_plot(
-        self, axis: Axes, subgraph: Optional[Graph] = None, highlight_nodes: Optional[List[TGNode]] = None
-    ) -> None:
-        logger.info("Plotting..")
-        if subgraph is None:
-            graph = self.graph
-        else:
-            graph = subgraph
-        #         signal.signal(signal.SIGINT, signal.SIG_DFL)
+    # Deprecated and moved to GUI
 
-        # TODO implement custon positioning for cases where only contexts are printed
-        logger.info("---> generating layout...")
-        # positions = nx.nx_pydot.pydot_layout(graph, prog="dot")
-        positions = self.quick_layout(graph)
-        logger.info("--->    Done.")
+    # def plot(self, highlight_nodes: Optional[List[TGNode]] = None) -> None:
+    #     ax = plt.gca()  # type: ignore[attr-defined]
+    #     self.update_plot(ax, self.graph, highlight_nodes=highlight_nodes)
+    #     print("Waiting for user to close the Window...")
+    #     plt.show()
 
-        # draw context patches
-        min_patch_width = 1.0
+    # def update_plot(
+    #     self, axis: Axes, subgraph: Optional[Graph] = None, highlight_nodes: Optional[List[TGNode]] = None
+    # ) -> None:
+    #     logger.info("Plotting..")
+    #     if subgraph is None:
+    #         graph = self.graph
+    #     else:
+    #         graph = subgraph
+    #     #         signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-        ax = axis
+    #     # TODO implement custon positioning for cases where only contexts are printed
+    #     logger.info("---> generating layout...")
+    #     # positions = nx.nx_pydot.pydot_layout(graph, prog="dot")
+    #     positions = self.quick_layout(graph)
+    #     logger.info("--->    Done.")
 
-        for ctx in self.contexts:
-            # calculate bounding box
-            x_min = None
-            x_max = None
-            y_min = None
-            y_max = None
-            for ctx_node in ctx.get_contained_nodes(inclusive=True):
-                if not graph.has_node(ctx_node):  # in case subgraphs are plotted
-                    continue
-                x, y = positions[ctx_node]
-                if x_min is None:
-                    x_min = x
-                else:
-                    x_min = min(x_min, x)
-                if x_max is None:
-                    x_max = x
-                else:
-                    x_max = max(x_max, x)
-                if y_min is None:
-                    y_min = y
-                else:
-                    y_min = min(y_min, y)
-                if y_max is None:
-                    y_max = y
-                else:
-                    y_max = max(y_max, y)
+    #     # draw context patches
+    #     min_patch_width = 1.0
 
-            if x_min is None:
-                continue
-            if x_max is None:
-                continue
-            if y_min is None:
-                continue
-            if y_max is None:
-                continue
+    #     ax = axis
 
-            # draw bounding box
-            x_span = x_max - x_min
-            y_span = y_max - y_min
+    #     for ctx in self.contexts:
+    #         # calculate bounding box
+    #         x_min = None
+    #         x_max = None
+    #         y_min = None
+    #         y_max = None
+    #         for ctx_node in ctx.get_contained_nodes(inclusive=True):
+    #             if not graph.has_node(ctx_node):  # in case subgraphs are plotted
+    #                 continue
+    #             x, y = positions[ctx_node]
+    #             if x_min is None:
+    #                 x_min = x
+    #             else:
+    #                 x_min = min(x_min, x)
+    #             if x_max is None:
+    #                 x_max = x
+    #             else:
+    #                 x_max = max(x_max, x)
+    #             if y_min is None:
+    #                 y_min = y
+    #             else:
+    #                 y_min = min(y_min, y)
+    #             if y_max is None:
+    #                 y_max = y
+    #             else:
+    #                 y_max = max(y_max, y)
 
-            # force minimum x_span
-            if x_span < min_patch_width:
-                difference = min_patch_width - x_span
-                x_span = min_patch_width
-                x_min = x_min - (difference / 2)
+    #         if x_min is None:
+    #             continue
+    #         if x_max is None:
+    #             continue
+    #         if y_min is None:
+    #             continue
+    #         if y_max is None:
+    #             continue
 
-            axis.add_patch(  # type: ignore
-                Rectangle(
-                    (x_min, y_min),
-                    width=x_span,
-                    height=y_span,
-                    linewidth=1,
-                    edgecolor=ctx.get_plot_border_color(),
-                    facecolor=ctx.get_plot_face_color(),
-                    alpha=ctx.get_plot_face_alpha(),
-                )
-            )
+    #         # draw bounding box
+    #         x_span = x_max - x_min
+    #         y_span = y_max - y_min
 
-        # TODO add option to show contexts only
-        # draw regular nodes
-        if highlight_nodes is None:
-            nx.draw_networkx_nodes(graph, positions, ax=ax)
-        else:
-            nx.draw_networkx_nodes(
-                graph, positions, nodelist=[n for n in graph.nodes() if n not in highlight_nodes], ax=ax
-            )
-        # draw highlighted nodes
-        if highlight_nodes is not None:
-            nx.draw_networkx_nodes(graph, positions, nodelist=highlight_nodes, node_color="red", ax=ax)
+    #         # force minimum x_span
+    #         if x_span < min_patch_width:
+    #             difference = min_patch_width - x_span
+    #             x_span = min_patch_width
+    #             x_min = x_min - (difference / 2)
 
-        # draw edges
-        nx.draw_networkx_edges(graph, positions, ax=ax)
+    #         axis.add_patch(  # type: ignore
+    #             Rectangle(
+    #                 (x_min, y_min),
+    #                 width=x_span,
+    #                 height=y_span,
+    #                 linewidth=1,
+    #                 edgecolor=ctx.get_plot_border_color(),
+    #                 facecolor=ctx.get_plot_face_color(),
+    #                 alpha=ctx.get_plot_face_alpha(),
+    #             )
+    #         )
 
-        # get node labels
-        labels = {}
-        for node in graph.nodes():
-            labels[node] = node.get_label()
-        nx.draw_networkx_labels(graph, positions, labels, font_size=7, ax=ax)
-        logger.info("---> showing...")
+    #     # TODO add option to show contexts only
+    #     # draw regular nodes
+    #     if highlight_nodes is None:
+    #         nx.draw_networkx_nodes(graph, positions, ax=ax)
+    #     else:
+    #         nx.draw_networkx_nodes(
+    #             graph, positions, nodelist=[n for n in graph.nodes() if n not in highlight_nodes], ax=ax
+    #         )
+    #     # draw highlighted nodes
+    #     if highlight_nodes is not None:
+    #         nx.draw_networkx_nodes(graph, positions, nodelist=highlight_nodes, node_color="red", ax=ax)
 
-        self.plotting_graph_buffer = graph
-        self.plotting_postions_buffer = positions
+    #     # draw edges
+    #     nx.draw_networkx_edges(graph, positions, ax=ax)
 
-        # plt.pause(0.01)
+    #     # get node labels
+    #     labels = {}
+    #     for node in graph.nodes():
+    #         labels[node] = node.get_label()
+    #     nx.draw_networkx_labels(graph, positions, labels, font_size=7, ax=ax)
+    #     logger.info("---> showing...")
 
-    def update_plot_node_color(self, nodes: List[TGNode], color: str) -> None:
-        nx.draw_networkx_nodes(
-            self.plotting_graph_buffer, self.plotting_postions_buffer, nodelist=nodes, node_color=color
-        )
+    #     self.plotting_graph_buffer = graph
+    #     self.plotting_postions_buffer = positions
 
-    def plot_context_graph(self, axis: Axes) -> None:
-        logger.info("Plotting context graph...")
+    #     # plt.pause(0.01)
 
-        ctx_graph = nx.MultiDiGraph()
-        for ctx in self.contexts:
-            ctx_graph.add_node(ctx)
-        # add contained edges for positioning
-        for ctx in self.contexts:
-            for contained_ctx in ctx.contained_contexts:
-                ctx_graph.add_edge(ctx, contained_ctx)
-        # add successor edges for positioning
-        for ctx in self.contexts:
-            if ctx.successor is not None:
-                ctx_graph.add_edge(ctx, ctx.successor)
-        # calculate layout
-        positions = nx.nx_pydot.pydot_layout(ctx_graph, prog="dot")
-        # remove successor edges for plotting contained edges
-        for ctx in self.contexts:
-            if ctx.successor is not None:
-                ctx_graph.remove_edge(ctx, ctx.successor)
-        # draw nodes
-        node_colors = [ctx.get_plot_face_color() for ctx in self.contexts]
-        nx.draw_networkx_nodes(ctx_graph, positions, nodelist=self.contexts, node_color=node_colors, ax=axis)
-        # draw contained edges
-        nx.draw_networkx_edges(ctx_graph, positions, ax=axis)
-        # remove contained edges
-        to_be_removed: List[Tuple[Any, Any]] = []
-        for edge in ctx_graph.edges:
-            to_be_removed.append(edge)
-        for tbr in to_be_removed:
-            ctx_graph.remove_edge(tbr[0], tbr[1])
-        # draw successor edges
-        for ctx in self.contexts:
-            if ctx.successor is not None:
-                ctx_graph.add_edge(ctx, ctx.successor)
-        nx.draw_networkx_edges(ctx_graph, positions, edge_color="green", ax=axis)
-        # remove successor edges
-        to_be_removed = []
-        for edge in ctx_graph.edges:
-            to_be_removed.append(edge)
-        for tbr in to_be_removed:
-            ctx_graph.remove_edge(tbr[0], tbr[1])
-        # draw static dependency edges
-        for ctx in self.contexts:
-            targets: Set[Any] = set()
-            for outgoing_dependency in ctx.outgoing_dependencies:
-                if outgoing_dependency[1].origin == DepOrigin.STATIC_ANALYSIS:
-                    targets.add(outgoing_dependency[0])
-                if outgoing_dependency[1].origin is None:
-                    raise ValueError("HERE")
-            for target in targets:
-                ctx_graph.add_edge(ctx, target)
-        nx.draw_networkx_edges(
-            ctx_graph,
-            positions,
-            edge_color="blue",
-            ax=axis,
-            connectionstyle="arc3,rad=0.3",
-        )
-        # remove dependency edges
-        to_be_removed = []
-        for edge in ctx_graph.edges:
-            to_be_removed.append(edge)
-        for tbr in to_be_removed:
-            ctx_graph.remove_edge(tbr[0], tbr[1])
-        # draw dynamic dependency edges
-        for ctx in self.contexts:
-            targets_dyn: Set[Any] = set()
-            for outgoing_dependency in ctx.outgoing_dependencies:
-                if outgoing_dependency[1].origin == DepOrigin.DYNAMIC_ANALYSIS:
-                    targets.add(outgoing_dependency[0])
-                if outgoing_dependency[1].origin is None:
-                    raise ValueError("HERE")
-            for target in targets_dyn:
-                ctx_graph.add_edge(ctx, target)
-        nx.draw_networkx_edges(
-            ctx_graph,
-            positions,
-            edge_color="red",
-            ax=axis,
-            connectionstyle="arc3,rad=0.2",
-        )
+    # def update_plot_node_color(self, nodes: List[TGNode], color: str) -> None:
+    #     nx.draw_networkx_nodes(
+    #         self.plotting_graph_buffer, self.plotting_postions_buffer, nodelist=nodes, node_color=color
+    #     )
 
-        # draw labels
-        labels: Dict[Any, str] = {}
-        for ctx in self.contexts:
-            if isinstance(ctx, WorkContext):
-                labels[ctx] = ctx.get_label_with_defined_vars(self.pet)
-            else:
-                labels[ctx] = ctx.get_label()
-        nx.draw_networkx_labels(ctx_graph, positions, labels, font_size=7, ax=axis)
+    # def plot_context_graph(self, axis: Axes) -> None:
+    #     logger.info("Plotting context graph...")
 
-        # define legend
-        black_line = mlines.Line2D([], [], color="black", markersize=15, label="contained")  # marker='*',
-        red_line = mlines.Line2D([], [], color="red", markersize=15, label="dynamic dep")  # marker='*',
-        blue_line = mlines.Line2D([], [], color="blue", markersize=15, label="static dep")  # marker='*',
-        green_line = mlines.Line2D(
-            [],
-            [],
-            color="green",
-            markersize=15,
-            label="successor",
-        )  # marker='*',
+    #     ctx_graph = nx.MultiDiGraph()
+    #     for ctx in self.contexts:
+    #         ctx_graph.add_node(ctx)
+    #     # add contained edges for positioning
+    #     for ctx in self.contexts:
+    #         for contained_ctx in ctx.contained_contexts:
+    #             ctx_graph.add_edge(ctx, contained_ctx)
+    #     # add successor edges for positioning
+    #     for ctx in self.contexts:
+    #         if ctx.successor is not None:
+    #             ctx_graph.add_edge(ctx, ctx.successor)
+    #     # calculate layout
+    #     positions = nx.nx_pydot.pydot_layout(ctx_graph, prog="dot")
+    #     # remove successor edges for plotting contained edges
+    #     for ctx in self.contexts:
+    #         if ctx.successor is not None:
+    #             ctx_graph.remove_edge(ctx, ctx.successor)
+    #     # draw nodes
+    #     node_colors = [ctx.get_plot_face_color() for ctx in self.contexts]
+    #     nx.draw_networkx_nodes(ctx_graph, positions, nodelist=self.contexts, node_color=node_colors, ax=axis)
+    #     # draw contained edges
+    #     nx.draw_networkx_edges(ctx_graph, positions, ax=axis)
+    #     # remove contained edges
+    #     to_be_removed: List[Tuple[Any, Any]] = []
+    #     for edge in ctx_graph.edges:
+    #         to_be_removed.append(edge)
+    #     for tbr in to_be_removed:
+    #         ctx_graph.remove_edge(tbr[0], tbr[1])
+    #     # draw successor edges
+    #     for ctx in self.contexts:
+    #         if ctx.successor is not None:
+    #             ctx_graph.add_edge(ctx, ctx.successor)
+    #     nx.draw_networkx_edges(ctx_graph, positions, edge_color="green", ax=axis)
+    #     # remove successor edges
+    #     to_be_removed = []
+    #     for edge in ctx_graph.edges:
+    #         to_be_removed.append(edge)
+    #     for tbr in to_be_removed:
+    #         ctx_graph.remove_edge(tbr[0], tbr[1])
+    #     # draw static dependency edges
+    #     for ctx in self.contexts:
+    #         targets: Set[Any] = set()
+    #         for outgoing_dependency in ctx.outgoing_dependencies:
+    #             if outgoing_dependency[1].origin == DepOrigin.STATIC_ANALYSIS:
+    #                 targets.add(outgoing_dependency[0])
+    #             if outgoing_dependency[1].origin is None:
+    #                 raise ValueError("HERE")
+    #         for target in targets:
+    #             ctx_graph.add_edge(ctx, target)
+    #     nx.draw_networkx_edges(
+    #         ctx_graph,
+    #         positions,
+    #         edge_color="blue",
+    #         ax=axis,
+    #         connectionstyle="arc3,rad=0.3",
+    #     )
+    #     # remove dependency edges
+    #     to_be_removed = []
+    #     for edge in ctx_graph.edges:
+    #         to_be_removed.append(edge)
+    #     for tbr in to_be_removed:
+    #         ctx_graph.remove_edge(tbr[0], tbr[1])
+    #     # draw dynamic dependency edges
+    #     for ctx in self.contexts:
+    #         targets_dyn: Set[Any] = set()
+    #         for outgoing_dependency in ctx.outgoing_dependencies:
+    #             if outgoing_dependency[1].origin == DepOrigin.DYNAMIC_ANALYSIS:
+    #                 targets.add(outgoing_dependency[0])
+    #             if outgoing_dependency[1].origin is None:
+    #                 raise ValueError("HERE")
+    #         for target in targets_dyn:
+    #             ctx_graph.add_edge(ctx, target)
+    #     nx.draw_networkx_edges(
+    #         ctx_graph,
+    #         positions,
+    #         edge_color="red",
+    #         ax=axis,
+    #         connectionstyle="arc3,rad=0.2",
+    #     )
 
-        axis.legend(
-            loc="upper left", handles=[black_line, red_line, blue_line, green_line]
-        )  # labels=["control", "data", "control + data", "imaginary"], labelcolor=["black", "red", "blue", "green"], )
+    #     # draw labels
+    #     labels: Dict[Any, str] = {}
+    #     for ctx in self.contexts:
+    #         if isinstance(ctx, WorkContext):
+    #             labels[ctx] = ctx.get_label_with_defined_vars(self.pet)
+    #         else:
+    #             labels[ctx] = ctx.get_label()
+    #     nx.draw_networkx_labels(ctx_graph, positions, labels, font_size=7, ax=axis)
 
-    def plot_context_debug_graph(self, axis: Axes) -> None:
-        logger.info("Plotting context debug graph...")
+    #     # define legend
+    #     black_line = mlines.Line2D([], [], color="black", markersize=15, label="contained")  # marker='*',
+    #     red_line = mlines.Line2D([], [], color="red", markersize=15, label="dynamic dep")  # marker='*',
+    #     blue_line = mlines.Line2D([], [], color="blue", markersize=15, label="static dep")  # marker='*',
+    #     green_line = mlines.Line2D(
+    #         [],
+    #         [],
+    #         color="green",
+    #         markersize=15,
+    #         label="successor",
+    #     )  # marker='*',
 
-        ctx_graph = nx.MultiDiGraph()
-        for ctx in self.contexts:
-            ctx_graph.add_node(ctx)
-            for ctx_cont_node in ctx.contained_nodes:
-                ctx_graph.add_node(ctx_cont_node)
-        # add contained edges for positioning
-        for ctx in self.contexts:
-            for contained_ctx in ctx.contained_contexts:
-                ctx_graph.add_edge(ctx, contained_ctx)
-            for ctx_cont_node in ctx.contained_nodes:
-                ctx_graph.add_edge(ctx, ctx_cont_node)
-        # calculate layout
-        positions = nx.nx_pydot.pydot_layout(ctx_graph, prog="dot")
-        # draw nodes
-        nx.draw_networkx_nodes(ctx_graph, positions, nodelist=self.contexts, node_color="orange", ax=axis)
-        nx.draw_networkx_nodes(
-            ctx_graph,
-            positions,
-            nodelist=[n for n in ctx_graph.nodes if n not in self.contexts],
-            node_color="cyan",
-            ax=axis,
-        )
-        # draw contained edges
-        nx.draw_networkx_edges(ctx_graph, positions, ax=axis)
-        # draw dependency edges
-        tbr = []
-        for edge in ctx_graph.edges:
-            tbr.append(edge)
-        for edge in tbr:
-            ctx_graph.remove_edge(edge[0], edge[1])
-        for ctx in self.contexts:
-            for deps in ctx.outgoing_dependencies:
-                ctx_graph.add_edge(ctx, deps[0])
-        nx.draw_networkx_edges(ctx_graph, positions, edge_color="red", ax=axis)
-        # draw labels
-        labels = {}
-        for node in ctx_graph.nodes:
-            labels[node] = node.get_label()
-        nx.draw_networkx_labels(ctx_graph, positions, labels, font_size=7, ax=axis)
+    #     axis.legend(
+    #         loc="upper left", handles=[black_line, red_line, blue_line, green_line]
+    #     )  # labels=["control", "data", "control + data", "imaginary"], labelcolor=["black", "red", "blue", "green"],)
 
-    def new_plot_context_debug_graph(self, canvas: CanvasViewerWithTrees) -> None:
-        logger.info("Plotting context debug graph...")
+    # def plot_context_debug_graph(self, axis: Axes) -> None:
+    #     logger.info("Plotting context debug graph...")
 
-        ctx_graph = nx.MultiDiGraph()
+    #     ctx_graph = nx.MultiDiGraph()
+    #     for ctx in self.contexts:
+    #         ctx_graph.add_node(ctx)
+    #         for ctx_cont_node in ctx.contained_nodes:
+    #             ctx_graph.add_node(ctx_cont_node)
+    #     # add contained edges for positioning
+    #     for ctx in self.contexts:
+    #         for contained_ctx in ctx.contained_contexts:
+    #             ctx_graph.add_edge(ctx, contained_ctx)
+    #         for ctx_cont_node in ctx.contained_nodes:
+    #             ctx_graph.add_edge(ctx, ctx_cont_node)
+    #     # calculate layout
+    #     positions = nx.nx_pydot.pydot_layout(ctx_graph, prog="dot")
+    #     # draw nodes
+    #     nx.draw_networkx_nodes(ctx_graph, positions, nodelist=self.contexts, node_color="orange", ax=axis)
+    #     nx.draw_networkx_nodes(
+    #         ctx_graph,
+    #         positions,
+    #         nodelist=[n for n in ctx_graph.nodes if n not in self.contexts],
+    #         node_color="cyan",
+    #         ax=axis,
+    #     )
+    #     # draw contained edges
+    #     nx.draw_networkx_edges(ctx_graph, positions, ax=axis)
+    #     # draw dependency edges
+    #     tbr = []
+    #     for edge in ctx_graph.edges:
+    #         tbr.append(edge)
+    #     for edge in tbr:
+    #         ctx_graph.remove_edge(edge[0], edge[1])
+    #     for ctx in self.contexts:
+    #         for deps in ctx.outgoing_dependencies:
+    #             ctx_graph.add_edge(ctx, deps[0])
+    #     nx.draw_networkx_edges(ctx_graph, positions, edge_color="red", ax=axis)
+    #     # draw labels
+    #     labels = {}
+    #     for node in ctx_graph.nodes:
+    #         labels[node] = node.get_label()
+    #     nx.draw_networkx_labels(ctx_graph, positions, labels, font_size=7, ax=axis)
 
-        for ctx in self.contexts:
-            ctx_graph.add_node(ctx)
+    # def new_plot_context_debug_graph(self, canvas: CanvasViewerWithTrees) -> None:
+    #     logger.info("Plotting context debug graph...")
 
-            for node in ctx.contained_nodes:
-                ctx_graph.add_node(node)
+    #     ctx_graph = nx.MultiDiGraph()
 
-        for ctx in self.contexts:
-            for contained_ctx in ctx.contained_contexts:
-                ctx_graph.add_edge(
-                    ctx,
-                    contained_ctx,
-                    edge_type=TreeEdgeType.MAIN,
-                )
+    #     for ctx in self.contexts:
+    #         ctx_graph.add_node(ctx)
 
-            for node in ctx.contained_nodes:
-                ctx_graph.add_edge(
-                    ctx,
-                    node,
-                    edge_type=TreeEdgeType.MAIN,
-                )
+    #         for node in ctx.contained_nodes:
+    #             ctx_graph.add_node(node)
 
-        for ctx in self.contexts:
-            for dep in ctx.outgoing_dependencies:
-                ctx_graph.add_edge(
-                    ctx,
-                    dep[0],
-                    edge_type=TreeEdgeType.DEPENDENCY,
-                )
+    #     for ctx in self.contexts:
+    #         for contained_ctx in ctx.contained_contexts:
+    #             ctx_graph.add_edge(
+    #                 ctx,
+    #                 contained_ctx,
+    #                 edge_type=TreeEdgeType.MAIN,
+    #             )
 
-        canvas.build_initial(ctx_graph)
+    #         for node in ctx.contained_nodes:
+    #             ctx_graph.add_edge(
+    #                 ctx,
+    #                 node,
+    #                 edge_type=TreeEdgeType.MAIN,
+    #             )
+
+    #     for ctx in self.contexts:
+    #         for dep in ctx.outgoing_dependencies:
+    #             ctx_graph.add_edge(
+    #                 ctx,
+    #                 dep[0],
+    #                 edge_type=TreeEdgeType.DEPENDENCY,
+    #             )
+
+    #     canvas.build_initial(ctx_graph)
 
     def __get_or_insert_TGNode(self, pet_node_id: PETNodeID, level: LevelIndex, position: PositionIndex) -> TGNode:
         if pet_node_id is not None:
@@ -1347,15 +1424,15 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
                             continue
                         # found problematic loop
                         warn("Invalid edges: " + str([(e[0].get_label(), e[1].get_label()) for e in invalid_edges]))
-
+                        # Deprecated
                         # show problematic loop
-                        if plot_problematic_loops:
-                            ax = plt.gca()  # type: ignore[attr-defined]
-                            self.update_plot(
-                                ax,
-                                subgraph=nx.subgraph(self.graph, descendants),
-                                highlight_nodes=[e[1] for e in invalid_edges],
-                            )
+                        # if plot_problematic_loops:
+                        #     ax = plt.gca() # type: ignore[attr-defined]
+                        #     self.update_plot(
+                        #         ax,
+                        #         subgraph=nx.subgraph(self.graph, descendants),
+                        #         highlight_nodes=[e[1] for e in invalid_edges],
+                        #     )
 
                         # issue warningn and delete problematic edges
                         loop_position_string = (
@@ -1428,18 +1505,20 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
             added_copies: Set[TGNode] = set()  # do not allow the re-copying of copies
             already_considered: Set[TGNode] = set()  # do not allo the re-copying of nodes
             modification_found = True
-            # plotting progress
-            if plot_progress:
-                original_descendants = self.get_descendants(function_node)
-                self.update_plot(self.graph.subgraph(original_descendants))
-                original_start_iteration_nodes = [
-                    cast(TGNode, d) for d in original_descendants if isinstance(d, TGStartIterationNode)
-                ]
-                original_end_iteration_nodes = [
-                    cast(TGNode, d) for d in original_descendants if isinstance(d, TGEndIterationNode)
-                ]
-                self.update_plot_node_color(original_start_iteration_nodes, color="orange")
-                self.update_plot_node_color(original_end_iteration_nodes, color="orange")
+            # Depreacted
+            # # plotting progress
+            # if plot_progress:
+            # original_descendants = self.get_descendants(function_node)
+            # self.update_plot(self.graph.subgraph(original_descendants))
+            # original_start_iteration_nodes = [
+            #     cast(TGNode, d) for d in original_descendants if isinstance(d, TGStartIterationNode)
+            # ]
+            # original_end_iteration_nodes = [
+            #     cast(TGNode, d) for d in original_descendants if isinstance(d, TGEndIterationNode)
+            # ]
+            # Deprecated
+            # self.update_plot_node_color(original_start_iteration_nodes, color="orange")
+            # self.update_plot_node_color(original_end_iteration_nodes, color="orange")
 
             # retry duplication of loop iterations until each iteration in the function is followied by a duplicate
             # multiple tries are necessary, as every occurence of a loop needs to be duplicated
@@ -1447,9 +1526,10 @@ class TaskGraph(Plottable, object):  # type: ignore[misc]
                 modification_found = False
                 logger.info("--> " + function_node.get_label())
                 descendants = self.get_descendants(function_node)
+                # Deprecated
                 # plotting progress
-                if plot_progress:
-                    self.update_plot_node_color([n for n in original_descendants if n in already_considered], "green")
+                # if plot_progress:
+                #     self.update_plot_node_color([n for n in original_descendants if n in already_considered], "green")
 
                 start_iteration_nodes = [
                     d

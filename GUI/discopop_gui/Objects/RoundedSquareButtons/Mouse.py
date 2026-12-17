@@ -9,7 +9,7 @@
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QBrush, QPainter, QPen, QPolygonF
 
-from discopop_gui.Objects.Canvases.RoundedSquareButtons.RoundedSquareButton import RoundedSquareButton
+from discopop_gui.Objects.RoundedSquareButtons.RoundedSquareButton import RoundedSquareButton
 
 
 class Mouse(RoundedSquareButton):

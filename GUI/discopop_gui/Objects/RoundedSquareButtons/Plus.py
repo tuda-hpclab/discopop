@@ -11,7 +11,7 @@ from typing import Any
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from discopop_gui.Objects.Canvases.RoundedSquareButtons.RoundedSquareButton import RoundedSquareButton
+from discopop_gui.Objects.RoundedSquareButtons.RoundedSquareButton import RoundedSquareButton
 
 
 class Plus(RoundedSquareButton):

@@ -183,7 +183,9 @@ The settings are cards:
 |---|---|
 | Hotspots | Shown while there are no hotspot results: a hint and **Go to Hotspots**. The Explorer restricts its analysis to the hot parts of the program when `Hotspots.json` exists. |
 | Detection | Pattern Types: `reduction` and `doall` (default); `task` is experimental. |
-| Advanced (collapsed) | Threads: worker processes of the Explorer (`-j`); `auto` = unlimited. *Blocker resolution*: record the unsure suggestions the Blocker Resolution stage needs (on by default). Dependency Data: `default (full states)` or `no_states (states ignored)`, i.e. `--ignore-dependency-states`. *Show graph visualization*: Tk version: runs the Explorer inside the GUI process and shows its graphs in the *Graph Visualization* tab; the window is unresponsive while it runs. Qt version: runs `discopop_explorer --visualize`, which shows the graphs in a window of its own (needs the package `discopop-gui`); the GUI stays responsive and *Stop* works. |
+| Advanced (collapsed) | Dependency Data: `default (full states)` or `no_states (states ignored)`, i.e. `--ignore-dependency-states`. *Dump GUI data*: passes `--gui-dump` to the Explorer, which saves TaskGraph data under `.discopop/explorer/dumps/task_graph/`. The Explorer does not render graphs or open a window; load a dump in `discopop-gui` to view it. Detection remains cancellable. |
+<!-- Deprecated -->
+<!-- | Advanced (collapsed) | Dependency Data: `default (full states)` or `no_states (states ignored)`, i.e. `--ignore-dependency-states`. *Show graph visualization*: Tk version: runs the Explorer inside the GUI process and shows its graphs in the *Graph Visualization* tab; the window is unresponsive while it runs. Qt version: runs `discopop_explorer --visualize`, which shows the graphs in a window of its own (needs the package `discopop-gui`); the GUI stays responsive and *Stop* works. | -->
 
 **Run Pattern Detection** (**■ Stop** while it runs) starts the detection. Below the table of suggestions, next to their number, **Browse / Edit Patches…** opens a window in which the patch files of the suggestions can be edited, and **Show Suggestions in VSCode** shows them in VS Code (the `code` command must be on your `PATH`).
 
@@ -293,7 +295,9 @@ The last stage writes suggestions into the **project sources**; everywhere else 
 |---|---|
 | Project Setup, Configuration Setup, Profiling, Execute, Report | The code of [`discopop_project_manager`](Project_manager.md) (in the GUI process) |
 | Hotspots | The `hd` mode of the project manager, then `discopop_hotspot_analyzer` |
-| Pattern Detection | `discopop_explorer` (subprocess; in the Tk version in process with graph visualization) |
+| Pattern Detection | `discopop_explorer` (subprocess; optionally writes GUI-loadable TaskGraph dumps with `--gui-dump`) |
+<!-- Deprecated -->
+<!-- | Pattern Detection | `discopop_explorer` (subprocess; in the Tk version in process with graph visualization) | -->
 | Blocker Resolution | `python -m discopop_library.BlockerResolution` (`discopop_blocker_resolution`) as a subprocess; using and withdrawing approvals in the GUI process |
 | Patch Repair | `python -m discopop_library.PatchRepair` (`discopop_patch_repair`) as a subprocess |
 | Autotuning | `python -m discopop_library.EmpiricalAutotuning` (`discopop_auto_tuner`) as a subprocess |

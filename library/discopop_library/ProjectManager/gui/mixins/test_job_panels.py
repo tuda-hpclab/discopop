@@ -244,7 +244,9 @@ def _explorer_app(tmp_path: Path, missing: List[str]) -> Any:
         explorer_stop_button=mock.MagicMock(),
         explorer_output_text=mock.MagicMock(),
         no_suggestions_label=None,
-        visualize_var=None,
+        gui_dump_var=None,
+        # Deprecated
+        # visualize_var=None,
         _check_explorer_prerequisites=lambda: True,
         _on_pattern_detection_complete=mock.MagicMock(),
         _get_missing_required_explorer_files=lambda _path: missing,

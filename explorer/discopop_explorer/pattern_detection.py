@@ -54,10 +54,11 @@ from discopop_explorer.pattern_detectors.new_do_all_detector import DECISION_DET
 from discopop_explorer.classes.patterns.UnsureSuggestions import UnsureSuggestions
 from discopop_explorer.classes.patterns.PatternDecisions import PatternDecisionLog
 
-try:
-    from discopop_gui.Visualizers.Base import Base as Visualizer
-except (ImportError, ModuleNotFoundError):
-    Visualizer = object  # type: ignore[assignment, misc]
+# Deprecated
+# try:
+#     from discopop_gui.Visualizers.Base import Base as Visualizer
+# except (ImportError, ModuleNotFoundError):
+#     Visualizer = object  # type: ignore[assignment, misc]
 
 
 PATTERN_TYPES = ["reduction", "doall", "task", "pipeline", "geodec", "simplegpu"]
@@ -123,9 +124,11 @@ class PatternDetectorX(object):
         enable_detection_of_scheduling_clauses: bool,
         hotspots: Optional[Dict[HotspotType, List[Tuple[int, int, HotspotNodeType, str, float]]]],
         jobs: Optional[int],
-        enable_task_graph_plot: bool,
-        enable_context_graph_plot: bool,
-        visualizer: Visualizer | None = None,
+        gui_dump: bool = False,
+        # Deprecated
+        # enable_task_graph_plot: bool,
+        # enable_context_graph_plot: bool,
+        # visualizer: Visualizer | None = None,
         ignore_dependency_states: bool = False,
         doall_default_none: bool = True,
         all_blocking_dependencies: bool = False,
@@ -160,23 +163,28 @@ class PatternDetectorX(object):
                 self.pet,
                 dynamic_deps_file,
                 static_deps_file,
-                visualizer,
+                # Deprecated
+                # visualizer,
                 ignore_dependency_states=ignore_dependency_states,
+                dot_discopop_path=project_path,
             )
         # The export reads the TaskGraph but does not modify it. A stale export of an earlier run
         # cannot survive: setup_explorer removes the whole explorer directory at the start, and
         # write_side_effect_export removes it when it skips or fails the export.
         with stage("Exporting side effect data"):
             write_side_effect_export(project_path, task_graph, self.pet, self.ast_helper, file_mapping)
-        if enable_task_graph_plot:
-            task_graph.plot()
-        #        if enable_context_graph_plot:
-        #            task_graph.plot_context_graph(plt.gca())
+        # Deprecated
+        # if enable_task_graph_plot:
+        #     task_graph.plot()
+        # #        if enable_context_graph_plot:
+        # #            task_graph.plot_context_graph(plt.gca())
 
         # detect parallel tasks
         if "*" in enable_patterns or "task" in enable_patterns:
             with stage("Detecting tasks"):
-                res.patterns.task = detect_tasking(self.pet, task_graph, visualizer, self.ast_helper)
+                res.patterns.task = detect_tasking(self.pet, task_graph, gui_dump, self.ast_helper)
+                # Deprecated
+                # res.patterns.task = detect_tasking(self.pet, task_graph, visualizer, self.ast_helper)
 
         # the tasks of loops with independent iterations are derived from the do-all loops
         if (
@@ -193,6 +201,7 @@ class PatternDetectorX(object):
                     decisions=self.pattern_decisions,
                     all_blocking_dependencies=all_blocking_dependencies,
                     unsure=self.unsure_suggestions,
+                    gui_dump=gui_dump,
                 )
             if "*" in enable_patterns or "doall" in enable_patterns:
                 res.patterns.do_all = [p for p in tmp_result if isinstance(p, DoAllInfo)]

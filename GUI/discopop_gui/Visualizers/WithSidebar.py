@@ -30,6 +30,8 @@ from discopop_gui.ClassMaps.Frames import FramesMap
 from discopop_gui.Objects.Frames.Base import Base as FrameBase
 from discopop_gui.Objects.Frames.MultiFrame import MultiFrame
 from discopop_gui.Objects.Frames.CanvasViewerWithTrees import CanvasViewerWithTrees
+from discopop_gui.utils.TaskGraphForGUI import TaskGraphForGUI
+from discopop_gui.Objects.Frames.TaskGraphViewer import TaskGraphViewer
 
 
 class WithSidebar(Base):
@@ -118,16 +120,25 @@ class WithSidebar(Base):
         with open(file_path, "r", encoding="utf-8") as file:
             data = json.load(file)
 
+            if data.get("parse_type") == "graph":
+                if data.get("type") == "task_graph":
+                    task_graph = TaskGraphForGUI()
+                    task_graph.deserialize(data["full"], data["data"])
+                    self.create_frame("Task Graph", TaskGraphViewer).add_task_graph(task_graph)
+
+                return
+
             match FrameType(data["type"]):
                 case FrameType.CANVAS_VIEWER_WITH_TREES:
-                    canvas_frame_with_trees = self.create_frame(data["frame_name"], CanvasViewerWithTrees)
-                    canvas_frame_with_trees.deserialize(data["data"])
+                    self.create_frame(data["frame_name"], CanvasViewerWithTrees).deserialize(data["data"])
                 case FrameType.MULTI_FRAME:
-                    multi_frame = self.create_frame(data["frame_name"], MultiFrame)
-                    multi_frame.deserialize(data["data"])
+                    self.create_frame(data["frame_name"], MultiFrame).deserialize(data["data"])
+                case FrameType.CANVAS_VIEWER:
+                    self.create_frame(data["frame_name"], CanvasViewerWithTrees).deserialize(data["data"])
+                case FrameType.TASK_GRAPH_VIEWER:
+                    self.create_frame(data["frame_name"], TaskGraphViewer).deserialize(data["data"])
                 case _:
-                    frame = self.create_frame(data["frame_name"], FrameBase)
-                    frame.deserialize(data["data"])
+                    self.create_frame(data["frame_name"], FrameBase).deserialize(data["data"])
 
     def _filter_button_click(self) -> None:
         if self._filter_callback is not None:
@@ -206,6 +217,7 @@ class WithSidebar(Base):
         frame = self._frames[self._current_frame_id]
 
         return {
+            "parse_type": "frame",
             "frame_name": self._frame_names[self._current_frame_id],
             "type": FramesMap[frame.__class__.__name__].value,
             "data": frame.serialize(),

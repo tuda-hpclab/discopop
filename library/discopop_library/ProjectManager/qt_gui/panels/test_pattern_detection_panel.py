@@ -141,15 +141,22 @@ def test_the_request_reads_the_widgets(panel: PatternDetectionPanel) -> None:
     panel.pattern_checks["task"].setChecked(True)
     panel.mode_buttons["no_states"].setChecked(True)
     panel.jobs_selector.setCurrentText("4")
-    panel.visualize_check.setChecked(True)
+    panel.gui_dump_check.setChecked(True)
+    # Deprecated
+    # panel.visualize_check.setChecked(True)
     panel.unsure_check.setChecked(False)
     assert panel.snapshot_request() == ExplorerRequest("task", "4", True, True, False)
     panel.mode_buttons["default"].setChecked(True)
     assert not panel.snapshot_request().ignore_dependency_states
 
 
-def test_the_visualization_option_says_where_the_graphs_open(panel: PatternDetectionPanel) -> None:
-    assert "window of its own" in panel.visualize_check.toolTip()
+def test_gui_dump_option_explains_where_task_graphs_are_saved(panel: PatternDetectionPanel) -> None:
+    assert ".discopop/explorer/dumps/task_graph" in panel.gui_dump_check.toolTip()
+
+
+# Deprecated
+# def test_the_visualization_option_says_where_the_graphs_open(panel: PatternDetectionPanel) -> None:
+#     assert "window of its own" in panel.visualize_check.toolTip()
 
 
 def test_run_without_profiling_data_is_refused(panel: PatternDetectionPanel, dialog_answers: DialogRecorder) -> None:
@@ -236,37 +243,73 @@ def test_an_explorer_that_cannot_start_is_reported(qtbot: QtBot, panel: PatternD
     assert "Error:" in panel.console.text() and panel.status.text() == "Pattern detection failed"
 
 
-def test_a_visualized_run_is_a_job_with_a_working_stop_button(qtbot: QtBot, panel: PatternDetectionPanel) -> None:
+def test_a_gui_dump_run_is_a_job_with_a_working_stop_button(qtbot: QtBot, panel: PatternDetectionPanel) -> None:
     profile(panel)
-    panel.visualize_check.setChecked(True)
+    panel.gui_dump_check.setChecked(True)
     requests: List[ExplorerRequest] = []
 
     def command(request: ExplorerRequest, *_a: Any, **_k: Any) -> List[str]:
         requests.append(request)
         return program("import time; time.sleep(60)")
 
-    with (
-        mock.patch.object(pattern_detection_panel, "visualizer_available", lambda: True),
-        mock.patch.object(pattern_detection_panel, "explorer_command", command),
-    ):
+    with mock.patch.object(pattern_detection_panel, "explorer_command", command):
         panel.run_button.click()
         assert panel.run_button.is_running()
         qtbot.waitUntil(lambda: panel._explorer_job is not None)
         panel.run_button.click()
         qtbot.waitUntil(lambda: not panel.explorer_running, timeout=20000)
-    assert requests[0].visualize and "Graph visualization: enabled" in panel.console.text()
+    assert requests[0].gui_dump and "GUI data dump: enabled" in panel.console.text()
 
 
-def test_a_visualized_run_without_the_gui_package_does_not_start(
-    panel: PatternDetectionPanel, dialog_answers: DialogRecorder
-) -> None:
+# Deprecated
+# def test_a_visualized_run_is_a_job_with_a_working_stop_button(qtbot: QtBot, panel: PatternDetectionPanel) -> None:
+#     profile(panel)
+#     panel.visualize_check.setChecked(True)
+#     requests: List[ExplorerRequest] = []
+
+#     def command(request: ExplorerRequest, *_a: Any, **_k: Any) -> List[str]:
+#         requests.append(request)
+#         return program("import time; time.sleep(60)")
+
+#     with (
+#         mock.patch.object(pattern_detection_panel, "visualizer_available", lambda: True),
+#         mock.patch.object(pattern_detection_panel, "explorer_command", command),
+#     ):
+#         panel.run_button.click()
+#         assert panel.run_button.is_running()
+#         qtbot.waitUntil(lambda: panel._explorer_job is not None)
+#         panel.run_button.click()
+#         qtbot.waitUntil(lambda: not panel.explorer_running, timeout=20000)
+#     assert requests[0].visualize and "Graph visualization: enabled" in panel.console.text()
+
+
+def test_gui_dump_starts_detection_without_visualizer_preflight(qtbot: QtBot, panel: PatternDetectionPanel) -> None:
     profile(panel)
-    panel.visualize_check.setChecked(True)
-    with mock.patch.object(pattern_detection_panel, "visualizer_available", lambda: False):
+    panel.gui_dump_check.setChecked(True)
+    requests: List[ExplorerRequest] = []
+
+    def command(request: ExplorerRequest, *_a: Any, **_k: Any) -> List[str]:
+        requests.append(request)
+        return program("print('dumped')")
+
+    with mock.patch.object(pattern_detection_panel, "explorer_command", command):
         panel.run_button.click()
-    assert dialog_answers.titles("show_warning") == ["Graph Visualization Not Available"]
-    assert "discopop_gui" in panel.console.text()
-    assert not panel.explorer_running and panel.run_button.isEnabled()
+        qtbot.waitUntil(lambda: not panel.explorer_running, timeout=20000)
+
+    assert requests[0].gui_dump
+
+
+# Deprecated
+# def test_a_visualized_run_without_the_gui_package_does_not_start(
+#     panel: PatternDetectionPanel, dialog_answers: DialogRecorder
+# ) -> None:
+#     profile(panel)
+#     panel.visualize_check.setChecked(True)
+#     with mock.patch.object(pattern_detection_panel, "visualizer_available", lambda: False):
+#         panel.run_button.click()
+#     assert dialog_answers.titles("show_warning") == ["Graph Visualization Not Available"]
+#     assert "discopop_gui" in panel.console.text()
+#     assert not panel.explorer_running and panel.run_button.isEnabled()
 
 
 def write_suggestions(panel: PatternDetectionPanel, ids: List[str]) -> Path:

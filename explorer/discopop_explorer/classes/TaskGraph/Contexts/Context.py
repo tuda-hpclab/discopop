@@ -41,6 +41,7 @@ class Context(object):
     _creation_counter: Iterator[int] = itertools.count()
 
     def __init__(self) -> None:
+        self.creation_index = next(Context._creation_counter)
         self.contained_nodes = []
         self.contained_contexts = set()
         self.parent_context = None
@@ -53,12 +54,14 @@ class Context(object):
         self._code_scope_set_cache: Optional[Set[LineID]] = None
         self.incoming_dependencies = set()
         self.state_ids = []
-        self.creation_index = next(Context._creation_counter)
 
     def __hash__(self) -> int:
         # not the address: the contexts are kept in sets (contained contexts, dependencies, successions), whose
         # iteration order follows the hashes and would differ from run to run. The creation order is deterministic.
-        return self.creation_index
+        try:
+            return self.creation_index
+        except AttributeError:
+            return object.__hash__(self)
 
     def get_contained_nodes(self, inclusive: bool = False) -> List[TGNode]:
         """

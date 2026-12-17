@@ -47,8 +47,11 @@ def test_explorer_command() -> None:
     assert plain == ["py", "-m", "discopop_explorer", "--enable-patterns", "doall", "--log", "WARNING"]
     full = explorer_command(ExplorerRequest("doall,reduction", "4", True), "py")
     assert full[-3:] == ["-j", "4", "--ignore-dependency-states"]
-    visualized = explorer_command(ExplorerRequest("doall", "auto", False, visualize=True), "py")
-    assert visualized == plain + ["--visualize"]
+    gui_dump = explorer_command(ExplorerRequest("doall", "auto", False, gui_dump=True), "py")
+    assert gui_dump == plain + ["--gui-dump"]
+    # Deprecated
+    # visualized = explorer_command(ExplorerRequest("doall", "auto", False, visualize=True), "py")
+    # assert visualized == plain + ["--visualize"]
     unsure = explorer_command(ExplorerRequest("doall", "auto", False, unsure_suggestions=True), "py")
     assert unsure == plain + ["--unsure-suggestions"]
 

@@ -58,19 +58,20 @@ from discopop_explorer.classes.TaskGraph.Contexts.TaskParentContext import (
 from discopop_explorer.classes.TaskGraph.TGNode import TGNode
 from discopop_explorer.classes.TaskGraph.TaskGraph import TaskGraph
 
-try:
-    from discopop_gui.Extendables.Plottable import Plottable
-    from discopop_gui.Visualizers.Base import Base as Visualizer
-except (ImportError, ModuleNotFoundError):
+# Deprecated
+# try:
+#     from discopop_gui.Extendables.Plottable import Plottable
+#     from discopop_gui.Visualizers.Base import Base as Visualizer
+# except (ImportError, ModuleNotFoundError):
 
-    class Plottable:  # type: ignore[no-redef]
-        def __init__(self, visualizer: object = None) -> None:
-            pass
+#     class Plottable:  # type: ignore[no-redef]
+#         def __init__(self, visualizer: object = None) -> None:
+#             pass
 
-        def plottable(self) -> bool:
-            return False
+#         def plottable(self) -> bool:
+#             return False
 
-    Visualizer = object  # type: ignore[assignment, misc]
+#     Visualizer = object  # type: ignore[assignment, misc]
 
 import matplotlib.lines as mlines
 import plotille  # type: ignore
@@ -83,7 +84,9 @@ from discopop_library.StatusReporting.console import progress, stage
 logger = logging.getLogger("Explorer")
 
 
-class ContextTaskGraph(Plottable, object):  # type: ignore[misc]
+class ContextTaskGraph(object):  # type: ignore[misc]
+    # Deprecated
+    # class ContextTaskGraph(Plottable, object):  # type: ignore[misc]
     pet: PEGraphX
     task_graph: TaskGraph
     graph: nx.DiGraph
@@ -91,8 +94,10 @@ class ContextTaskGraph(Plottable, object):  # type: ignore[misc]
     imaginary_replacement_edges: Dict[Context, List[Context]] = dict()
     inverse_imaginary_replacement_edges: Dict[Context, List[Context]] = dict()
 
-    def __init__(self, task_graph: TaskGraph, visualizer: Visualizer | None = None) -> None:
-        super().__init__(visualizer)
+    def __init__(self, task_graph: TaskGraph) -> None:
+        # Deprecated
+        # def __init__(self, task_graph: TaskGraph, visualizer: Visualizer | None = None) -> None:
+        #     super().__init__(visualizer)
 
         self.pet = task_graph.pet
         self.task_graph = task_graph

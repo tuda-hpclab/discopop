@@ -78,7 +78,9 @@ Further options:
 | `--profiling [path]` | off | Write profiling statistics of the explorer itself (`explorer/profiling_stats.txt` if no path is given). |
 | `--plugins [name ...]` | none | Plugins to execute. |
 | `--dp-build-path` | `build` folder next to the package | Path to the DiscoPoP build folder. <!-- UNVERIFIED: whether this value is still used --> |
-| `--visualize` | off | Enable the visualizer. |
+| `--gui-dump` | off | Save TaskGraph data for rendering by `discopop-gui` under `.discopop/explorer/dumps/task_graph/`. This writes graph data; the Explorer does not open a visualization window. |
+<!-- Deprecated -->
+<!-- | `--visualize` | off | Enable the visualizer. | -->
 
 ### Pattern types
 `--enable-patterns` accepts `reduction`, `doall`, `task`, `pipeline`, `geodec` and `simplegpu`.
@@ -99,8 +101,9 @@ These options may change or be removed.
 | `--unsure-max-blockers <n>` | 4 | The largest number of blockers of an unsure suggestion. A blocker groups the dependencies with the same type, source line, sink line and origin. |
 | `--all-blocking-dependencies` | off | Record every dependency between iterations that prevents a do-all loop in `pattern_decisions.json`, not only the first one found. Shows what has to change before a loop can be parallelized; slower for loops with many such dependencies. The suggestions are the same. |
 | `--plot-pet [path]` | off | Write the program execution graph as GEXF file (`explorer/pet_plot.gexf` if no path is given). |
-| `--plot-task-graph` | off | Plot the task graph interactively. |
-| `--plot-context-graph` | off | Plot the context graph interactively. |
+<!-- Deprecated -->
+<!-- | `--plot-task-graph` | off | Plot the task graph interactively. |
+| `--plot-context-graph` | off | Plot the context graph interactively. | -->
 
 ## Use from other tools
 - The [GUI](GUI.md) runs the explorer in its Pattern Detection tab.

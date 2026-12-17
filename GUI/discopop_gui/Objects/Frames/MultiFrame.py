@@ -18,7 +18,7 @@ from discopop_gui.Objects.Frames.CanvasViewerWithTrees import CanvasViewerWithTr
 
 
 class MultiFrame(Base):
-    def __init__(self, parent: QWidget | None = None, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, parent: QWidget, *args: Any, **kwargs: Any) -> None:
         super().__init__(parent, *args, **kwargs)
         self._inner_frames: list[Base] = []
         self._layout = QGridLayout(self)
@@ -73,6 +73,18 @@ class MultiFrame(Base):
                 case FrameType.MULTI_FRAME:
                     self.create_frame(
                         int(frame_data["row"]), int(frame_data["column"]), lambda parent: MultiFrame(parent)
+                    ).deserialize(frame_data["data"])
+                case FrameType.CANVAS_VIEWER:
+                    from discopop_gui.Objects.Frames.CanvasViewer import CanvasViewer
+
+                    self.create_frame(
+                        int(frame_data["row"]), int(frame_data["column"]), lambda parent: CanvasViewer(parent)
+                    ).deserialize(frame_data["data"])
+                case FrameType.TASK_GRAPH_VIEWER:
+                    from discopop_gui.Objects.Frames.TaskGraphViewer import TaskGraphViewer
+
+                    self.create_frame(
+                        int(frame_data["row"]), int(frame_data["column"]), lambda parent: TaskGraphViewer(parent)
                     ).deserialize(frame_data["data"])
 
                 case _:

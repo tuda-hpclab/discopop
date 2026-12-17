@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QWidget
 
 
 class Base(QWidget):
-    def __init__(self, parent: QWidget | None = None, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, parent: QWidget, *args: Any, **kwargs: Any) -> None:
         super().__init__(parent, *args, **kwargs)
 
     def serialize(self) -> Dict[str, Any]:

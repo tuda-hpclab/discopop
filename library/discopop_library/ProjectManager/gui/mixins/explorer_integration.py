@@ -8,7 +8,6 @@
 
 import logging
 import queue
-import sys
 import tkinter as tk
 from tkinter import scrolledtext, ttk
 from typing import Any, Callable, Dict, List, Optional
@@ -68,9 +67,11 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
     detection_mode_var: Optional[tk.StringVar] = None
     jobs_var: Optional[tk.StringVar] = None
     collect_stats_var: Optional[tk.BooleanVar] = None
-    visualize_var: Optional[tk.BooleanVar] = None
-    explorer_visualization_frame: Optional[tk.Frame] = None
-    explorer_visualization_placeholder: Optional[ttk.Label] = None
+    gui_dump_var: Optional[tk.BooleanVar] = None
+    # Deprecated
+    # visualize_var: Optional[tk.BooleanVar] = None
+    # explorer_visualization_frame: Optional[tk.Frame] = None
+    # explorer_visualization_placeholder: Optional[ttk.Label] = None
     pattern_detection_output_tabs: Optional[ttk.Notebook] = None
     _pattern_detection_tab_tooltip: Optional[Tooltip] = None
     _pattern_detection_tab_tooltip_timer: Optional[str] = None
@@ -152,17 +153,30 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
         jobs_combo.pack(side=tk.LEFT, padx=5)
         caption_label(jobs_frame, "(auto = unlimited; custom counts can be typed)").pack(side=tk.LEFT, padx=5)
 
-        # Visualization option
-        visualize_frame = ttk.Frame(settings_frame)
-        visualize_frame.pack(fill=tk.X, pady=5)
+        # GUI data dump option
+        gui_dump_frame = ttk.Frame(settings_frame)
+        gui_dump_frame.pack(fill=tk.X, pady=5)
 
-        self.visualize_var = tk.BooleanVar(value=False)
-        visualize_cb = ttk.Checkbutton(visualize_frame, text="Show graph visualization", variable=self.visualize_var)
-        visualize_cb.pack(side=tk.LEFT, padx=5)
+        self.gui_dump_var = tk.BooleanVar(value=False)
+        gui_dump_check = ttk.Checkbutton(gui_dump_frame, text="Dump GUI data", variable=self.gui_dump_var)
+        gui_dump_check.pack(side=tk.LEFT, padx=5)
         caption_label(
-            visualize_frame,
-            "(runs in-process; UI is unresponsive while detection runs)",
+            gui_dump_frame,
+            "(writes task-graph dumps under .discopop/explorer/dumps/task_graph for rendering by discopop-gui)",
         ).pack(side=tk.LEFT, padx=5)
+
+        # Deprecated
+        # # Visualization option
+        # visualize_frame = ttk.Frame(settings_frame)
+        # visualize_frame.pack(fill=tk.X, pady=5)
+
+        # self.visualize_var = tk.BooleanVar(value=False)
+        # visualize_cb = ttk.Checkbutton(visualize_frame, text="Show graph visualization", variable=self.visualize_var)
+        # visualize_cb.pack(side=tk.LEFT, padx=5)
+        # caption_label(
+        #     visualize_frame,
+        #     "(runs in-process; UI is unresponsive while detection runs)",
+        # ).pack(side=tk.LEFT, padx=5)
 
         # Buttons frame
         button_frame = ttk.Frame(left_frame)
@@ -210,18 +224,19 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
         self.explorer_output_text = create_styled_output_console(output_frame)
         self.explorer_output_text.pack(fill=tk.BOTH, expand=True)
 
-        # Graph Visualization tab - top-level, spans the full panel width
-        visualization_tab = ttk.Frame(self.pattern_detection_output_tabs)
-        self.pattern_detection_output_tabs.add(visualization_tab, text="Graph Visualization")
+        # Deprecated
+        # # Graph Visualization tab - top-level, spans the full panel width
+        # visualization_tab = ttk.Frame(self.pattern_detection_output_tabs)
+        # self.pattern_detection_output_tabs.add(visualization_tab, text="Graph Visualization")
 
-        self.explorer_visualization_frame = tk.Frame(visualization_tab)
-        self.explorer_visualization_frame.pack(fill=tk.BOTH, expand=True)
+        # self.explorer_visualization_frame = tk.Frame(visualization_tab)
+        # self.explorer_visualization_frame.pack(fill=tk.BOTH, expand=True)
 
-        self.explorer_visualization_placeholder = caption_label(
-            self.explorer_visualization_frame,
-            "Run pattern detection with 'Show graph visualization' enabled to see graphs here.",
-        )
-        self.explorer_visualization_placeholder.pack(expand=True)
+        # self.explorer_visualization_placeholder = caption_label(
+        #     self.explorer_visualization_frame,
+        #     "Run pattern detection with 'Show graph visualization' enabled to see graphs here.",
+        # )
+        # self.explorer_visualization_placeholder.pack(expand=True)
 
         self._update_pattern_detection_ui()
         self._setup_pattern_detection_tab_tooltip()
@@ -391,11 +406,15 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
         if self.explorer_run_button is not None:
             self.explorer_run_button.config(state="disabled", text="⟳ Running...")
 
-        visualize = self.visualize_var is not None and self.visualize_var.get()
-
         if self.explorer_stop_button is not None:
-            # a visualized run blocks the main thread, so it cannot be interrupted by a button click
-            self.explorer_stop_button.config(state="disabled" if visualize else "normal")
+            self.explorer_stop_button.config(state="normal")
+
+        # Deprecated
+        # visualize = self.visualize_var is not None and self.visualize_var.get()
+
+        # if self.explorer_stop_button is not None:
+        #     # a visualized run blocks the main thread, so it cannot be interrupted by a button click
+        #     self.explorer_stop_button.config(state="disabled" if visualize else "normal")
 
         if self.no_suggestions_label is not None:
             self.no_suggestions_label.pack_forget()
@@ -414,12 +433,13 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
                 self.explorer_output_text.see(tk.END)
                 self.explorer_output_text.config(state="disabled")
 
-        if visualize:
-            assert self.pattern_detection_output_tabs is not None
-            self.pattern_detection_output_tabs.select(1)
-            # let the "Running..." button state redraw before the blocking call starts
-            self.after(50, lambda: self._run_pattern_detection_in_process(append_output))  # type: ignore
-            return
+        # Deprecated
+        # if visualize:
+        #     assert self.pattern_detection_output_tabs is not None
+        #     self.pattern_detection_output_tabs.select(1)
+        #     # let the "Running..." button state redraw before the blocking call starts
+        #     self.after(50, lambda: self._run_pattern_detection_in_process(append_output))  # type: ignore
+        #     return
 
         # the job's thread must not read Tk variables
         request = self._snapshot_explorer_request()
@@ -447,6 +467,8 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
             + (NO_STATES_DETECTION_MODE if request.ignore_dependency_states else DEFAULT_DETECTION_MODE)
             + "\n\n"
         )
+        if request.gui_dump:
+            output_callback("  GUI data dump: enabled (.discopop/explorer/dumps/task_graph)\n")
         output_callback("Running pattern detection...\n\n")
 
         events: "queue.Queue[JobEvent]" = queue.Queue()
@@ -484,48 +506,49 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
             output_callback(f"\nError: {event.error}\n")
             self._on_pattern_detection_complete(error=True)
 
-    def _run_pattern_detection_in_process(self, output_callback: Callable[[str], None]) -> None:
-        output_callback("Starting pattern detection...\n")
-        error = False
-        try:
-            self._invoke_explorer_in_process(output_callback)
-        except Exception as e:
-            output_callback(f"\nError: {str(e)}\n")
-            error = True
-        self._on_pattern_detection_complete(error=error)
-        # The visualizer builds its matplotlib canvases while the Tk event loop is
-        # blocked by the in-process explorer run, so they were drawn before their
-        # widgets had a real size. Force geometry to settle and re-render now, once
-        # the event loop is running again, so the graphs appear without a manual
-        # window resize.
-        self.after(0, self._refresh_visualization_layout)  # type: ignore
+    # Deprecated
+    # def _run_pattern_detection_in_process(self, output_callback: Callable[[str], None]) -> None:
+    #     output_callback("Starting pattern detection...\n")
+    #     error = False
+    #     try:
+    #         self._invoke_explorer_in_process(output_callback)
+    #     except Exception as e:
+    #         output_callback(f"\nError: {str(e)}\n")
+    #         error = True
+    #     self._on_pattern_detection_complete(error=error)
+    #     # The visualizer builds its matplotlib canvases while the Tk event loop is
+    #     # blocked by the in-process explorer run, so they were drawn before their
+    #     # widgets had a real size. Force geometry to settle and re-render now, once
+    #     # the event loop is running again, so the graphs appear without a manual
+    #     # window resize.
+    #     self.after(0, self._refresh_visualization_layout)  # type: ignore
 
-    def _refresh_visualization_layout(self) -> None:
-        frame = self.explorer_visualization_frame
-        if frame is None:
-            return
-        try:
-            # process pending geometry work so widgets report their final size
-            frame.update_idletasks()
-        except tk.TclError:
-            return
-        self._redraw_embedded_canvases(frame)
+    # def _refresh_visualization_layout(self) -> None:
+    #     frame = self.explorer_visualization_frame
+    #     if frame is None:
+    #         return
+    #     try:
+    #         # process pending geometry work so widgets report their final size
+    #         frame.update_idletasks()
+    #     except tk.TclError:
+    #         return
+    #     self._redraw_embedded_canvases(frame)
 
-    def _redraw_embedded_canvases(self, widget: tk.Misc) -> None:
-        for child in widget.winfo_children():
-            self._redraw_embedded_canvases(child)
-        # matplotlib's FigureCanvasTkAgg widget is a tk Canvas that re-renders the
-        # figure at the correct resolution in its <Configure> handler. Synthesizing
-        # that event with the widget's now-correct size triggers the redraw that a
-        # manual window resize would otherwise be needed for.
-        if widget.winfo_class() == "Canvas":
-            width = widget.winfo_width()
-            height = widget.winfo_height()
-            if width > 1 and height > 1:
-                try:
-                    widget.event_generate("<Configure>", width=width, height=height)
-                except tk.TclError:
-                    pass
+    # def _redraw_embedded_canvases(self, widget: tk.Misc) -> None:
+    #     for child in widget.winfo_children():
+    #         self._redraw_embedded_canvases(child)
+    #     # matplotlib's FigureCanvasTkAgg widget is a tk Canvas that re-renders the
+    #     # figure at the correct resolution in its <Configure> handler. Synthesizing
+    #     # that event with the widget's now-correct size triggers the redraw that a
+    #     # manual window resize would otherwise be needed for.
+    #     if widget.winfo_class() == "Canvas":
+    #         width = widget.winfo_width()
+    #         height = widget.winfo_height()
+    #         if width > 1 and height > 1:
+    #             try:
+    #                 widget.event_generate("<Configure>", width=width, height=height)
+    #             except tk.TclError:
+    #                 pass
 
     def _get_missing_required_explorer_files(self, project_path: str) -> List[str]:
         return explorer_state.missing_explorer_files(project_path)
@@ -540,98 +563,102 @@ class ExplorerIntegrationMixin(ConfigManagerMixinBase):
             enable_patterns=",".join(selected_patterns) if selected_patterns else "reduction,doall",
             jobs=widgets.thread_value(self.jobs_var),
             ignore_dependency_states=self._ignore_dependency_states(),
+            gui_dump=self.gui_dump_var is not None and self.gui_dump_var.get(),
         )
 
-    def _invoke_explorer_in_process(self, output_callback: Callable[[str], None]) -> None:
-        """Run the explorer with ``--visualize`` in this process, on the Tk main thread.
+    # Deprecated
+    # def _invoke_explorer_in_process(self, output_callback: Callable[[str], None]) -> None:
+    #     """Run the explorer with ``--visualize`` in this process, on the Tk main thread.
 
-        Deliberately not a job of the JobRunner: the visualization builds matplotlib canvases inside Tk widgets,
-        which must happen on the main thread of the GUI process. The GUI is blocked while it runs.
-        """
-        project_path = self.arguments.dot_dp
+    #     Deliberately not a job of the JobRunner: the visualization builds matplotlib canvases inside Tk widgets,
+    #     which must happen on the main thread of the GUI process. The GUI is blocked while it runs.
+    #     """
+    #     project_path = self.arguments.dot_dp
 
-        output_callback("Loading explorer configuration...\n")
+    #     output_callback("Loading explorer configuration...\n")
 
-        missing_files = self._get_missing_required_explorer_files(project_path)
-        if missing_files:
-            output_callback("\nMissing required files:\n")
-            for file_path in missing_files:
-                output_callback(f"  - {file_path}\n")
-            raise RuntimeError("Missing required profiling data files")
+    #     missing_files = self._get_missing_required_explorer_files(project_path)
+    #     if missing_files:
+    #         output_callback("\nMissing required files:\n")
+    #         for file_path in missing_files:
+    #             output_callback(f"  - {file_path}\n")
+    #         raise RuntimeError("Missing required profiling data files")
 
-        assert self.pattern_types_vars is not None
-        assert self.jobs_var is not None
-        assert self.explorer_visualization_frame is not None
+    #     assert self.pattern_types_vars is not None
+    #     assert self.jobs_var is not None
+    #     assert self.explorer_visualization_frame is not None
 
-        selected_patterns = [pattern for pattern, var in self.pattern_types_vars.items() if var.get()]
-        enable_patterns = ",".join(selected_patterns) if selected_patterns else "reduction,doall"
-        jobs_value = widgets.thread_value(self.jobs_var)
-        ignore_states = self._ignore_dependency_states()
+    #     selected_patterns = [pattern for pattern, var in self.pattern_types_vars.items() if var.get()]
+    #     enable_patterns = ",".join(selected_patterns) if selected_patterns else "reduction,doall"
+    #     jobs_value = widgets.thread_value(self.jobs_var)
+    #     ignore_states = self._ignore_dependency_states()
 
-        output_callback("Configuration:\n")
-        output_callback(f"  Patterns: {enable_patterns}\n")
-        output_callback(f"  Threads: {jobs_value}\n")
-        output_callback(f"  Dependency data: {NO_STATES_DETECTION_MODE if ignore_states else DEFAULT_DETECTION_MODE}\n")
-        output_callback("  Graph visualization: enabled\n\n")
+    #     output_callback("Configuration:\n")
+    #     output_callback(f"  Patterns: {enable_patterns}\n")
+    #     output_callback(f"  Threads: {jobs_value}\n")
+    #     output_callback(
+    #         f"  Dependency data: {NO_STATES_DETECTION_MODE if ignore_states else DEFAULT_DETECTION_MODE}\n"
+    #     )
+    #     output_callback("  Graph visualization: enabled\n\n")
 
-        # discard widgets from a previous visualized run; WithSidebar always builds
-        # a fresh layout into the given frame and never clears prior content itself
-        for child in self.explorer_visualization_frame.winfo_children():
-            child.destroy()
+    #     # discard widgets from a previous visualized run; WithSidebar always builds
+    #     # a fresh layout into the given frame and never clears prior content itself
+    #     for child in self.explorer_visualization_frame.winfo_children():
+    #         child.destroy()
 
-        argv = [
-            "--path",
-            project_path,
-            "--enable-patterns",
-            enable_patterns,
-            "--log",
-            "WARNING",
-            "--visualize",
-        ]
-        if jobs_value != "auto":
-            argv.extend(["-j", jobs_value])
-        if ignore_states:
-            argv.append("--ignore-dependency-states")
+    #     argv = [
+    #         "--path",
+    #         project_path,
+    #         "--enable-patterns",
+    #         enable_patterns,
+    #         "--log",
+    #         "WARNING",
+    #         "--visualize",
+    #     ]
+    #     if jobs_value != "auto":
+    #         argv.extend(["-j", jobs_value])
+    #     if ignore_states:
+    #         argv.append("--ignore-dependency-states")
 
-        # lazy import: discopop_explorer is only needed for this in-process path,
-        # mirroring discopop_explorer's own lazy import of discopop_gui
-        from discopop_explorer.__main__ import parse_args
-        from discopop_explorer.discopop_explorer import run as run_explorer
+    #     # lazy import: discopop_explorer is only needed for this in-process path,
+    #     # mirroring discopop_explorer's own lazy import of discopop_gui
+    #     from discopop_explorer.__main__ import parse_args
+    #     from discopop_explorer.discopop_explorer import run as run_explorer
 
-        arguments = parse_args(argv)
-        arguments.visualize_on = self.explorer_visualization_frame  # type: ignore[assignment]
+    #     arguments = parse_args(argv)
+    #     arguments.visualize_on = self.explorer_visualization_frame  # type: ignore[assignment]
 
-        class _TkConsoleWriter:
-            def __init__(self, callback: Callable[[str], None], widget: Any) -> None:
-                self._callback = callback
-                self._widget = widget
+    #     class _TkConsoleWriter:
+    #         def __init__(self, callback: Callable[[str], None], widget: Any) -> None:
+    #             self._callback = callback
+    #             self._widget = widget
 
-            def write(self, text: str) -> None:
-                if text:
-                    self._callback(text)
-                    self._widget.update_idletasks()
+    #         def write(self, text: str) -> None:
+    #             if text:
+    #                 self._callback(text)
+    #                 self._widget.update_idletasks()
 
-            def flush(self) -> None:
-                pass
+    #         def flush(self) -> None:
+    #             pass
 
-            def isatty(self) -> bool:
-                # libraries like tqdm probe isatty() to decide whether to emit
-                # terminal control codes; this replacement is not a terminal
-                return False
+    #         def isatty(self) -> bool:
+    #             # libraries like tqdm probe isatty() to decide whether to emit
+    #             # terminal control codes; this replacement is not a terminal
+    #             return False
 
-        output_callback("Running pattern detection...\n\n")
+    #     output_callback("Running pattern detection...\n\n")
 
-        old_stdout = sys.stdout
-        sys.stdout = _TkConsoleWriter(output_callback, self)  # type: ignore[assignment]
-        try:
-            run_explorer(arguments)
-        except SystemExit as e:
-            raise RuntimeError(f"Explorer exited unexpectedly (code {e.code})") from e
-        finally:
-            sys.stdout = old_stdout
+    #     old_stdout = sys.stdout
+    #     sys.stdout = _TkConsoleWriter(output_callback, self)  # type: ignore[assignment]
+    #     try:
+    #         run_explorer(arguments)
+    #     except SystemExit as e:
+    #         raise RuntimeError(f"Explorer exited unexpectedly (code {e.code})") from e
+    #     finally:
+    #         sys.stdout = old_stdout
 
-        if not self._explorer_stopped:
-            output_callback("\nPattern detection completed.\n")
+    #     if not self._explorer_stopped:
+    #         output_callback("\nPattern detection completed.\n")
 
     def _update_pattern_detection_tab_state(self, enabled: bool) -> None:
         try:
