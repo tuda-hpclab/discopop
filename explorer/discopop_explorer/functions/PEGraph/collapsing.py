@@ -89,6 +89,15 @@ def _parent(pet: PEGraphX, node_id: NodeID) -> Optional[NodeID]:
     return next((s for s, _, d in pet.g.in_edges(node_id, data="data") if d.etype == EdgeType.CHILD), None)
 
 
+def _ancestors(pet: PEGraphX, node_id: NodeID) -> List[Node]:
+    result: List[Node] = []
+    parent = _parent(pet, node_id)
+    while parent is not None:
+        result.append(pet.node_at(parent))
+        parent = _parent(pet, parent)
+    return result
+
+
 def _depth(pet: PEGraphX, node_id: NodeID) -> int:
     depth = 0
     parent = _parent(pet, node_id)
@@ -103,6 +112,10 @@ def select_next_collapse(pet: PEGraphX, until: HotspotType, keep_unclassified: b
     A candidate and its children are all below until (unclassified code too, unless keep_unclassified), and its
     children are leaves: a child loop is collapsed first, after which it is a leaf CU (bottom-up). A function whose
     only child is a collapsed CU is done. Deepest first, then by position and id, so that runs are reproducible.
+
+    A loop is a candidate only if every enclosing loop and its function are below until as well: the pattern
+    detection of hot code needs the loops in it (loop headers and indices, the scopes of tasks), so hot functions keep
+    their structure; cold code is collapsed where everything around it is cold.
     """
 
     def too_hot(node: Node) -> bool:
@@ -116,6 +129,8 @@ def select_next_collapse(pet: PEGraphX, until: HotspotType, keep_unclassified: b
         if any(_children(pet, child.id) for child in children):
             continue
         if isinstance(parent, FunctionNode) and len(children) == 1 and children[0].collapsed:
+            continue
+        if any(too_hot(ancestor) for ancestor in _ancestors(pet, parent.id)):
             continue
         candidates.append(parent)
     if not candidates:
@@ -131,7 +146,8 @@ def _fresh_id(pet: PEGraphX, file_id: int) -> NodeID:
 def _collapsed_cu(pet: PEGraphX, parent: Node, region: List[Node]) -> CUNode:
     """The CU replacing the region: lines of the loop resp. of the function's children, the code of all CUs."""
     cus = sorted((n for n in region if isinstance(n, CUNode)), key=lambda n: (n.start_line, n.node_id))
-    new = CUNode(_fresh_id(pet, parent.file_id))
+    # the file of the code: a function's id can belong to another file than its body (functions of headers)
+    new = CUNode(_fresh_id(pet, cus[0].file_id if cus else parent.file_id))
     new.collapsed = True
     new.collapsed_from = [n.id for n in region]
     new.name = f"collapsed_{parent.name}"
@@ -147,8 +163,9 @@ def _collapsed_cu(pet: PEGraphX, parent: Node, region: List[Node]) -> CUNode:
     new.workload = sum(workloads) if workloads else None
     # the TaskGraph maps the dependences of dynamic_dependencies.txt onto the CUs by their instructions and lines
     new.instruction_ids = sorted({i for n in cus for i in n.instruction_ids})
-    new.local_vars = list(dict.fromkeys(v for n in cus for v in n.local_vars))  # by name (Variable.__eq__)
-    new.global_vars = list(dict.fromkeys(v for n in cus for v in n.global_vars))
+    # by name and definition: several variables of a region can share a name (the i of consecutive loops)
+    new.local_vars = list({(v.name, v.defLine): v for n in cus for v in n.local_vars}.values())
+    new.global_vars = list({(v.name, v.defLine): v for n in cus for v in n.global_vars}.values())
     new.performs_file_io = any(n.performs_file_io for n in cus)
     new.node_calls = [call for n in cus for call in n.node_calls]
     new.recursive_function_calls = [call for n in cus for call in n.recursive_function_calls]
@@ -156,14 +173,10 @@ def _collapsed_cu(pet: PEGraphX, parent: Node, region: List[Node]) -> CUNode:
 
 
 def _has_edge(pet: PEGraphX, source: NodeID, target: NodeID, dep: Dependency) -> bool:
-    """Whether an equal edge exists: same type and, for dependences, same type, variable and lines."""
+    """Whether an equal edge exists: same type and, for dependences, equal in every attribute (instructions, states)."""
     for existing in (pet.g.get_edge_data(source, target) or {}).values():
         other: Dependency = existing["data"]
-        if other.etype == dep.etype and (
-            dep.etype != EdgeType.DATA
-            or (other.dtype, other.var_name, other.source_line, other.sink_line)
-            == (dep.dtype, dep.var_name, dep.source_line, dep.sink_line)
-        ):
+        if other.etype == dep.etype and (dep.etype != EdgeType.DATA or vars(other) == vars(dep)):
             return True
     return False
 

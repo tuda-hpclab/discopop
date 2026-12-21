@@ -103,6 +103,7 @@ def test_without_a_candidate_nothing_changes(pet: PEGraphX, caplog: Any) -> None
 def test_numbers_are_info_and_targets_debug_in_columns(pet: PEGraphX, caplog: Any) -> None:
     caplog.set_level(logging.DEBUG, logger="Explorer")
     assign_hotspot_types(pet, HOTSPOTS)
+    pet.node_at(F).hotspot_type = HotspotType.NO  # a cold loop is collapsed only in cold surroundings
     assert collapse_cold_regions(pet) == 2  # the cold loop (deepest first), then g (unclassified)
     debug = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
     info = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
@@ -116,7 +117,7 @@ def test_numbers_are_info_and_targets_debug_in_columns(pet: PEGraphX, caplog: An
     ]
     assert _cells(second) == [
         "2",
-        "FunctionNode 0:2        0:40-45         none  -> CUNode       0:3        0:41-41         none",
+        "FunctionNode 0:2        0:40-45         none  -> CUNode       2:11       2:41-41         none",
         "2:8",
     ]
 
@@ -135,19 +136,31 @@ def test_max_steps_stops_the_collapsing(pet: PEGraphX) -> None:
 
 def test_selection_is_innermost_first_and_a_hot_child_blocks_its_parent(pet: PEGraphX) -> None:
     assign_hotspot_types(pet, HOTSPOTS)
+    pet.node_at(F).hotspot_type = HotspotType.MAYBE
     # until YES: INNER (deepest, MAYBE) first; LOOP waits until INNER is a leaf CU
     assert select_next_collapse(pet, HotspotType.YES) == INNER
     apply_collapse(pet, INNER)
     assert select_next_collapse(pet, HotspotType.YES) == LOOP
-    # until MAYBE: LOOP is too hot; F is YES; the cold loop is the deepest candidate
-    assert select_next_collapse(pet, HotspotType.MAYBE) == COLD
+    # until MAYBE: LOOP and f are too hot, so is the cold loop's surrounding: g (unclassified) is left
+    assert select_next_collapse(pet, HotspotType.MAYBE) == G
     # a hot child blocks its parent although the parent is cold
     pet.node_at(CU_E).hotspot_type = HotspotType.YES
     assert select_next_collapse(pet, HotspotType.YES, keep_unclassified=True) == LOOP
     apply_collapse(pet, LOOP)
     assert select_next_collapse(pet, HotspotType.YES, keep_unclassified=True) == COLD
     apply_collapse(pet, COLD)
-    assert select_next_collapse(pet, HotspotType.YES, keep_unclassified=True) is None  # F is YES, g has a hot child
+    # f: cu_a kept its class YES; g: a hot child
+    assert select_next_collapse(pet, HotspotType.YES, keep_unclassified=True) is None
+
+
+def test_a_cold_loop_in_hot_surroundings_is_kept(pet: PEGraphX) -> None:
+    assign_hotspot_types(pet, HOTSPOTS)  # f is YES: its cold loop stays, so does INNER in the MAYBE loop
+    assert select_next_collapse(pet, HotspotType.MAYBE) == G
+    assert select_next_collapse(pet, HotspotType.YES) == G
+    pet.node_at(F).hotspot_type = HotspotType.NO
+    assert select_next_collapse(pet, HotspotType.MAYBE) == COLD  # f is cold now (deepest first), LOOP still hot
+    pet.node_at(F).hotspot_type = None
+    assert select_next_collapse(pet, HotspotType.MAYBE, keep_unclassified=True) is None  # kept: unclassified f
 
 
 def test_unclassified_code_is_collapsed_unless_kept(pet: PEGraphX) -> None:
@@ -225,7 +238,7 @@ def loop_pet(make_node: Any, build_pet_graph: Any) -> PEGraphX:
     ]
     pet = build_pet_graph(nodes, edges)
     for node in nodes:
-        node.hotspot_type = HotspotType.YES if node.id == H else HotspotType.NO
+        node.hotspot_type = HotspotType.NO
     return pet  # type: ignore[no-any-return]
 
 
@@ -264,9 +277,22 @@ def test_a_collapsed_loop_becomes_one_cu_where_the_loop_hung(loop_pet: PEGraphX)
     ]
 
 
+def test_a_cold_loop_of_a_hot_function_is_kept(loop_pet: PEGraphX) -> None:
+    loop_pet.node_at(H).hotspot_type = HotspotType.YES
+    assert select_next_collapse(loop_pet, HotspotType.MAYBE) is None
+
+
+def test_collapsed_cus_keep_the_variables_of_the_same_name_apart(loop_pet: PEGraphX) -> None:
+    setattr(loop_pet.node_at(D), "local_vars", [Variable("int", VarName("i"), "1:9")])  # another i, after the loop
+    apply_collapse(loop_pet, L)
+    new_id, _ = apply_collapse(loop_pet, H)
+    new = loop_pet.node_at(new_id)
+    assert isinstance(new, CUNode)
+    assert sorted((v.name, v.defLine) for v in new.local_vars) == [("i", "1:3"), ("i", "1:9"), ("x", "1:5")]
+
+
 def test_a_collapsed_function_keeps_its_node_with_one_cu(loop_pet: PEGraphX) -> None:
     apply_collapse(loop_pet, L)
-    loop_pet.node_at(H).hotspot_type = HotspotType.NO
     assert select_next_collapse(loop_pet, HotspotType.MAYBE) == H
     new_id, removed = apply_collapse(loop_pet, H)
     assert removed == [A, D, NodeID("1:10")]

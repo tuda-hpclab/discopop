@@ -238,6 +238,52 @@ def _instruction_id(location: str) -> Optional[int]:
     return int(location) if location.isdigit() else None
 
 
+_Frames = List[Tuple[str, Optional[int], Dict[int, int]]]
+
+
+def collapsed_regions_of(
+    pet: PEGraphX, loopstate_positions: Optional[Dict[str, List[LoopstatePosition]]]
+) -> Tuple[Dict[str, Set[int]], Dict[int, int]]:
+    """What the collapsing of cold regions (functions/PEGraph/collapsing.py) removed, as the callpath states see it:
+    the loopstate positions of the collapsed loops per function name, and the call instructions merged into one
+    collapsed CU mapped to the one the CU is inlined for (the first call of the same callee, as
+    get_call_instruction_id finds it)."""
+    collapsed_into = getattr(pet, "collapsed_into", {})  # PETs of older dumps have none
+    positions: Dict[str, Set[int]] = {}
+    for function_name, entries in (loopstate_positions or {}).items():
+        for entry in entries:
+            if entry.loop_node_id is not None and entry.loop_node_id in collapsed_into:
+                positions.setdefault(function_name, set()).add(entry.position)
+    aliases: Dict[int, int] = {}
+    for cu in all_nodes(pet, CUNode):
+        if not cu.collapsed:
+            continue
+        first: Dict[str, int] = {}
+        for call in cu.node_calls:
+            if "callInstId" in call:
+                instruction = int(call["callInstId"])
+                aliases[instruction] = first.setdefault(call["cuid"], instruction)
+    return positions, {call: first for call, first in aliases.items() if call != first}
+
+
+def frames_without_collapsed_regions(
+    frames: Optional[_Frames], collapsed_positions: Dict[str, Set[int]], call_aliases: Dict[int, int]
+) -> Optional[_Frames]:
+    """The frames of a callpath as the collapsed PET has them: without the iteration buckets of collapsed loops (the
+    state then describes the context the collapsed CU lies in; a dependence carried only by a collapsed loop stays
+    inside the CU), and entered through the call instruction the merged calls of a collapsed CU are inlined for."""
+    if frames is None or (not collapsed_positions and not call_aliases):
+        return frames
+    return [
+        (
+            name,
+            call_aliases.get(call, call) if call is not None else None,
+            {p: b for p, b in buckets.items() if p not in collapsed_positions.get(name, ())},
+        )
+        for name, call, buckets in frames
+    ]
+
+
 class TaskGraph(object):  # type: ignore[misc]
     # Deprecated
     # class TaskGraph(Plottable, object):  # type: ignore[misc]
@@ -248,6 +294,8 @@ class TaskGraph(object):  # type: ignore[misc]
     # fixtures, which bypass it) still read as "states are interpreted"
     ignore_dependency_states: bool = False
     dynamic_dependency_file: Optional[str] = None
+    # the loopstate positions and call instructions of the regions collapsed in the PET, see __frames_of
+    _collapsed_regions: Optional[Tuple[Dict[str, Set[int]], Dict[int, int]]] = None
     static_dependency_file: Optional[str] = None
     root: TGNode
     function_id_map: Dict[PETNodeID, FunctionID] = dict()
@@ -3836,6 +3884,22 @@ class TaskGraph(object):  # type: ignore[misc]
         updated[loopstate_position] = ids
         return signature[:-1] + ((name, call, tuple(sorted(updated.items()))),)
 
+    def __frames_of(self, callpath: List[str]) -> Optional[_Frames]:
+        """The frames of a callpath (_callpath_frames), adapted to the collapsed regions of the PET."""
+        if self._collapsed_regions is None:
+            profiler_dir = (
+                None if self.dynamic_dependency_file is None else str(Path(self.dynamic_dependency_file).parent)
+            )
+            self._collapsed_regions = collapsed_regions_of(
+                self.pet,
+                (
+                    None
+                    if profiler_dir is None or not getattr(self.pet, "collapsed_into", {})
+                    else read_loopstate_positions(os.path.join(profiler_dir, LOOPSTATE_POSITIONS_FILE))
+                ),
+            )
+        return frames_without_collapsed_regions(self._callpath_frames(callpath), *self._collapsed_regions)
+
     @staticmethod
     def _callpath_frames(callpath: List[str]) -> Optional[List[Tuple[str, Optional[int], Dict[int, int]]]]:
         """The frames of a profiler callpath: (function name, call instruction id it was entered
@@ -4191,7 +4255,7 @@ class TaskGraph(object):  # type: ignore[misc]
             # a callpath ending with a call element describes the call instruction itself
             if len(callpath) == 0 or (callpath[-1].startswith("call_") and callpath[-1][5:].isdigit()):
                 continue
-            frames = self._callpath_frames(callpath)
+            frames = self.__frames_of(callpath)
             if frames is None:
                 continue
             observed += 1
@@ -4658,7 +4722,7 @@ class TaskGraph(object):  # type: ignore[misc]
         def state_frames(state_id: str) -> Optional[List[Tuple[str, Optional[int], Dict[int, int]]]]:
             if state_id not in frames_cache:
                 callpath = state_mappings_dict.get(state_id)
-                frames_cache[state_id] = self._callpath_frames(callpath) if callpath is not None else None
+                frames_cache[state_id] = self.__frames_of(callpath) if callpath is not None else None
             return frames_cache[state_id]
 
         def _is_approximate(location: str, state_id: str) -> bool:
