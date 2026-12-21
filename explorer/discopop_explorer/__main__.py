@@ -92,6 +92,9 @@ def parse_args(argv: Optional[List[str]] = None) -> ExplorerArguments:
         "effect if hotspot information exists (hotspot_detection/Hotspots.json); without it, the whole program is "
         "analyzed. Options: yes,no,maybe. Default: yes,maybe",
     )
+    parser.add_argument("--collapse-cold-regions", action="store_true", help="Experimental: collapse cold regions of "
+    "the PET step by step before the pattern detection, printing every step. Needs hotspot_detection/Hotspots.json.")
+    parser.add_argument("--collapse-max-steps", type=int, metavar="N", help="Stop collapsing after N steps.")
     parser.add_argument("--load-existing-doall-and-reduction-patterns", action="store_true", help="Skip pattern "
     "detection and insert existing patterns.json contents into the created detection_result.json")
     parser.add_argument("--log", type=str, default="WARNING", help="Specify log level: DEBUG, INFO, WARNING, ERROR, "
@@ -247,6 +250,8 @@ def parse_args(argv: Optional[List[str]] = None) -> ExplorerArguments:
         enable_unsure_suggestions_file=arguments.unsure_suggestions,
         unsure_max_blockers=arguments.unsure_max_blockers,
         enable_pattern_decisions_file=arguments.pattern_decisions,
+        collapse_cold_regions=arguments.collapse_cold_regions,
+        collapse_max_steps=arguments.collapse_max_steps,
     )
 
 
