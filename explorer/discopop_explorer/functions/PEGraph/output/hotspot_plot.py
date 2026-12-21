@@ -41,16 +41,31 @@ _EDGE_COLORS = {
 }
 
 
-def _children(pet: PEGraphX, node_id: NodeID) -> List[NodeID]:
-    children = {child for _, child, data in pet.g.out_edges(node_id, data="data") if data.etype == EdgeType.CHILD}
+def _children(pet: PEGraphX, node_id: NodeID, regions_only: bool = False) -> List[NodeID]:
+    """The CHILD successors in source order; with regions_only the nearest functions and loops below (through CUs)."""
+    children: Set[NodeID] = set()
+    stack = [node_id]
+    while stack:
+        for _, child, data in pet.g.out_edges(stack.pop(), data="data"):
+            if data.etype != EdgeType.CHILD or child in children:
+                continue
+            if regions_only and not isinstance(pet.node_at(child), (FunctionNode, LoopNode)):
+                stack.append(child)
+            else:
+                children.add(child)
     return sorted(children, key=lambda child: (pet.node_at(child).start_line, child))
 
 
-def tree_layout(pet: PEGraphX, root: Optional[NodeID] = None) -> Dict[NodeID, Tuple[float, float]]:
+def tree_layout(
+    pet: PEGraphX, root: Optional[NodeID] = None, regions_only: bool = False
+) -> Dict[NodeID, Tuple[float, float]]:
     """Positions along the CHILD edges: y is minus the depth, the leaves are placed side by side in source order and
-    a parent above the middle of its children. Only the subtree of root, if given."""
+    a parent above the middle of its children. Only the subtree of root, if given; only functions and loops with
+    regions_only."""
     if root is not None:
         roots = [root]
+    elif regions_only:
+        roots = sorted(n for n in pet.g.nodes if isinstance(pet.node_at(n), FunctionNode))
     else:
         has_parent: Set[NodeID] = {v for _, v, data in pet.g.edges(data="data") if data.etype == EdgeType.CHILD}
         roots = sorted(
@@ -62,7 +77,7 @@ def tree_layout(pet: PEGraphX, root: Optional[NodeID] = None) -> Dict[NodeID, Tu
     def place(node_id: NodeID, depth: int) -> None:
         nonlocal next_x
         pos[node_id] = (0.0, 0.0)  # visited
-        children = [child for child in _children(pet, node_id) if child not in pos]
+        children = [child for child in _children(pet, node_id, regions_only) if child not in pos]
         for child in children:
             place(child, depth + 1)
         if children:
@@ -78,21 +93,30 @@ def tree_layout(pet: PEGraphX, root: Optional[NodeID] = None) -> Dict[NodeID, Tu
 
 
 def show_hotspots(
-    pet: PEGraphX, file: Optional[str] = None, root: Optional[NodeID] = None, data_edges: bool = False
+    pet: PEGraphX,
+    file: Optional[str] = None,
+    root: Optional[NodeID] = None,
+    data_edges: bool = False,
+    regions_only: bool = False,
 ) -> None:
     """Plots the PET (or the subtree of root) with the hotspot classes; writes file if given, otherwise opens a
-    window. DATA edges only if data_edges (there are many)."""
-    pos = tree_layout(pet, root)
-    width = min(600.0, max(6.0, 0.9 * (max(x for x, _ in pos.values()) + 1)))
+    window. DATA edges only if data_edges (there are many); only functions and loops if regions_only (a CHILD edge
+    then leads to the nearest function or loop below)."""
+    pos = tree_layout(pet, root, regions_only)
+    width = min(600.0, max(6.0, 1.5 * (max(x for x, _ in pos.values()) + 1)))  # a label of 20 characters
     height = min(600.0, max(4.0, 1.2 * (1 - min(y for _, y in pos.values()))))
-    figure = Figure(figsize=(width, height)) if file is not None else plt.figure(figsize=(width, height))
+    figure: Any = Figure(figsize=(width, height)) if file is not None else plt.figure(figsize=(width, height))
     ax: Any = figure.add_subplot()  # matplotlib's annotations of Axes are incomplete for mypy
     ax.axis("off")
+    figure.subplots_adjust(left=0, right=1, bottom=0, top=1)  # the columns get the whole width
 
     for edge_type, color in _EDGE_COLORS.items():
         if edge_type == EdgeType.DATA and not data_edges:
             continue
-        edges = {(u, v) for u, v, data in pet.g.edges(data="data") if data.etype == edge_type and u in pos and v in pos}
+        if edge_type == EdgeType.CHILD:
+            edges = {(u, v) for u in pos for v in _children(pet, u, regions_only) if v in pos}
+        else:
+            edges = {(u, v) for u, v, d in pet.g.edges(data="data") if d.etype == edge_type and u in pos and v in pos}
         if edges:
             nx.draw_networkx_edges(pet.g, pos, edgelist=sorted(edges), edge_color=color, ax=ax, node_size=0)
 

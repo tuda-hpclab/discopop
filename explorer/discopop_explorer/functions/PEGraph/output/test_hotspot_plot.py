@@ -52,6 +52,12 @@ def test_tree_layout_of_a_subtree(pet: PEGraphX) -> None:
     assert set(tree_layout(pet, LOOP)) == {LOOP, CU_B, CU_C}
 
 
+def test_regions_only_keeps_functions_and_loops(pet: PEGraphX) -> None:
+    pos = tree_layout(pet, regions_only=True)
+    assert set(pos) == {F, LOOP}
+    assert pos[LOOP] == (0.0, -1.0) and pos[F] == (0.0, 0.0)
+
+
 def test_the_plot_is_written_to_a_file(pet: PEGraphX, tmp_path: Path) -> None:
     show_hotspots(pet, str(tmp_path / "pet.svg"), data_edges=True)
     svg = (tmp_path / "pet.svg").read_text()
