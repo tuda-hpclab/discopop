@@ -18,7 +18,7 @@ from discopop_explorer.classes.PEGraph.PEGraphX import PEGraphX
 from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.enums.NodeType import NodeType
 from discopop_explorer.functions.PEGraph import collapsing
-from discopop_explorer.functions.PEGraph.collapsing import assign_hotspot_types, collapse_cold_regions
+from discopop_explorer.functions.PEGraph.collapsing import assign_hotspot_types, at_least, collapse_cold_regions
 from discopop_explorer.pattern_detectors.task_hotspots import HotspotInformation
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
 from discopop_library.HostpotLoader.HotspotType import HotspotType
@@ -68,7 +68,7 @@ def test_every_node_gets_the_class_of_the_innermost_region_with_an_entry(pet: PE
 def _stand_in(monkeypatch: Any, candidates: List[NodeID], remove: bool = True) -> None:
     """Selects the candidates in turn (into F) and removes each with its children."""
     queue = list(candidates)
-    monkeypatch.setattr(collapsing, "select_next_collapse", lambda pet: (queue.pop(0), F) if queue else None)
+    monkeypatch.setattr(collapsing, "select_next_collapse", lambda pet, until: (queue.pop(0), F) if queue else None)
 
     def apply(pet: PEGraphX, node: NodeID, into: NodeID) -> List[NodeID]:
         removed = [node] + list(pet.g.successors(node)) if remove else []
@@ -90,7 +90,8 @@ def test_without_a_candidate_nothing_changes(pet: PEGraphX, caplog: Any) -> None
     caplog.set_level(logging.INFO, logger="Explorer")
     assign_hotspot_types(pet, HOTSPOTS)
     assert collapse_cold_regions(pet) == 0
-    header, before, after = caplog.messages
+    until, header, before, after = caplog.messages
+    assert until == "collapsing until MAYBE"
     assert _cells(header) == [
         "step",
         "removed",
@@ -118,7 +119,7 @@ def test_numbers_are_info_and_targets_debug_in_columns(pet: PEGraphX, monkeypatc
     ]
     assert _cells(second)[1].startswith("CUNode       2:8        2:41-41         none  -> FunctionNode")
 
-    numbers_header, before, step_1, step_2, after = info
+    _, numbers_header, before, step_1, step_2, after = info
     assert all(_separators(row) == _separators(numbers_header) for row in (before, step_1, step_2, after))
     assert _cells(step_1)[:3] == ["1", "2", "9       4       2       2       1"]
     assert _cells(step_2)[:3] == ["2", "1", "8       3       2       2       1"]
@@ -130,3 +131,17 @@ def test_max_steps_and_a_step_removing_nothing_stop_the_collapsing(pet: PEGraphX
     assert collapse_cold_regions(pet, max_steps=1) == 1
     _stand_in(monkeypatch, [CU_E, CU_E], remove=False)
     assert collapse_cold_regions(pet) == 1
+
+
+def test_at_least_follows_the_hotness() -> None:
+    assert at_least(HotspotType.YES, HotspotType.MAYBE) and at_least(HotspotType.MAYBE, HotspotType.MAYBE)
+    assert not at_least(HotspotType.NO, HotspotType.MAYBE) and not at_least(HotspotType.MAYBE, HotspotType.YES)
+    assert at_least(HotspotType.NO, HotspotType.NO) and not at_least(None, HotspotType.NO)
+
+
+def test_the_selection_gets_the_hotspot_type_to_collapse_until(pet: PEGraphX, monkeypatch: Any) -> None:
+    seen: List[HotspotType] = []
+    monkeypatch.setattr(collapsing, "select_next_collapse", lambda pet, until: seen.append(until))
+    collapse_cold_regions(pet, HotspotType.YES)
+    collapse_cold_regions(pet)
+    assert seen == [HotspotType.YES, HotspotType.MAYBE]

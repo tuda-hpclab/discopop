@@ -71,10 +71,19 @@ def assign_hotspot_types(pet: PEGraphX, hotspots: HotspotInformation) -> None:
             node.hotspot_type = own if own is not None else parent.hotspot_type
 
 
-def select_next_collapse(pet: PEGraphX) -> Optional[Tuple[NodeID, NodeID]]:
+# HotspotType's values do not follow the hotness (NO = 0, YES = 1, MAYBE = 2)
+_HOTNESS = {HotspotType.NO: 0, HotspotType.MAYBE: 1, HotspotType.YES: 2}
+
+
+def at_least(hotspot_type: Optional[HotspotType], until: HotspotType) -> bool:
+    """Whether a class is at least as hot as until; no class (None) is never."""
+    return hotspot_type is not None and _HOTNESS[hotspot_type] >= _HOTNESS[until]
+
+
+def select_next_collapse(pet: PEGraphX, until: HotspotType) -> Optional[Tuple[NodeID, NodeID]]:
     """(node, node it is collapsed into), None if nothing is left to collapse.
 
-    TODO: select the innermost cold subtree whose parent is not yet at least MAYBE (bottom-up).
+    TODO: select the innermost subtree below the hotspot type until whose parent is not yet at least until (bottom-up).
     """
     return None
 
@@ -122,15 +131,18 @@ def _numbers(pet: PEGraphX, label: str, removed: str = "") -> str:
     )
 
 
-def collapse_cold_regions(pet: PEGraphX, max_steps: Optional[int] = None) -> int:
+def collapse_cold_regions(
+    pet: PEGraphX, until: HotspotType = HotspotType.MAYBE, max_steps: Optional[int] = None
+) -> int:
     """Collapses cold regions of the PET in place, one logged row per step; returns the number of steps.
     Expects the hotspot classes of the nodes to be set (assign_hotspot_types)."""
     logger.debug(_TARGET_HEADER)
+    logger.info(f"collapsing until {until.name}")
     logger.info(_NUMBERS_HEADER)
     logger.info(_numbers(pet, "before"))
     steps = 0
     while max_steps is None or steps < max_steps:
-        candidate = select_next_collapse(pet)
+        candidate = select_next_collapse(pet, until)
         if candidate is None:
             break
         node, into = (pet.node_at(node_id) for node_id in candidate)

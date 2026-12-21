@@ -105,6 +105,7 @@ class ExplorerArguments(GeneralArguments):
     # collapse cold regions of the PET before the pattern detection, see functions/PEGraph/collapsing.py
     collapse_cold_regions: bool = False
     collapse_max_steps: Optional[int] = None  # None means no limit
+    collapse_until: HotspotType = HotspotType.MAYBE  # collapse up to code of this hotspot type
 
     def __post_init__(self) -> None:
         self.__validate()
@@ -165,6 +166,7 @@ def __run(
     unsure_suggestions: Optional[UnsureSuggestions] = None,
     collapsing_hotspots: Optional[Dict[HotspotType, List[Tuple[int, int, HotspotNodeType, str, float]]]] = None,
     collapse_max_steps: Optional[int] = None,
+    collapse_until: HotspotType = HotspotType.MAYBE,
 ) -> DetectionResult:
     """pattern_decisions, if given, receives which candidates the pattern detection considered and
     why it rejected them. It stays empty when existing patterns are loaded."""
@@ -193,7 +195,7 @@ def __run(
             show_hotspots(pet)
             # !DEBUG
             with stage("Collapsing cold regions"):
-                collapse_cold_regions(pet, collapse_max_steps)
+                collapse_cold_regions(pet, collapse_until, collapse_max_steps)
 
     # pet.show()
     # TODO add visualization
@@ -338,6 +340,7 @@ def run(arguments: ExplorerArguments) -> None:
                 unsure_suggestions=unsure_suggestions,
                 collapsing_hotspots=collapsing_hotspots,
                 collapse_max_steps=arguments.collapse_max_steps,
+                collapse_until=arguments.collapse_until,
             )
 
         end = time.time()

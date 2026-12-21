@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from discopop_explorer.__main__ import parse_args
+from discopop_library.HostpotLoader.HotspotType import HotspotType
 
 
 @pytest.fixture  # type: ignore[misc]
@@ -83,3 +84,10 @@ def test_collapsing_of_cold_regions_is_off_by_default(dot_discopop: Path) -> Non
 def test_collapsing_of_cold_regions_reaches_the_explorer_arguments(dot_discopop: Path) -> None:
     arguments = parse_args(["--path", str(dot_discopop), "--collapse-cold-regions", "--collapse-max-steps", "3"])
     assert (arguments.collapse_cold_regions, arguments.collapse_max_steps) == (True, 3)
+
+
+def test_collapse_until_is_maybe_by_default_and_configurable(dot_discopop: Path) -> None:
+    assert parse_args(["--path", str(dot_discopop)]).collapse_until == HotspotType.MAYBE
+    assert parse_args(["--path", str(dot_discopop), "--collapse-until", "yes"]).collapse_until == HotspotType.YES
+    with pytest.raises(SystemExit):
+        parse_args(["--path", str(dot_discopop), "--collapse-until", "hot"])
