@@ -93,7 +93,8 @@ def parse_args(argv: Optional[List[str]] = None) -> ExplorerArguments:
         "analyzed. Options: yes,no,maybe. Default: yes,maybe",
     )
     parser.add_argument("--collapse-cold-regions", action="store_true", help="Experimental: collapse cold regions of "
-    "the PET step by step before the pattern detection, printing every step. Needs hotspot_detection/Hotspots.json.")
+    "the PET step by step before the pattern detection, logging every step (--log INFO). Needs "
+    "hotspot_detection/Hotspots.json.")
     parser.add_argument("--collapse-max-steps", type=int, metavar="N", help="Stop collapsing after N steps.")
     parser.add_argument("--load-existing-doall-and-reduction-patterns", action="store_true", help="Skip pattern "
     "detection and insert existing patterns.json contents into the created detection_result.json")

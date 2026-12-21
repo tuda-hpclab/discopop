@@ -49,7 +49,7 @@ from discopop_explorer.json_serializer import PatternBaseSerializer
 from discopop_explorer.utilities.PEGraphConstruction.parser import parse_inputs
 from discopop_explorer.utilities.callpath_states import add_runtime_states, read_callpath_tree, RUNTIME_STATES_FILE
 from discopop_explorer.pattern_detection import PatternDetectorX
-from discopop_explorer.functions.PEGraph.collapsing import collapse_cold_regions
+from discopop_explorer.functions.PEGraph.collapsing import assign_hotspot_types, collapse_cold_regions
 from discopop_explorer.classes.patterns.UnsureSuggestions import DEFAULT_MAX_BLOCKERS, UnsureSuggestions
 from discopop_explorer.classes.patterns.PatternDecisions import PatternDecisionLog
 
@@ -183,8 +183,13 @@ def __run(
         pet.validate()
 
     if collapsing_hotspots is not None:
-        with stage("Collapsing cold regions"):
-            collapse_cold_regions(pet, collapsing_hotspots, collapse_max_steps)
+        if not collapsing_hotspots:
+            warn("No hotspot information (hotspot_detection/Hotspots.json): cold regions are not collapsed")
+        else:
+            with stage("Assigning hotspot classes to the PET"):
+                assign_hotspot_types(pet, collapsing_hotspots)
+            with stage("Collapsing cold regions"):
+                collapse_cold_regions(pet, collapse_max_steps)
 
     # pet.show()
     # TODO add visualization

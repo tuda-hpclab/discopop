@@ -6,8 +6,9 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""The frame of the collapsing of cold regions: hotness lookup and the iteration, with a stand-in collapse."""
+"""The collapsing of cold regions: the hotspot classes of the nodes and the iteration, with a stand-in collapse."""
 
+import logging
 from typing import Any, List
 
 import pytest
@@ -17,49 +18,59 @@ from discopop_explorer.classes.PEGraph.PEGraphX import PEGraphX
 from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.enums.NodeType import NodeType
 from discopop_explorer.functions.PEGraph import collapsing
-from discopop_explorer.functions.PEGraph.collapsing import HotnessIndex, collapse_cold_regions
+from discopop_explorer.functions.PEGraph.collapsing import assign_hotspot_types, collapse_cold_regions
 from discopop_explorer.pattern_detectors.task_hotspots import HotspotInformation
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
 from discopop_library.HostpotLoader.HotspotType import HotspotType
 
-# the file of a function's node id (0) is not the file of its code (2)
-FUNCTION, CU_A, LOOP, CU_B, OTHER_LOOP = (NodeID(i) for i in ("0:1", "2:1", "2:2", "2:3", "2:4"))
+# f() { cu_a; for (line 10, MAYBE) { cu_b; for (line 11, no entry) { cu_c } } for (line 20, NO) { cu_d } }
+# g() { cu_e }  (no entry);  the file of a function's node id (0) is not the file of its code (2)
+F, CU_A, LOOP, CU_B, INNER, CU_C, COLD, CU_D, G, CU_E, DUMMY = (
+    NodeID(i) for i in ("0:1", "2:1", "2:2", "2:3", "2:4", "2:5", "2:6", "2:7", "0:2", "2:8", "2:9")
+)
 HOTSPOTS: HotspotInformation = {
-    HotspotType.NO: [(2, 1, HotspotNodeType.FUNCTION, "f", 1.0)],
-    HotspotType.YES: [(2, 10, HotspotNodeType.LOOP, "loop", 0.5)],
+    HotspotType.YES: [(2, 1, HotspotNodeType.FUNCTION, "f", 1.0)],
+    HotspotType.MAYBE: [(2, 10, HotspotNodeType.LOOP, "loop", 0.5)],
+    HotspotType.NO: [(2, 20, HotspotNodeType.LOOP, "loop", 0.1)],
 }
 
 
 @pytest.fixture  # type: ignore[misc]
 def pet(make_node: Any, build_pet_graph: Any) -> PEGraphX:
-    """f() { cu_a; for (line 10) { cu_b } for (line 20) {} }, parent_function_id not set yet"""
     nodes = [
-        make_node(FUNCTION, NodeType.FUNC, name="f", start_line=1, end_line=30),
+        make_node(F, NodeType.FUNC, name="f", start_line=1, end_line=30),
         make_node(CU_A, start_line=2),
-        make_node(LOOP, NodeType.LOOP, name="loop", start_line=10, end_line=12),
-        make_node(CU_B, start_line=11),
-        make_node(OTHER_LOOP, NodeType.LOOP, name="loop", start_line=20, end_line=22),
+        make_node(LOOP, NodeType.LOOP, name="loop", start_line=10, end_line=15),
+        make_node(CU_B, start_line=10),
+        make_node(INNER, NodeType.LOOP, name="loop", start_line=11, end_line=12),
+        make_node(CU_C, start_line=12),
+        make_node(COLD, NodeType.LOOP, name="loop", start_line=20, end_line=22),
+        make_node(CU_D, start_line=21),
+        make_node(G, NodeType.FUNC, name="g", start_line=40, end_line=45),
+        make_node(CU_E, start_line=41),
+        make_node(DUMMY, NodeType.DUMMY),
     ]
-    children = [(FUNCTION, CU_A), (FUNCTION, LOOP), (FUNCTION, OTHER_LOOP), (LOOP, CU_B)]
+    children = [(F, CU_A), (F, LOOP), (LOOP, CU_B), (LOOP, INNER), (INNER, CU_C), (F, COLD), (COLD, CU_D), (G, CU_E)]
     return build_pet_graph(nodes, [(a, b, EdgeType.CHILD) for a, b in children])  # type: ignore[no-any-return]
 
 
-def test_hotness_of_functions_loops_and_cus(pet: PEGraphX) -> None:
-    hotness = HotnessIndex(pet, HOTSPOTS)
-    assert hotness.hotness(pet.node_at(FUNCTION)) == HotspotType.NO  # matched by the file of its CUs
-    assert hotness.hotness(pet.node_at(LOOP)) == HotspotType.YES
-    assert hotness.hotness(pet.node_at(CU_B)) == HotspotType.NO  # the class of its function
-    assert hotness.hotness(pet.node_at(OTHER_LOOP)) is None  # no entry is not NO
+def test_every_node_gets_the_class_of_the_innermost_region_with_an_entry(pet: PEGraphX) -> None:
+    assign_hotspot_types(pet, HOTSPOTS)
+    classes = {node_id: pet.node_at(node_id).hotspot_type for node_id in pet.g.nodes}
+    assert classes[F] == classes[CU_A] == HotspotType.YES  # f matched by the file of its CUs
+    assert classes[LOOP] == classes[CU_B] == HotspotType.MAYBE
+    assert classes[INNER] == classes[CU_C] == HotspotType.MAYBE  # no entry: the class of the enclosing loop
+    assert classes[COLD] == classes[CU_D] == HotspotType.NO  # not monotone: NO inside YES
+    assert classes[G] is None and classes[CU_E] is None  # no entry is not NO
+    assert classes[DUMMY] is None
 
 
 def _stand_in(monkeypatch: Any, candidates: List[NodeID], remove: bool = True) -> None:
-    """Selects the candidates in turn (into FUNCTION) and removes each with its children."""
+    """Selects the candidates in turn (into F) and removes each with its children."""
     queue = list(candidates)
-    monkeypatch.setattr(
-        collapsing, "select_next_collapse", lambda pet, hotness: (queue.pop(0), FUNCTION) if queue else None
-    )
+    monkeypatch.setattr(collapsing, "select_next_collapse", lambda pet: (queue.pop(0), F) if queue else None)
 
-    def apply(pet: PEGraphX, hotness: HotnessIndex, node: NodeID, into: NodeID) -> List[NodeID]:
+    def apply(pet: PEGraphX, node: NodeID, into: NodeID) -> List[NodeID]:
         removed = [node] + list(pet.g.successors(node)) if remove else []
         pet.g.remove_nodes_from(removed)
         return removed
@@ -67,36 +78,32 @@ def _stand_in(monkeypatch: Any, candidates: List[NodeID], remove: bool = True) -
     monkeypatch.setattr(collapsing, "apply_collapse", apply)
 
 
-def test_without_a_candidate_nothing_changes(pet: PEGraphX, capsys: Any) -> None:
-    assert collapse_cold_regions(pet, HOTSPOTS) == 0
-    out = capsys.readouterr().out
-    assert (
-        "PET before collapsing: 5 nodes (CUNode 2, FunctionNode 1, LoopNode 2); CUs by class: YES 0, MAYBE 0, NO 2"
-        in out
-    )
-    assert "PET after 0 collapse step(s): 5 nodes" in out
+def test_without_a_candidate_nothing_changes(pet: PEGraphX, caplog: Any) -> None:
+    caplog.set_level(logging.INFO, logger="Explorer")
+    assign_hotspot_types(pet, HOTSPOTS)
+    assert collapse_cold_regions(pet) == 0
+    out = caplog.text
+    assert "PET before collapsing: 11 nodes (CUNode 5, DummyNode 1, FunctionNode 2, LoopNode 3); " in out
+    assert "CUs by class: YES 1, MAYBE 2, NO 1, none 1" in out
+    assert "PET after 0 collapse step(s): 11 nodes" in out
 
 
-def test_every_step_is_printed(pet: PEGraphX, monkeypatch: Any, capsys: Any) -> None:
-    _stand_in(monkeypatch, [LOOP, OTHER_LOOP])
-    assert collapse_cold_regions(pet, HOTSPOTS) == 2
-    out = capsys.readouterr().out
+def test_every_step_is_logged(pet: PEGraphX, monkeypatch: Any, caplog: Any) -> None:
+    caplog.set_level(logging.INFO, logger="Explorer")
+    assign_hotspot_types(pet, HOTSPOTS)
+    _stand_in(monkeypatch, [COLD, CU_E])
+    assert collapse_cold_regions(pet) == 2
+    out = caplog.text
     assert (
-        "[step 1] LoopNode 2:2 loop [2:10-12] (YES) -> FunctionNode 0:1 f [0:1-30] (NO): removed 2 node(s), 3 left"
+        "[step 1] LoopNode 2:6 loop [2:20-22] (NO) -> FunctionNode 0:1 f [0:1-30] (YES): removed 2 node(s), 9 left"
         in out
     )
-    assert "[step 2] LoopNode 2:4 loop [2:20-22] (none) -> FunctionNode 0:1 f" in out
-    assert "PET after 2 collapse step(s): 2 nodes" in out
+    assert "[step 2] CUNode 2:8 cu [2:41-41] (none) -> FunctionNode 0:1 f" in out
+    assert "PET after 2 collapse step(s): 8 nodes" in out
 
 
 def test_max_steps_and_a_step_removing_nothing_stop_the_collapsing(pet: PEGraphX, monkeypatch: Any) -> None:
-    _stand_in(monkeypatch, [LOOP, OTHER_LOOP])
-    assert collapse_cold_regions(pet, HOTSPOTS, max_steps=1) == 1
-    _stand_in(monkeypatch, [OTHER_LOOP, OTHER_LOOP], remove=False)
-    assert collapse_cold_regions(pet, HOTSPOTS) == 1
-
-
-def test_without_hotspots_nothing_is_collapsed(pet: PEGraphX, monkeypatch: Any) -> None:
-    _stand_in(monkeypatch, [LOOP])
-    assert collapse_cold_regions(pet, {}) == 0
-    assert pet.g.number_of_nodes() == 5
+    _stand_in(monkeypatch, [COLD, CU_E])
+    assert collapse_cold_regions(pet, max_steps=1) == 1
+    _stand_in(monkeypatch, [CU_E, CU_E], remove=False)
+    assert collapse_cold_regions(pet) == 1

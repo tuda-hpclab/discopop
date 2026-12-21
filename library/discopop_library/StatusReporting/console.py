@@ -241,14 +241,6 @@ def progress(
         return tqdm(iterable, total=total, desc=desc, **kwargs)
 
 
-def detail(msg: str) -> None:
-    """Print a persistent line of user-facing output on stdout, e.g. one step of an iterative process. Unlike `print`,
-    it does not garble the live spinners and progress bars (it is written above them); unlike `success` / `warn`, it
-    does not depend on the log level."""
-    with _RENDER_LOCK:
-        tqdm.write(msg, file=sys.stdout)
-
-
 def success(msg: str) -> None:
     """Log a successful step outcome, consistently color-coded across the codebase."""
     logger.info(colored(f"✓ {msg}", "green"))
