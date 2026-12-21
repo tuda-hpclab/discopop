@@ -13,7 +13,7 @@ a box filled with the color of its hotspot_type (see collapsing.assign_hotspot_t
 type. Use: ``show_hotspots(pet)`` opens a window, ``show_hotspots(pet, "pet.svg")`` writes a file.
 """
 
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import matplotlib.pyplot as plt  # type: ignore
 import networkx as nx  # type: ignore
@@ -57,18 +57,18 @@ def _children(pet: PEGraphX, node_id: NodeID, regions_only: bool = False) -> Lis
 
 
 def tree_layout(
-    pet: PEGraphX, root: Optional[NodeID] = None, regions_only: bool = False
+    pet: PEGraphX, roots: Optional[Sequence[NodeID]] = None, regions_only: bool = False
 ) -> Dict[NodeID, Tuple[float, float]]:
     """Positions along the CHILD edges: y is minus the depth, the leaves are placed side by side in source order and
-    a parent above the middle of its children. Only the subtree of root, if given; only functions and loops with
-    regions_only."""
-    if root is not None:
-        roots = [root]
+    a parent above the middle of its children. Only the subtrees of roots (side by side), if given; only functions and
+    loops with regions_only."""
+    if roots is not None:
+        starts = list(roots)
     elif regions_only:
-        roots = sorted(n for n in pet.g.nodes if isinstance(pet.node_at(n), FunctionNode))
+        starts = sorted(n for n in pet.g.nodes if isinstance(pet.node_at(n), FunctionNode))
     else:
         has_parent: Set[NodeID] = {v for _, v, data in pet.g.edges(data="data") if data.etype == EdgeType.CHILD}
-        roots = sorted(
+        starts = sorted(
             (n for n in pet.g.nodes if n not in has_parent), key=lambda n: (isinstance(pet.node_at(n), DummyNode), n)
         )
     pos: Dict[NodeID, Tuple[float, float]] = {}
@@ -86,7 +86,7 @@ def tree_layout(
             x, next_x = next_x, next_x + 1
         pos[node_id] = (x, -float(depth))
 
-    for node_id in roots:
+    for node_id in starts:
         if node_id not in pos:
             place(node_id, 0)
     return pos
@@ -95,15 +95,17 @@ def tree_layout(
 def show_hotspots(
     pet: PEGraphX,
     file: Optional[str] = None,
-    root: Optional[NodeID] = None,
+    roots: Optional[Sequence[NodeID]] = None,
     data_edges: bool = False,
     regions_only: bool = False,
 ) -> None:
-    """Plots the PET (or the subtree of root) with the hotspot classes; writes file if given, otherwise opens a
-    window. DATA edges only if data_edges (there are many); only functions and loops if regions_only (a CHILD edge
-    then leads to the nearest function or loop below)."""
-    pos = tree_layout(pet, root, regions_only)
-    width = min(600.0, max(6.0, 1.5 * (max(x for x, _ in pos.values()) + 1)))  # a label of 20 characters
+    """Plots the PET (or the subtrees of roots, side by side) with the hotspot classes; writes file if given,
+    otherwise opens a window. DATA edges only if data_edges (there are many); only functions and loops if regions_only
+    (a CHILD edge then leads to the nearest function or loop below)."""
+    pos = tree_layout(pet, roots, regions_only)
+    # a column of 1.5 inches holds a label of 20 characters; one more column on the left for the legend
+    columns = max(x for x, _ in pos.values()) + 1
+    width = min(600.0, max(6.0, 1.5 * (columns + 1)))
     height = min(600.0, max(4.0, 1.2 * (1 - min(y for _, y in pos.values()))))
     figure: Any = Figure(figsize=(width, height)) if file is not None else plt.figure(figsize=(width, height))
     ax: Any = figure.add_subplot()  # matplotlib's annotations of Axes are incomplete for mypy
@@ -153,6 +155,7 @@ def show_hotspots(
     ]
     ax.legend(handles=legend, loc="upper left", fontsize=7)
     ax.margins(0.05)
+    ax.set_xlim(-1.5, columns - 0.5)
 
     if file is not None:
         figure.savefig(file, bbox_inches="tight")

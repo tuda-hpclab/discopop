@@ -49,7 +49,12 @@ def test_tree_layout_follows_the_child_edges_in_source_order(pet: PEGraphX) -> N
 
 
 def test_tree_layout_of_a_subtree(pet: PEGraphX) -> None:
-    assert set(tree_layout(pet, LOOP)) == {LOOP, CU_B, CU_C}
+    assert set(tree_layout(pet, [LOOP])) == {LOOP, CU_B, CU_C}
+
+
+def test_tree_layout_of_several_subtrees_side_by_side(pet: PEGraphX) -> None:
+    pos = tree_layout(pet, [LOOP, CU_A])
+    assert pos[CU_B] == (0.0, -1.0) and pos[CU_C] == (1.0, -1.0) and pos[CU_A] == (2.0, 0.0)
 
 
 def test_regions_only_keeps_functions_and_loops(pet: PEGraphX) -> None:
