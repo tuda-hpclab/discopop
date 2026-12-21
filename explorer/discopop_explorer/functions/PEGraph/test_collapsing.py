@@ -91,29 +91,38 @@ def test_without_a_candidate_nothing_changes(pet: PEGraphX, caplog: Any) -> None
     assign_hotspot_types(pet, HOTSPOTS)
     assert collapse_cold_regions(pet) == 0
     header, before, after = caplog.messages
-    assert _cells(header)[0] == "step" and _cells(before)[0] == "before" and _cells(after)[0] == "after"
-    # nodes, CUs, loops, funcs, dummies | CU YES, MAYBE, NO, none
-    assert _cells(before)[3:5] == ["11       5       3       2       1", "1        2        1        1"]
-    assert _cells(after)[3:5] == _cells(before)[3:5]
+    assert _cells(header) == [
+        "step",
+        "removed",
+        "nodes     CUs   loops   funcs dummies",
+        "CU YES CU MAYBE    CU NO  CU none",
+    ]
+    assert _cells(before) == ["before", "", "11       5       3       2       1", "1        2        1        1"]
+    assert _cells(after)[0] == "after" and _cells(after)[1:] == _cells(before)[1:]
 
 
-def test_every_step_is_one_row_in_the_columns_of_the_header(pet: PEGraphX, monkeypatch: Any, caplog: Any) -> None:
-    caplog.set_level(logging.INFO, logger="Explorer")
+def test_numbers_are_info_and_targets_debug_in_columns(pet: PEGraphX, monkeypatch: Any, caplog: Any) -> None:
+    caplog.set_level(logging.DEBUG, logger="Explorer")
     assign_hotspot_types(pet, HOTSPOTS)
     _stand_in(monkeypatch, [COLD, CU_E])
     assert collapse_cold_regions(pet) == 2
-    header, before, first, second, after = caplog.messages
-    assert all(_separators(row)[:6] == _separators(header)[:6] for row in (before, first, second, after))
-    assert _cells(first)[:4] == [
+    debug = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+    info = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+
+    target_header, first, second = debug
+    assert all(_separators(row)[:2] == _separators(target_header)[:2] for row in (first, second))
+    assert _cells(first) == [
         "1",
         "LoopNode     2:6        2:20-22         NO    -> FunctionNode 0:1        0:1-30          YES",
-        "2",
-        "9       4       2       2       1",
+        "loop -> f",
     ]
-    assert _cells(first)[5] == "loop -> f"
     assert _cells(second)[1].startswith("CUNode       2:8        2:41-41         none  -> FunctionNode")
-    assert _cells(second)[3] == "8       3       2       2       1"
-    assert _cells(after)[0] == "after" and _cells(after)[3] == _cells(second)[3]
+
+    numbers_header, before, step_1, step_2, after = info
+    assert all(_separators(row) == _separators(numbers_header) for row in (before, step_1, step_2, after))
+    assert _cells(step_1)[:3] == ["1", "2", "9       4       2       2       1"]
+    assert _cells(step_2)[:3] == ["2", "1", "8       3       2       2       1"]
+    assert _cells(after)[2] == _cells(step_2)[2]
 
 
 def test_max_steps_and_a_step_removing_nothing_stop_the_collapsing(pet: PEGraphX, monkeypatch: Any) -> None:

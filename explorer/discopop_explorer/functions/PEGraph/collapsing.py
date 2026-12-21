@@ -91,47 +91,43 @@ def _class_name(node: Node) -> str:
     return node.hotspot_type.name if node.hotspot_type is not None else "none"
 
 
-# one header, then one row per state of the PET in fixed-width columns, so that consecutive rows can be compared;
-# names (any length) come last
-_NODE_HEADER = f"{'type':<12} {'id':<10} {'lines':<15} {'class':<5}"
+# fixed-width columns, labels once, so that consecutive rows can be compared. INFO: the numbers of the PET before,
+# after every step and after the collapsing; DEBUG: what a step collapsed into what (names, of any length, last)
 _TYPES = {"CUNode": "CUs", "LoopNode": "loops", "FunctionNode": "funcs", "DummyNode": "dummies"}
 _CLASSES = ("YES", "MAYBE", "NO", "none")
-_HEADER = (
-    f"{'step':>6} | {_NODE_HEADER} -> {_NODE_HEADER} | {'removed':>7} | {'nodes':>7}"
+_NUMBERS_HEADER = (
+    f"{'step':>6} | {'removed':>7} | {'nodes':>7}"
     + "".join(f" {label:>7}" for label in _TYPES.values())
     + " |"
     + "".join(f" {'CU ' + name:>8}" for name in _CLASSES)
-    + " | names"
 )
+_NODE_HEADER = f"{'type':<12} {'id':<10} {'lines':<15} {'class':<5}"
+_TARGET_HEADER = f"{'step':>6} | {_NODE_HEADER} -> {_NODE_HEADER} | names"
 
 
-def _node_columns(node: Optional[Node]) -> str:
-    if node is None:
-        return " " * len(_NODE_HEADER)
+def _node_columns(node: Node) -> str:
     location = f"{node.file_id}:{node.start_line}-{node.end_line}"
     return f"{type(node).__name__:<12} {node.id:<10} {location:<15} {_class_name(node):<5}"
 
 
-def _row(pet: PEGraphX, label: str, node: Optional[Node] = None, into: Optional[Node] = None, removed: str = "") -> str:
+def _numbers(pet: PEGraphX, label: str, removed: str = "") -> str:
     nodes = [n for _, n in pet.g.nodes(data="data")]
     types = Counter(type(n).__name__ for n in nodes)
     classes = Counter(_class_name(n) for n in nodes if isinstance(n, CUNode))
-    arrow = "->" if node is not None else "  "
-    names = f"{node.name} -> {into.name}" if node is not None and into is not None else ""
     return (
-        f"{label:>6} | {_node_columns(node)} {arrow} {_node_columns(into)} | {removed:>7} | {len(nodes):>7}"
+        f"{label:>6} | {removed:>7} | {len(nodes):>7}"
         + "".join(f" {types[name]:>7}" for name in _TYPES)
         + " |"
         + "".join(f" {classes[name]:>8}" for name in _CLASSES)
-        + f" | {names}"
-    ).rstrip()
+    )
 
 
 def collapse_cold_regions(pet: PEGraphX, max_steps: Optional[int] = None) -> int:
     """Collapses cold regions of the PET in place, one logged row per step; returns the number of steps.
     Expects the hotspot classes of the nodes to be set (assign_hotspot_types)."""
-    logger.info(_HEADER)
-    logger.info(_row(pet, "before"))
+    logger.debug(_TARGET_HEADER)
+    logger.info(_NUMBERS_HEADER)
+    logger.info(_numbers(pet, "before"))
     steps = 0
     while max_steps is None or steps < max_steps:
         candidate = select_next_collapse(pet)
@@ -139,10 +135,11 @@ def collapse_cold_regions(pet: PEGraphX, max_steps: Optional[int] = None) -> int
             break
         node, into = (pet.node_at(node_id) for node_id in candidate)
         steps += 1
+        logger.debug(f"{steps:>6} | {_node_columns(node)} -> {_node_columns(into)} | {node.name} -> {into.name}")
         removed = apply_collapse(pet, node.id, into.id)
-        logger.info(_row(pet, str(steps), node, into, str(len(removed))))
+        logger.info(_numbers(pet, str(steps), str(len(removed))))
         if not removed:
             warn(f"Collapse step {steps} removed no node, stopping")
             break
-    logger.info(_row(pet, "after"))
+    logger.info(_numbers(pet, "after"))
     return steps
