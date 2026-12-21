@@ -91,38 +91,47 @@ def _class_name(node: Node) -> str:
     return node.hotspot_type.name if node.hotspot_type is not None else "none"
 
 
-def _describe(pet: PEGraphX, node_id: NodeID) -> str:
-    node = pet.node_at(node_id)
+# fixed-width columns, so that consecutive lines of the log can be compared; names (any length) come last
+_TYPES = ("CUNode", "LoopNode", "FunctionNode", "DummyNode")
+_CLASSES = ("YES", "MAYBE", "NO", "none")
+
+
+def _columns(node: Node) -> str:
     location = f"{node.file_id}:{node.start_line}-{node.end_line}"
-    return f"{type(node).__name__} {node.id} {node.name} [{location}] ({_class_name(node)})"
+    return f"{type(node).__name__:<12} {node.id:<10} {location:<15} {_class_name(node):<5}"
 
 
-def _statistics(pet: PEGraphX) -> str:
+def _statistics(label: str, pet: PEGraphX) -> str:
     nodes = [node for _, node in pet.g.nodes(data="data")]
     types = Counter(type(node).__name__ for node in nodes)
     classes = Counter(_class_name(node) for node in nodes if isinstance(node, CUNode))
+    type_names = list(_TYPES) + sorted(set(types) - set(_TYPES))
     return (
-        f"{len(nodes)} nodes ({', '.join(f'{name} {count}' for name, count in sorted(types.items()))}); "
-        f"CUs by class: {', '.join(f'{name} {classes[name]}' for name in ('YES', 'MAYBE', 'NO', 'none'))}"
+        f"{label:<10} | nodes {len(nodes):>7} | "
+        + "  ".join(f"{name} {types[name]:>6}" for name in type_names)
+        + " | CU classes: "
+        + "  ".join(f"{name} {classes[name]:>6}" for name in _CLASSES)
     )
 
 
 def collapse_cold_regions(pet: PEGraphX, max_steps: Optional[int] = None) -> int:
     """Collapses cold regions of the PET in place, one logged step per iteration; returns the number of steps.
     Expects the hotspot classes of the nodes to be set (assign_hotspot_types)."""
-    logger.info("PET before collapsing: " + _statistics(pet))
+    logger.info(_statistics("before", pet))
     steps = 0
     while max_steps is None or steps < max_steps:
         candidate = select_next_collapse(pet)
         if candidate is None:
             break
-        node, into = candidate
+        node, into = (pet.node_at(node_id) for node_id in candidate)
         steps += 1
-        step = f"[step {steps}] {_describe(pet, node)} -> {_describe(pet, into)}"
-        removed = apply_collapse(pet, node, into)
-        logger.info(f"{step}: removed {len(removed)} node(s), {pet.g.number_of_nodes()} left")
+        removed = apply_collapse(pet, node.id, into.id)
+        logger.info(
+            f"step {steps:>5} | {_columns(node)} -> {_columns(into)} | removed {len(removed):>6}"
+            f" | left {pet.g.number_of_nodes():>7} | {node.name} -> {into.name}"
+        )
         if not removed:
             warn(f"Collapse step {steps} removed no node, stopping")
             break
-    logger.info(f"PET after {steps} collapse step(s): " + _statistics(pet))
+    logger.info(_statistics(f"after {steps:>4}", pet))
     return steps

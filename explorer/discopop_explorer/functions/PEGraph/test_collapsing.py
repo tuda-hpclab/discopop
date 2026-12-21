@@ -82,24 +82,27 @@ def test_without_a_candidate_nothing_changes(pet: PEGraphX, caplog: Any) -> None
     caplog.set_level(logging.INFO, logger="Explorer")
     assign_hotspot_types(pet, HOTSPOTS)
     assert collapse_cold_regions(pet) == 0
-    out = caplog.text
-    assert "PET before collapsing: 11 nodes (CUNode 5, DummyNode 1, FunctionNode 2, LoopNode 3); " in out
-    assert "CUs by class: YES 1, MAYBE 2, NO 1, none 1" in out
-    assert "PET after 0 collapse step(s): 11 nodes" in out
+    assert caplog.messages == [
+        "before     | nodes      11 | CUNode      5  LoopNode      3  FunctionNode      2  DummyNode      1"
+        " | CU classes: YES      1  MAYBE      2  NO      1  none      1",
+        "after    0 | nodes      11 | CUNode      5  LoopNode      3  FunctionNode      2  DummyNode      1"
+        " | CU classes: YES      1  MAYBE      2  NO      1  none      1",
+    ]
 
 
-def test_every_step_is_logged(pet: PEGraphX, monkeypatch: Any, caplog: Any) -> None:
+def test_every_step_is_logged_in_columns(pet: PEGraphX, monkeypatch: Any, caplog: Any) -> None:
     caplog.set_level(logging.INFO, logger="Explorer")
     assign_hotspot_types(pet, HOTSPOTS)
     _stand_in(monkeypatch, [COLD, CU_E])
     assert collapse_cold_regions(pet) == 2
-    out = caplog.text
-    assert (
-        "[step 1] LoopNode 2:6 loop [2:20-22] (NO) -> FunctionNode 0:1 f [0:1-30] (YES): removed 2 node(s), 9 left"
-        in out
-    )
-    assert "[step 2] CUNode 2:8 cu [2:41-41] (none) -> FunctionNode 0:1 f" in out
-    assert "PET after 2 collapse step(s): 8 nodes" in out
+    steps = caplog.messages[1:3]
+    assert steps == [
+        "step     1 | LoopNode     2:6        2:20-22         NO    -> FunctionNode 0:1        0:1-30          YES  "
+        " | removed      2 | left       9 | loop -> f",
+        "step     2 | CUNode       2:8        2:41-41         none  -> FunctionNode 0:1        0:1-30          YES  "
+        " | removed      1 | left       8 | cu -> f",
+    ]
+    assert caplog.messages[3].startswith("after    2 | nodes       8 | CUNode      3")
 
 
 def test_max_steps_and_a_step_removing_nothing_stop_the_collapsing(pet: PEGraphX, monkeypatch: Any) -> None:
