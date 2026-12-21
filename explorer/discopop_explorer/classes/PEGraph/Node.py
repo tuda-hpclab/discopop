@@ -51,6 +51,10 @@ class Node:
     # the hotspot class of the node's code, set by functions/PEGraph/collapsing.assign_hotspot_types; None: unknown,
     # which is not NO (NO == 0: compare with `is not None`)
     hotspot_type: Optional[HotspotType] = None
+    # set on the CUs created by functions/PEGraph/collapsing.apply_collapse: the CU replaces the nodes collapsed_from
+    # (PEGraphX.collapsed_into maps them to it)
+    collapsed: bool = False
+    collapsed_from: List[NodeID] = []
 
     def __init__(self, node_id: NodeID):
         self.id = node_id

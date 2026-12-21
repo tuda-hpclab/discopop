@@ -20,6 +20,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.classes.PEGraph.CUNode import CUNode
+from discopop_explorer.classes.PEGraph.Dependency import Dependency
 from discopop_explorer.classes.PEGraph.FunctionNode import FunctionNode
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
 from discopop_explorer.classes.PEGraph.Node import Node
@@ -80,101 +81,127 @@ def at_least(hotspot_type: Optional[HotspotType], until: HotspotType) -> bool:
     return hotspot_type is not None and _HOTNESS[hotspot_type] >= _HOTNESS[until]
 
 
-def select_next_collapse(pet: PEGraphX, until: HotspotType) -> Optional[Tuple[NodeID, NodeID]]:
-    """(node, node it is collapsed into), None if nothing is left to collapse.
+def _children(pet: PEGraphX, node_id: NodeID) -> List[Node]:
+    return [pet.node_at(t) for _, t, d in pet.g.out_edges(node_id, data="data") if d.etype == EdgeType.CHILD]
 
-    TODO: select the innermost subtree below the hotspot type until whose parent is not yet at least until (bottom-up).
+
+def _parent(pet: PEGraphX, node_id: NodeID) -> Optional[NodeID]:
+    return next((s for s, _, d in pet.g.in_edges(node_id, data="data") if d.etype == EdgeType.CHILD), None)
+
+
+def _depth(pet: PEGraphX, node_id: NodeID) -> int:
+    depth = 0
+    parent = _parent(pet, node_id)
+    while parent is not None:
+        depth, parent = depth + 1, _parent(pet, parent)
+    return depth
+
+
+def select_next_collapse(pet: PEGraphX, until: HotspotType, keep_unclassified: bool = False) -> Optional[NodeID]:
+    """The function or loop whose children are collapsed next, None if nothing is left to collapse.
+
+    A candidate and its children are all below until (unclassified code too, unless keep_unclassified), and its
+    children are leaves: a child loop is collapsed first, after which it is a leaf CU (bottom-up). A function whose
+    only child is a collapsed CU is done. Deepest first, then by position and id, so that runs are reproducible.
     """
-    # a node may be collapsed, if itself has no children and all of its siblings are collapsible (below the specified
-    #   hotspot type) and it's parent is below the spricified hotspot type.
-    # note: the direction (select node, collapse upwards) seems not well fitting. Consider using "select parent" whose
-    #   children can be collapsed into it instead.
-    #
-    # PSEUDOCODE (selects the parent: signature becomes select_next_collapse(pet, until, keep_unclassified)
-    # -> Optional[NodeID]):
-    #
-    #   too_hot(n) = at_least(n.hotspot_type, until) or (keep_unclassified and n.hotspot_type is None)
-    #               (unclassified code: collapsed by default, kept with --collapse-keep-unclassified)
-    #
-    #   candidates = []
-    #   for parent in all nodes of type FunctionNode or LoopNode:            # CUs / dummies have no CHILD edges
-    #       children = CHILD successors of parent
-    #       if not children:                                                  continue
-    #       if too_hot(parent):                                               continue   # parent too hot
-    #       if any(too_hot(c) for c in children):                             continue   # a child too hot blocks
-    #       if any(CHILD successors of c for c in children):                  continue   # not innermost yet: a child
-    #                                                                                     # loop must collapse first
-    #       if parent is FunctionNode and children == [one CU with collapsed]: continue   # done, else no progress
-    #       candidates.append(parent)
-    #   # reproducible: deepest first, then source position; the id as the final tie breaker
-    #   return min(candidates, key=(-depth(parent), file_id, start_line, node_id)).id if candidates else None
-    #
-    # bottom-up follows on its own: a loop becomes a leaf CU once collapsed, so its parent can become a candidate in a
-    # later step. Rescanning the PET per step is O(nodes) per step; fine for debugging, a worklist later if needed.
-    return None
+
+    def too_hot(node: Node) -> bool:
+        return at_least(node.hotspot_type, until) or (keep_unclassified and node.hotspot_type is None)
+
+    candidates: List[Node] = []
+    for parent in all_nodes(pet, (FunctionNode, LoopNode)):
+        children = _children(pet, parent.id)
+        if not children or too_hot(parent) or any(too_hot(child) for child in children):
+            continue
+        if any(_children(pet, child.id) for child in children):
+            continue
+        if isinstance(parent, FunctionNode) and len(children) == 1 and children[0].collapsed:
+            continue
+        candidates.append(parent)
+    if not candidates:
+        return None
+    return min(candidates, key=lambda n: (-_depth(pet, n.id), n.file_id, n.start_line, n.node_id)).id
 
 
-def apply_collapse(pet: PEGraphX, node: NodeID, into: NodeID) -> List[NodeID]:
-    """Collapses node into ``into`` in the PET; returns the nodes removed from it.
+def _fresh_id(pet: PEGraphX, file_id: int) -> NodeID:
+    numbers = (node.node_id for _, node in pet.g.nodes(data="data") if node.file_id == file_id)
+    return NodeID(f"{file_id}:{max(numbers, default=0) + 1}")
 
-    TODO: implement the collapse (nodes, CHILD / SUCCESSOR / CALLSNODE / DATA edges).
+
+def _collapsed_cu(pet: PEGraphX, parent: Node, region: List[Node]) -> CUNode:
+    """The CU replacing the region: lines of the loop resp. of the function's children, the code of all CUs."""
+    cus = sorted((n for n in region if isinstance(n, CUNode)), key=lambda n: (n.start_line, n.node_id))
+    new = CUNode(_fresh_id(pet, parent.file_id))
+    new.collapsed = True
+    new.collapsed_from = [n.id for n in region]
+    new.name = f"collapsed_{parent.name}"
+    new.hotspot_type = parent.hotspot_type
+    new.source_file_id = parent.source_file_id
+    if isinstance(parent, LoopNode):
+        new.start_line, new.end_line = parent.start_line, parent.end_line
+    else:
+        new.start_line, new.end_line = min(n.start_line for n in cus), max(n.end_line for n in cus)
+    new.instructions_count = sum(max(n.instructions_count, 0) for n in cus)
+    new.return_instructions_count = sum(max(n.return_instructions_count, 0) for n in cus)
+    workloads = [n.workload for n in cus if n.workload is not None]
+    new.workload = sum(workloads) if workloads else None
+    # the TaskGraph maps the dependences of dynamic_dependencies.txt onto the CUs by their instructions and lines
+    new.instruction_ids = sorted({i for n in cus for i in n.instruction_ids})
+    new.local_vars = list(dict.fromkeys(v for n in cus for v in n.local_vars))  # by name (Variable.__eq__)
+    new.global_vars = list(dict.fromkeys(v for n in cus for v in n.global_vars))
+    new.performs_file_io = any(n.performs_file_io for n in cus)
+    new.node_calls = [call for n in cus for call in n.node_calls]
+    new.recursive_function_calls = [call for n in cus for call in n.recursive_function_calls]
+    return new
+
+
+def _has_edge(pet: PEGraphX, source: NodeID, target: NodeID, dep: Dependency) -> bool:
+    """Whether an equal edge exists: same type and, for dependences, same type, variable and lines."""
+    for existing in (pet.g.get_edge_data(source, target) or {}).values():
+        other: Dependency = existing["data"]
+        if other.etype == dep.etype and (
+            dep.etype != EdgeType.DATA
+            or (other.dtype, other.var_name, other.source_line, other.sink_line)
+            == (dep.dtype, dep.var_name, dep.source_line, dep.sink_line)
+        ):
+            return True
+    return False
+
+
+def apply_collapse(pet: PEGraphX, parent_id: NodeID) -> Tuple[NodeID, List[NodeID]]:
+    """Replaces the children of parent (and a loop itself) by one collapsed CU; returns its id and the removed ids.
+
+    The new CU hangs where the region hung. Edges into and out of the region are moved to it, once each; successor
+    edges inside the region are dropped (a self successor would be a loop for the TaskGraph), dependences inside it
+    become self dependences, all of them. pet.collapsed_into records old id -> new id.
     """
-    # collapsing a parent and its children should replace the targeted nodes with a single node of type CU.
-    # the created node should be marked via a new boolean property (e.g. collapsed) for later retrieval if required
-    # incoming successor edges into the children nodes should be routed to the collapsed node.
-    # outgoing successor edges from the children should come from the collapsed node.
-    # dependences which are potentially problematic wrt. parallelization between the children nodes should be reflected
-    #   as self-dependences of the collapsed node
-    # dependences to / from non-children nodes from the outside should be routed to the collapsed node.
-    #
-    # PSEUDOCODE (draft, takes the parent selected above: apply_collapse(pet, parent) -> List[NodeID]):
-    #
-    #   children = CHILD successors of parent
-    #   region   = {parent} | children            if parent is LoopNode       (the loop node is replaced)
-    #              children                       if parent is FunctionNode   (the function stays, gets one CU child)
-    #
-    #   new = CUNode(fresh id: f"{parent.file_id}:{max node id of that file + 1}")
-    #         (always new, also for loops; enforce_single_function_exit_node allocates after the maximum too)
-    #   new.collapsed      = True           (new Node attribute, class default False)
-    #   new.collapsed_from = ids of region  (new Node attribute; the direct predecessors, see the log below)
-    #   new.file_id, start_line, end_line   = parent's lines (loop) / min..max of the children (function)
-    #   new.name          = f"collapsed_{parent.name}"?
-    #   new.hotspot_type  = parent.hotspot_type
-    #   new.instructions_count, workload = sums;  instruction_ids = union in program order  (REQUIRED: the
-    #       TaskGraph maps dynamic_dependencies.txt onto CUs by instruction ids and lines, TaskGraph.py:4590);
-    #   new.local_vars, global_vars = unions (by name);  performs_file_io = any(...);
-    #   new.return_instructions_count = sum;  node_calls = concatenation;  basic_block_id = ""
-    #   add new to pet.g
-    #
-    #   # tree: new hangs where the region hung
-    #   if parent is LoopNode: CHILD edge (parent's parent -> new)      else: CHILD edge (parent -> new)
-    #
-    #   for every edge (s, t, d) with s or t in region:                 # in_edges + out_edges of each region node
-    #                                                                   # (the region already holds collapsed CUs only:
-    #                                                                   #  inner loops were collapsed in earlier steps)
-    #       s' = new if s in region else s
-    #       t' = new if t in region else t
-    #       CHILD:      dropped (inside the region) / replaced above (into the region)
-    #       SUCCESSOR:  inside (s' == t' == new): dropped (also loop back edges; NO self edge: PEGraphX.py:177
-    #                   forbids it and the TaskGraph would see a loop)
-    #                   else add (s', t') once (no duplicate successor edges)
-    #       CALLSNODE:  (new -> callee) once per callee, node_calls kept (callInstId): hot callees stay reachable;
-    #                   calls into the region cannot exist (functions stay)
-    #       DATA:       inside (s' == t' == new): kept, as self dependence (new -> new), all of them
-    #                   (the detectors read the dependences again from dynamic_dependencies.txt; the PET's DATA
-    #                   edges are only used for INIT edges, loop index names and task_dataflow)
-    #                   else add (s', t', d) unchanged (sink -> source direction as in the PET);
-    #                   exact duplicates merged (same s', t', dtype, var_name, source_line, sink_line)
-    #   remove region from pet.g
-    #
-    #   # log: old id -> new id, for tracing the steps and finding where a node went
-    #   for old in region: pet.collapsed_into[old] = new.id        (new PEGraphX attribute, default empty dict)
-    #   (where an original node ended up: follow collapsed_into until an id still in pet.g)
-    #
-    #   (carried_by_pet_loops is set later, while the TaskGraph is built: nothing to fix here)
-    #   return new.id, ids of region      (signature: -> Tuple[NodeID, List[NodeID]], the DEBUG row logs both)
+    parent = pet.node_at(parent_id)
+    children = _children(pet, parent_id)
+    region = children + [parent] if isinstance(parent, LoopNode) else children
+    region_ids = {n.id for n in region}
+    new = _collapsed_cu(pet, parent, region)
+    pet.g.add_node(new.id, data=new)
 
-    raise NotImplementedError("collapsing a node is not implemented yet")
+    hung_from = _parent(pet, parent_id) if isinstance(parent, LoopNode) else parent_id
+    if hung_from is not None:
+        pet.g.add_edge(hung_from, new.id, data=Dependency(EdgeType.CHILD))
+
+    edges = [e for n in region for e in pet.g.out_edges(n.id, data="data")]
+    edges += [e for n in region for e in pet.g.in_edges(n.id, data="data") if e[0] not in region_ids]
+    for source, target, dep in edges:
+        if dep.etype == EdgeType.CHILD:
+            continue
+        source = new.id if source in region_ids else source
+        target = new.id if target in region_ids else target
+        if dep.etype == EdgeType.SUCCESSOR and source == target:
+            continue
+        if not _has_edge(pet, source, target, dep):
+            pet.g.add_edge(source, target, data=dep)
+
+    pet.g.remove_nodes_from(region_ids)
+    for old in region_ids:
+        pet.collapsed_into[old] = new.id
+    return new.id, [n.id for n in sorted(region, key=lambda n: (n.file_id, n.node_id))]
 
 
 def _class_name(node: Node) -> str:
@@ -182,7 +209,8 @@ def _class_name(node: Node) -> str:
 
 
 # fixed-width columns, labels once, so that consecutive rows can be compared. INFO: the numbers of the PET before,
-# after every step and after the collapsing; DEBUG: what a step collapsed into what (names, of any length, last)
+# after every step and after the collapsing; DEBUG: what a step collapsed into which new CU (removed ids, any length,
+# last)
 _TYPES = {"CUNode": "CUs", "LoopNode": "loops", "FunctionNode": "funcs", "DummyNode": "dummies"}
 _CLASSES = ("YES", "MAYBE", "NO", "none")
 _NUMBERS_HEADER = (
@@ -192,7 +220,7 @@ _NUMBERS_HEADER = (
     + "".join(f" {'CU ' + name:>8}" for name in _CLASSES)
 )
 _NODE_HEADER = f"{'type':<12} {'id':<10} {'lines':<15} {'class':<5}"
-_TARGET_HEADER = f"{'step':>6} | {_NODE_HEADER} -> {_NODE_HEADER} | names"
+_TARGET_HEADER = f"{'step':>6} | {_NODE_HEADER} -> {_NODE_HEADER} | removed"
 
 
 def _node_columns(node: Node) -> str:
@@ -213,39 +241,29 @@ def _numbers(pet: PEGraphX, label: str, removed: str = "") -> str:
 
 
 def collapse_cold_regions(
-    pet: PEGraphX, until: HotspotType = HotspotType.MAYBE, max_steps: Optional[int] = None
+    pet: PEGraphX,
+    until: HotspotType = HotspotType.MAYBE,
+    max_steps: Optional[int] = None,
+    keep_unclassified: bool = False,
 ) -> int:
     """Collapses cold regions of the PET in place, one logged row per step; returns the number of steps.
     Expects the hotspot classes of the nodes to be set (assign_hotspot_types)."""
-    # PSEUDOCODE (new argument keep_unclassified, from --collapse-keep-unclassified, default False):
-    #   if loopstate_positions.txt next to the dynamic dependency file is missing (as TaskGraph.py:1990 finds it):
-    #       warn("... loopstate_positions.txt missing: cold regions are not collapsed"); return 0
-    #       (without it, the TaskGraph counts loop positions in source order, TaskGraph.py:2026; removed loops would
-    #        shift them and attribute dependences to the wrong loop)
-    #   loop below unchanged, with: parent = select_next_collapse(pet, until, keep_unclassified)
-    #                               new, removed = apply_collapse(pet, parent)
-    #                               DEBUG row: parent columns -> new columns | removed ids
     logger.debug(_TARGET_HEADER)
-    logger.info(f"collapsing until {until.name}")
+    logger.info(f"collapsing until {until.name}" + (", keeping unclassified code" if keep_unclassified else ""))
     logger.info(_NUMBERS_HEADER)
     logger.info(_numbers(pet, "before"))
     steps = 0
     while max_steps is None or steps < max_steps:
-        candidate = select_next_collapse(pet, until)
-        if candidate is None:
+        parent_id = select_next_collapse(pet, until, keep_unclassified)
+        if parent_id is None:
             break
-        node, into = (pet.node_at(node_id) for node_id in candidate)
         steps += 1
-        logger.debug(f"{steps:>6} | {_node_columns(node)} -> {_node_columns(into)} | {node.name} -> {into.name}")
-        removed = apply_collapse(pet, node.id, into.id)
+        parent_columns = _node_columns(pet.node_at(parent_id))
+        new_id, removed = apply_collapse(pet, parent_id)
+        logger.debug(f"{steps:>6} | {parent_columns} -> {_node_columns(pet.node_at(new_id))} | {' '.join(removed)}")
         logger.info(_numbers(pet, str(steps), str(len(removed))))
         if not removed:
             warn(f"Collapse step {steps} removed no node, stopping")
             break
     logger.info(_numbers(pet, "after"))
-    # DEBUG
-    import sys
-
-    sys.exit(0)
-    # !DEBUG
     return steps

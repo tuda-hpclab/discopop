@@ -49,8 +49,11 @@ from discopop_explorer.json_serializer import PatternBaseSerializer
 from discopop_explorer.utilities.PEGraphConstruction.parser import parse_inputs
 from discopop_explorer.utilities.callpath_states import add_runtime_states, read_callpath_tree, RUNTIME_STATES_FILE
 from discopop_explorer.pattern_detection import PatternDetectorX
+from discopop_explorer.classes.TaskGraph.loopstate_positions import LOOPSTATE_POSITIONS_FILE
 from discopop_explorer.functions.PEGraph.collapsing import assign_hotspot_types, collapse_cold_regions
-from discopop_explorer.functions.PEGraph.output.hotspot_plot import show_hotspots
+
+# used by the commented-out DEBUG call in __run
+from discopop_explorer.functions.PEGraph.output.hotspot_plot import show_hotspots  # noqa: F401
 from discopop_explorer.classes.patterns.UnsureSuggestions import DEFAULT_MAX_BLOCKERS, UnsureSuggestions
 from discopop_explorer.classes.patterns.PatternDecisions import PatternDecisionLog
 
@@ -106,6 +109,7 @@ class ExplorerArguments(GeneralArguments):
     collapse_cold_regions: bool = False
     collapse_max_steps: Optional[int] = None  # None means no limit
     collapse_until: HotspotType = HotspotType.MAYBE  # collapse up to code of this hotspot type
+    collapse_keep_unclassified: bool = False  # keep code without an entry in Hotspots.json
 
     def __post_init__(self) -> None:
         self.__validate()
@@ -167,6 +171,7 @@ def __run(
     collapsing_hotspots: Optional[Dict[HotspotType, List[Tuple[int, int, HotspotNodeType, str, float]]]] = None,
     collapse_max_steps: Optional[int] = None,
     collapse_until: HotspotType = HotspotType.MAYBE,
+    collapse_keep_unclassified: bool = False,
 ) -> DetectionResult:
     """pattern_decisions, if given, receives which candidates the pattern detection considered and
     why it rejected them. It stays empty when existing patterns are loaded."""
@@ -188,14 +193,18 @@ def __run(
     if collapsing_hotspots is not None:
         if not collapsing_hotspots:
             warn("No hotspot information (hotspot_detection/Hotspots.json): cold regions are not collapsed")
+        elif not os.path.exists(os.path.join(os.path.dirname(dep_file), LOOPSTATE_POSITIONS_FILE)):
+            # without it, the TaskGraph numbers the loops of a function in source order, which removed loops would
+            # shift: dependences would be attributed to the wrong loops
+            warn(f"No {LOOPSTATE_POSITIONS_FILE} next to {dep_file}: cold regions are not collapsed")
         else:
             with stage("Assigning hotspot classes to the PET"):
                 assign_hotspot_types(pet, collapsing_hotspots)
             # DEBUG
-            show_hotspots(pet)
+            # show_hotspots(pet)
             # !DEBUG
             with stage("Collapsing cold regions"):
-                collapse_cold_regions(pet, collapse_until, collapse_max_steps)
+                collapse_cold_regions(pet, collapse_until, collapse_max_steps, collapse_keep_unclassified)
 
     # pet.show()
     # TODO add visualization
@@ -341,6 +350,7 @@ def run(arguments: ExplorerArguments) -> None:
                 collapsing_hotspots=collapsing_hotspots,
                 collapse_max_steps=arguments.collapse_max_steps,
                 collapse_until=arguments.collapse_until,
+                collapse_keep_unclassified=arguments.collapse_keep_unclassified,
             )
 
         end = time.time()

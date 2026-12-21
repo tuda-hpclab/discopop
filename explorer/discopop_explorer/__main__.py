@@ -98,6 +98,8 @@ def parse_args(argv: Optional[List[str]] = None) -> ExplorerArguments:
     parser.add_argument("--collapse-max-steps", type=int, metavar="N", help="Stop collapsing after N steps.")
     parser.add_argument("--collapse-until", choices=["yes", "maybe", "no"], default="maybe", help="Collapse up to code "
     "of this hotspot type. Default: maybe")
+    parser.add_argument("--collapse-keep-unclassified", action="store_true", help="Do not collapse code without an "
+    "entry in Hotspots.json (collapsed by default).")
     parser.add_argument("--load-existing-doall-and-reduction-patterns", action="store_true", help="Skip pattern "
     "detection and insert existing patterns.json contents into the created detection_result.json")
     parser.add_argument("--log", type=str, default="WARNING", help="Specify log level: DEBUG, INFO, WARNING, ERROR, "
@@ -256,6 +258,7 @@ def parse_args(argv: Optional[List[str]] = None) -> ExplorerArguments:
         collapse_cold_regions=arguments.collapse_cold_regions,
         collapse_max_steps=arguments.collapse_max_steps,
         collapse_until=get_HotspotType_from_string(arguments.collapse_until.upper()),
+        collapse_keep_unclassified=arguments.collapse_keep_unclassified,
     )
 
 

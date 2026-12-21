@@ -140,6 +140,9 @@ class PEGraphX(object):  # type: ignore[misc]
         self.instruction_lines = dict()
         self.jump_only_lines = set()
         self.callpath_tree = dict()
+        # old node id -> id of the collapsed CU that replaced it (functions/PEGraph/collapsing.apply_collapse); where an
+        # original node ended up: follow it until an id still in g
+        self.collapsed_into: Dict[NodeID, NodeID] = dict()
 
     def get_line_ids_of_instructions(self, instruction_ids: Iterable[int]) -> List[LineID]:
         """The lines of the instructions, each once, in the order of the instructions. Instructions without a

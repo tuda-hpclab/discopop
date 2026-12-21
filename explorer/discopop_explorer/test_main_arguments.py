@@ -91,3 +91,8 @@ def test_collapse_until_is_maybe_by_default_and_configurable(dot_discopop: Path)
     assert parse_args(["--path", str(dot_discopop), "--collapse-until", "yes"]).collapse_until == HotspotType.YES
     with pytest.raises(SystemExit):
         parse_args(["--path", str(dot_discopop), "--collapse-until", "hot"])
+
+
+def test_unclassified_code_is_collapsed_unless_kept(dot_discopop: Path) -> None:
+    assert parse_args(["--path", str(dot_discopop)]).collapse_keep_unclassified is False
+    assert parse_args(["--path", str(dot_discopop), "--collapse-keep-unclassified"]).collapse_keep_unclassified
