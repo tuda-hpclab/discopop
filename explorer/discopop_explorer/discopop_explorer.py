@@ -50,6 +50,7 @@ from discopop_explorer.utilities.PEGraphConstruction.parser import parse_inputs
 from discopop_explorer.utilities.callpath_states import add_runtime_states, read_callpath_tree, RUNTIME_STATES_FILE
 from discopop_explorer.pattern_detection import PatternDetectorX
 from discopop_explorer.functions.PEGraph.collapsing import assign_hotspot_types, collapse_cold_regions
+from discopop_explorer.functions.PEGraph.output.hotspot_plot import show_hotspots
 from discopop_explorer.classes.patterns.UnsureSuggestions import DEFAULT_MAX_BLOCKERS, UnsureSuggestions
 from discopop_explorer.classes.patterns.PatternDecisions import PatternDecisionLog
 
@@ -188,6 +189,9 @@ def __run(
         else:
             with stage("Assigning hotspot classes to the PET"):
                 assign_hotspot_types(pet, collapsing_hotspots)
+            # DEBUG
+            show_hotspots(pet)
+            # !DEBUG
             with stage("Collapsing cold regions"):
                 collapse_cold_regions(pet, collapse_max_steps)
 
