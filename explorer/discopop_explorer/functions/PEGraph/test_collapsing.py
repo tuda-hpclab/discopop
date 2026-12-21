@@ -78,31 +78,42 @@ def _stand_in(monkeypatch: Any, candidates: List[NodeID], remove: bool = True) -
     monkeypatch.setattr(collapsing, "apply_collapse", apply)
 
 
+def _cells(row: str) -> List[str]:
+    return [cell.strip() for cell in row.split("|")]
+
+
+def _separators(row: str) -> List[int]:
+    return [i for i, char in enumerate(row) if char == "|"]
+
+
 def test_without_a_candidate_nothing_changes(pet: PEGraphX, caplog: Any) -> None:
     caplog.set_level(logging.INFO, logger="Explorer")
     assign_hotspot_types(pet, HOTSPOTS)
     assert collapse_cold_regions(pet) == 0
-    assert caplog.messages == [
-        "before     | nodes      11 | CUNode      5  LoopNode      3  FunctionNode      2  DummyNode      1"
-        " | CU classes: YES      1  MAYBE      2  NO      1  none      1",
-        "after    0 | nodes      11 | CUNode      5  LoopNode      3  FunctionNode      2  DummyNode      1"
-        " | CU classes: YES      1  MAYBE      2  NO      1  none      1",
-    ]
+    header, before, after = caplog.messages
+    assert _cells(header)[0] == "step" and _cells(before)[0] == "before" and _cells(after)[0] == "after"
+    # nodes, CUs, loops, funcs, dummies | CU YES, MAYBE, NO, none
+    assert _cells(before)[3:5] == ["11       5       3       2       1", "1        2        1        1"]
+    assert _cells(after)[3:5] == _cells(before)[3:5]
 
 
-def test_every_step_is_logged_in_columns(pet: PEGraphX, monkeypatch: Any, caplog: Any) -> None:
+def test_every_step_is_one_row_in_the_columns_of_the_header(pet: PEGraphX, monkeypatch: Any, caplog: Any) -> None:
     caplog.set_level(logging.INFO, logger="Explorer")
     assign_hotspot_types(pet, HOTSPOTS)
     _stand_in(monkeypatch, [COLD, CU_E])
     assert collapse_cold_regions(pet) == 2
-    steps = caplog.messages[1:3]
-    assert steps == [
-        "step     1 | LoopNode     2:6        2:20-22         NO    -> FunctionNode 0:1        0:1-30          YES  "
-        " | removed      2 | left       9 | loop -> f",
-        "step     2 | CUNode       2:8        2:41-41         none  -> FunctionNode 0:1        0:1-30          YES  "
-        " | removed      1 | left       8 | cu -> f",
+    header, before, first, second, after = caplog.messages
+    assert all(_separators(row)[:6] == _separators(header)[:6] for row in (before, first, second, after))
+    assert _cells(first)[:4] == [
+        "1",
+        "LoopNode     2:6        2:20-22         NO    -> FunctionNode 0:1        0:1-30          YES",
+        "2",
+        "9       4       2       2       1",
     ]
-    assert caplog.messages[3].startswith("after    2 | nodes       8 | CUNode      3")
+    assert _cells(first)[5] == "loop -> f"
+    assert _cells(second)[1].startswith("CUNode       2:8        2:41-41         none  -> FunctionNode")
+    assert _cells(second)[3] == "8       3       2       2       1"
+    assert _cells(after)[0] == "after" and _cells(after)[3] == _cells(second)[3]
 
 
 def test_max_steps_and_a_step_removing_nothing_stop_the_collapsing(pet: PEGraphX, monkeypatch: Any) -> None:
