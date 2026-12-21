@@ -50,6 +50,7 @@ def test_tree_layout_follows_the_child_edges_in_source_order(pet: PEGraphX) -> N
 
 def test_tree_layout_of_a_subtree(pet: PEGraphX) -> None:
     assert set(tree_layout(pet, [LOOP])) == {LOOP, CU_B, CU_C}
+    assert tree_layout(pet, LOOP) == tree_layout(pet, [LOOP])  # one node id
 
 
 def test_tree_layout_of_several_subtrees_side_by_side(pet: PEGraphX) -> None:

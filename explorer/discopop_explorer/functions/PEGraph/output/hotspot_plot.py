@@ -13,7 +13,7 @@ a box filled with the color of its hotspot_type (see collapsing.assign_hotspot_t
 type. Use: ``show_hotspots(pet)`` opens a window, ``show_hotspots(pet, "pet.svg")`` writes a file.
 """
 
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import matplotlib.pyplot as plt  # type: ignore
 import networkx as nx  # type: ignore
@@ -57,12 +57,14 @@ def _children(pet: PEGraphX, node_id: NodeID, regions_only: bool = False) -> Lis
 
 
 def tree_layout(
-    pet: PEGraphX, roots: Optional[Sequence[NodeID]] = None, regions_only: bool = False
+    pet: PEGraphX, roots: Union[None, NodeID, Sequence[NodeID]] = None, regions_only: bool = False
 ) -> Dict[NodeID, Tuple[float, float]]:
     """Positions along the CHILD edges: y is minus the depth, the leaves are placed side by side in source order and
     a parent above the middle of its children. Only the subtrees of roots (side by side), if given; only functions and
     loops with regions_only."""
-    if roots is not None:
+    if isinstance(roots, str):  # one node id (a str is a Sequence too)
+        starts = [NodeID(roots)]
+    elif roots is not None:
         starts = list(roots)
     elif regions_only:
         starts = sorted(n for n in pet.g.nodes if isinstance(pet.node_at(n), FunctionNode))
@@ -95,7 +97,7 @@ def tree_layout(
 def show_hotspots(
     pet: PEGraphX,
     file: Optional[str] = None,
-    roots: Optional[Sequence[NodeID]] = None,
+    roots: Union[None, NodeID, Sequence[NodeID]] = None,
     data_edges: bool = False,
     regions_only: bool = False,
 ) -> None:
