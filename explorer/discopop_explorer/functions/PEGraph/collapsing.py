@@ -142,4 +142,9 @@ def collapse_cold_regions(pet: PEGraphX, max_steps: Optional[int] = None) -> int
             warn(f"Collapse step {steps} removed no node, stopping")
             break
     logger.info(_numbers(pet, "after"))
+    # DEBUG
+    import sys
+
+    sys.exit(0)
+    # !DEBUG
     return steps
