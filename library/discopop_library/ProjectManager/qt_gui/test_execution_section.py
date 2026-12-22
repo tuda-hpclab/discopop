@@ -10,15 +10,15 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
-from discopop_library.ProjectManager.qt_gui import slurm_section
-from discopop_library.ProjectManager.qt_gui.slurm_section import SlurmSection
+from discopop_library.ProjectManager.qt_gui import execution_section
+from discopop_library.ProjectManager.qt_gui.execution_section import ExecutionSection
 
 AVAILABLE = SlurmStatus(True, "partitions: main")
 
 
-def _section(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, status: SlurmStatus) -> SlurmSection:
-    monkeypatch.setattr(slurm_section, "slurm_status", lambda: status)
-    section = SlurmSection()
+def _section(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, status: SlurmStatus) -> ExecutionSection:
+    monkeypatch.setattr(execution_section, "slurm_status", lambda: status)
+    section = ExecutionSection()
     qtbot.addWidget(section)
     qtbot.waitUntil(lambda: section._status is not None)
     return section
@@ -38,13 +38,13 @@ def test_without_slurm_nothing_is_said_about_it(qtbot: QtBot, monkeypatch: pytes
 
 def test_slurm_is_offered_but_never_selected_by_itself(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     section = _section(qtbot, monkeypatch, AVAILABLE)
-    assert section.slurm_radio.isEnabled() and section.hint.text() == slurm_section.FOUND_HINT
+    assert section.slurm_radio.isEnabled() and section.hint.text() == execution_section.FOUND_HINT
     assert section.request() is None and section.options.isHidden()
 
     section.slurm_radio.click()
     assert not section.options.isHidden() and section.hint.isHidden()
     section.set_independent_candidates(False)
-    assert section.hint.text() == slurm_section.CHAIN_HINT
+    assert section.hint.text() == execution_section.CHAIN_HINT
 
 
 def test_the_two_ways_to_divide_exclude_each_other(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,6 +78,19 @@ def test_the_selection_is_remembered_and_falls_back(qtbot: QtBot, monkeypatch: p
 
     elsewhere = _section(qtbot, monkeypatch, SlurmStatus(False, "Slurm was not found.", False))
     assert elsewhere.request() is None
-    assert elsewhere.hint.text().startswith(slurm_section.FALLBACK_HINT)
+    assert elsewhere.hint.text().startswith(execution_section.FALLBACK_HINT)
     # it was not deselected by the user
     assert _section(qtbot, monkeypatch, AVAILABLE).selected
+
+
+def test_the_parallel_builds_belong_to_this_computer(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("os.cpu_count", lambda: 8)
+    section = _section(qtbot, monkeypatch, AVAILABLE)
+    assert not section.local_workers.isHidden() and section.parallel_builds() == 1
+    section.local_workers.setValue(3)
+    assert section.request() is None and section.parallel_builds() == 3
+
+    section.slurm_radio.click()
+    assert section.local_workers.isHidden() and section.parallel_builds() == 1
+    section.local_radio.click()
+    assert _section(qtbot, monkeypatch, AVAILABLE).parallel_builds() == 3

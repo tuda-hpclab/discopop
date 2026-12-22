@@ -445,10 +445,15 @@ def test_the_kept_build_trees_can_be_switched_off(fixture: Fixture) -> None:
 
 def test_the_number_of_parallel_builds_can_be_set(fixture: Fixture) -> None:
     panel = fixture.panel
+    panel.algorithm_combo.setCurrentIndex(0)
     assert panel._snapshot_request().local_workers == 1
-    panel.local_workers.setMaximum(8)
-    panel.local_workers.setValue(3)
+    panel.execution_section.local_workers.setMaximum(8)
+    panel.execution_section.local_workers.setValue(3)
     assert panel._snapshot_request().local_workers == 3
+    # one candidate after the other: there is nothing to build at the same time
+    panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
+    assert not panel.execution_section.local_workers.isEnabled()
+    assert panel._snapshot_request().local_workers == 1
 
 
 def test_a_run_on_the_cluster_leaves_out_what_does_not_work_there(fixture: Fixture) -> None:
@@ -456,16 +461,14 @@ def test_a_run_on_the_cluster_leaves_out_what_does_not_work_there(fixture: Fixtu
     panel.show()
     panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
     panel.budget_minutes.setValue(5)
-    panel.local_workers.setMaximum(8)
-    panel.local_workers.setValue(3)
-    panel.slurm_section.show_status(SlurmStatus(True, "partitions: main"))
-    panel.slurm_section.slurm_radio.click()
-    assert not panel.budget_minutes.isVisible() and not panel.local_workers.isEnabled()
+    panel.execution_section.show_status(SlurmStatus(True, "partitions: main"))
+    panel.execution_section.slurm_radio.click()
+    assert not panel.budget_minutes.isVisible()
     request = panel._snapshot_request()
-    assert request.slurm is not None and request.time_budget_s == 0 and request.local_workers == 1
-    panel.slurm_section.local_radio.click()
+    assert request.slurm is not None and request.time_budget_s == 0
+    panel.execution_section.local_radio.click()
     request = panel._snapshot_request()
-    assert request.slurm is None and request.time_budget_s == 300 and request.local_workers == 3
+    assert request.slurm is None and request.time_budget_s == 300
 
 
 def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:

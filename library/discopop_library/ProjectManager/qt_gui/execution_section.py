@@ -12,6 +12,7 @@
 selection and the options are remembered between starts, as they belong to the computer and not to a project.
 """
 
+import os
 from typing import Any, Optional
 
 from PySide6.QtCore import Signal
@@ -33,13 +34,13 @@ FALLBACK_HINT = "Slurm was selected, but is not accessible, so the candidates ru
 CHECKING = "Looking for Slurm..."
 
 
-class SlurmSection(widgets.FormSection):
+class ExecutionSection(widgets.FormSection):
     # another place was selected
     changed = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__("Execution", parent)
-        stored = preferences.autotuning_slurm()
+        stored = preferences.autotuning_execution()
         # select Slurm again as soon as it is known to be accessible
         self._wanted = bool(stored.get("selected"))
         self._status: Optional[SlurmStatus] = None
@@ -56,6 +57,17 @@ class SlurmSection(widgets.FormSection):
         self.add_row("Run on:", widgets.hbox(self.local_radio, self.slurm_radio, None, spacing=20))
         self.hint: QLabel = widgets.caption_label("")
         self.add_widget(self.hint)
+
+        self.local_workers = self._number(stored.get("local_workers"), 1, 1, max(os.cpu_count() or 1, 1))
+        self.local_workers.setToolTip(
+            "Needs a build tree per parallel build (deleted at the end) and the memory of that many compilations. "
+            "Little gain if compile.sh already uses all cores."
+        )
+        self.add_row(
+            "Parallel builds:",
+            self.local_workers,
+            "Candidates built at the same time, for algorithms 0 and 3.",
+        )
 
         self.jobs_radio = QRadioButton("at most")
         self.candidates_radio = QRadioButton("candidates per job:")
@@ -95,17 +107,17 @@ class SlurmSection(widgets.FormSection):
         )
 
         self.slurm_radio.toggled.connect(lambda _checked: self._selection_changed())
-        self.slurm_radio.clicked.connect(lambda _checked: self._store())
-        self.local_radio.clicked.connect(lambda _checked: self._store())
+        self.slurm_radio.clicked.connect(lambda _checked: self._place_chosen())
+        self.local_radio.clicked.connect(lambda _checked: self._place_chosen())
         self.jobs_radio.toggled.connect(lambda _checked: self._update())
         self.shared_builds.toggled.connect(lambda _checked: self._update())
         self._update()
         start_work(self, lambda _context: slurm_status(), self._on_status)
 
     @staticmethod
-    def _number(stored: Any, default: int, minimum: int) -> QSpinBox:
+    def _number(stored: Any, default: int, minimum: int, maximum: int = 999) -> QSpinBox:
         number = QSpinBox()
-        number.setRange(minimum, 999)
+        number.setRange(minimum, maximum)
         number.setValue(stored if isinstance(stored, int) else default)
         return number
 
@@ -134,7 +146,14 @@ class SlurmSection(widgets.FormSection):
         self._update()
         self.changed.emit()
 
+    def _place_chosen(self) -> None:
+        self._wanted = self.selected
+        self._store()
+        self._update()
+
     def _update(self) -> None:
+        self.set_row_visible(self.local_workers, not self.selected)
+        self.local_workers.setEnabled(self._independent)
         for row in (
             self.jobs_row,
             self.candidates_row,
@@ -162,10 +181,10 @@ class SlurmSection(widgets.FormSection):
         self.hint.setVisible(bool(text))
 
     def _store(self) -> None:
-        self._wanted = self.selected
-        preferences.set_autotuning_slurm(
+        preferences.set_autotuning_execution(
             {
-                "selected": self.selected,
+                "selected": self._wanted,
+                "local_workers": self.local_workers.value(),
                 "by_candidates": self.candidates_radio.isChecked(),
                 "max_packages": self.max_jobs.value(),
                 "jobs_per_package": self.candidates.value(),
@@ -175,13 +194,16 @@ class SlurmSection(widgets.FormSection):
                 "build_options": self.build_options.text().strip(),
             }
         )
-        self._update()
+
+    def parallel_builds(self) -> int:
+        """How many candidates the next run builds at the same time on this computer."""
+        return self.local_workers.value() if not self.selected and self._independent else 1
 
     def request(self) -> Optional[SlurmRequest]:
         """The options of the next run, which are remembered; None: on this computer."""
+        self._store()
         if not self.selected:
             return None
-        self._store()
         by_candidates = self.candidates_radio.isChecked()
         return SlurmRequest(
             max_packages=self.max_jobs.value(),

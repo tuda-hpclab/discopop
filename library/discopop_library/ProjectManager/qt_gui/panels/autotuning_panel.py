@@ -42,7 +42,7 @@ from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, wid
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_AUTOTUNING, TAB_PATTERN_DETECTION, TAB_PROFILING
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
-from discopop_library.ProjectManager.qt_gui.slurm_section import SlurmSection
+from discopop_library.ProjectManager.qt_gui.execution_section import ExecutionSection
 from discopop_library.ProjectManager.qt_gui.stage_graph_view import StageGraphView
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_browser import open_suggestion_browser
@@ -200,10 +200,10 @@ class AutotuningPanel(Panel):
         options = QWidget()
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
-        self.slurm_section = SlurmSection()
-        self.slurm_section.changed.connect(self._update_algorithm_hint)
+        self.execution_section = ExecutionSection()
+        self.execution_section.changed.connect(self._update_algorithm_hint)
         options_layout.addWidget(self._build_settings())
-        options_layout.addWidget(self.slurm_section)
+        options_layout.addWidget(self.execution_section)
         options_layout.addWidget(self._build_selection())
         options_layout.addWidget(self._build_advanced())
         return options
@@ -294,17 +294,6 @@ class AutotuningPanel(Panel):
             "One candidate after the other in the build tree of its mode (seq, par), incrementally with a "
             "compile_incremental.sh. Off: a copy of the project per candidate, deleted after its run."
         )
-        self.local_workers = QSpinBox()
-        self.local_workers.setRange(1, max(os.cpu_count() or 1, 1))
-        section.add_row(
-            "Parallel builds:",
-            self.local_workers,
-            "Candidates built at the same time, for algorithms 0 and 3. They always run one by one.",
-        )
-        self.local_workers.setToolTip(
-            "Needs a build tree per parallel build (deleted at the end) and the memory of that many compilations. "
-            "Little gain if compile.sh already uses all cores."
-        )
         advanced = widgets.CollapsibleSection("Advanced", section, summary="log level, build trees")
 
         def summary() -> str:
@@ -313,14 +302,11 @@ class AutotuningPanel(Panel):
                 parts.append("log level " + self.log_level.currentText())
             if not self.kept_build_trees_check.isChecked():
                 parts.append("copies instead of build trees")
-            if self.local_workers.value() > 1:
-                parts.append(str(self.local_workers.value()) + " parallel builds")
             return ", ".join(parts) if parts else "log level, build trees (defaults)"
 
         advanced.set_summary_provider(summary)
         self.log_level.currentTextChanged.connect(lambda _text: advanced.refresh_summary())
         self.kept_build_trees_check.toggled.connect(lambda _checked: advanced.refresh_summary())
-        self.local_workers.valueChanged.connect(lambda _value: advanced.refresh_summary())
         return advanced
 
     def _build_selection(self) -> QWidget:
@@ -422,9 +408,8 @@ class AutotuningPanel(Panel):
         algorithm = self._selected_algorithm()
         ceiling = algorithm == CEILING_ALGORITHM
         # the time in the queue of Slurm would count
-        self.settings_section.set_row_visible(self.budget_minutes, ceiling and not self.slurm_section.selected)
-        self.slurm_section.set_independent_candidates(self.mode() == SEARCH_MODE and algorithm in ("0", "3"))
-        self.local_workers.setEnabled(not self.slurm_section.selected)
+        self.settings_section.set_row_visible(self.budget_minutes, ceiling and not self.execution_section.selected)
+        self.execution_section.set_independent_candidates(self.mode() == SEARCH_MODE and algorithm in ("0", "3"))
         self.settings_section.set_row_visible(self.correctness_combo, ceiling)
         if algorithm not in HOTSPOT_ALGORITHMS:
             self.algorithm_hint.setText("")
@@ -716,7 +701,7 @@ class AutotuningPanel(Panel):
         configuration = self.project_state.current_config or "tiny"
         algorithm = self._selected_algorithm()
         correctness = self.correctness_combo.currentText()
-        slurm = self.slurm_section.request()
+        slurm = self.execution_section.request()
         # the options of the ceiling-guided search are read for that algorithm only
         time_budget_s = (
             float(self.budget_minutes.value() * 60) if algorithm == CEILING_ALGORITHM and slurm is None else 0.0
@@ -738,7 +723,7 @@ class AutotuningPanel(Panel):
             evaluate_ids=evaluate_ids,
             search_space_ids=search_space_ids,
             kept_build_trees=self.kept_build_trees_check.isChecked(),
-            local_workers=self.local_workers.value() if slurm is None else 1,
+            local_workers=self.execution_section.parallel_builds(),
             time_budget_s=time_budget_s,
             correctness_config=correctness_config,
             slurm=slurm,
