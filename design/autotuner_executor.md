@@ -18,6 +18,12 @@ Status: design sketch, nothing is implemented. Branch `design/autotuner_executor
 Goal: the search algorithms say *what* has to be measured and what may be measured independently; an executor decides
 *where and when*. `-A 0` is the first user, but the interface must carry every algorithm without a special case.
 
+Requirements:
+
+1. The tuner runs on a regular PC as well as on a cluster. Slurm is optional and never needed for the local execution.
+2. Both cases use the same stages. They differ only in how a job is executed: directly, or by a worker on a node.
+3. The GUI shows the graph of the stages with the states of their jobs, and extends it when a stage is entered.
+
 ## 1. Today
 
 - Every algorithm repeats the same sequence per candidate: `create_copy`, `apply_suggestions`, `execute`,
@@ -92,9 +98,14 @@ class Stage:
 
 
 class Executor(ABC):
-    @abstractmethod
     def run(self, stage: Stage, on_result: Callable[[JobResult], None] = ...) -> List[JobResult]:
-        """Run all jobs, return when the last one ended. The results are in the order of the jobs."""
+        """Run all jobs, return when the last one ended. The results are in the order of the jobs.
+
+        The same for every backend: numbers the stage, reports it and the states of its jobs (section 7)."""
+
+    @abstractmethod
+    def _run_jobs(self, stage: Stage, on_state: ..., on_result: ...) -> List[JobResult]:
+        """The only part a backend implements."""
 
     def release(self, result: JobResult) -> None: ...   # delete a kept tree
     def close(self) -> None: ...
@@ -169,11 +180,21 @@ measured on the same kind of machine as the candidates.
 
 ## 6. Backends
 
-**`LocalExecutor`** (default). Runs the jobs one after the other in the tuner's process, in the order given: today's
-behaviour. Later `--local-workers N` runs `COMPILE` jobs (and `CHECK` jobs, if asked for) in N processes; `MEASURE`
-jobs stay sequential.
+| | regular PC | cluster |
+|---|---|---|
+| option | `--executor local` (default) | `--executor slurm` |
+| stages, algorithms, events, results | the same | the same |
+| a job is executed | directly, by `run_job` in the tuner's process | by `run_job` in a worker on a node |
+| needs | nothing new | `srun`, an allocation, a shared file system |
 
-**`SlurmExecutor`** (`--executor slurm`). Works inside one allocation (`salloc` / `sbatch`, checked through
+The backend is chosen explicitly, not by looking for Slurm: a tuner started on a login node must not change where it
+runs because `srun` is installed. `--executor slurm` without `srun` or an allocation ends with an error before
+anything is compiled. The Slurm backend is a module of its own, imported only when it is chosen.
+
+**`LocalExecutor`**. Runs the jobs one after the other in the order given: today's behaviour. Later `--local-workers
+N` runs `COMPILE` jobs (and `CHECK` jobs, if asked for) in N processes; `MEASURE` jobs stay sequential.
+
+**`SlurmExecutor`**. Works inside one allocation (`salloc` / `sbatch`, checked through
 `SLURM_JOB_ID`), so candidates do not wait in the cluster's queue:
 
 - It starts one long-lived worker per node (`srun --ntasks-per-node=1 --exclusive`), which keeps its build tree and
@@ -188,7 +209,71 @@ jobs stay sequential.
 
 The tuner needs no Slurm library, only `srun`. Other systems (PBS, plain ssh) differ in how the workers are started.
 
-## 7. What has to change below the executor
+## 7. The stage graph in the GUI
+
+### Events
+The tuner already reports its search through `@@AT_PROGRESS` lines and `auto_tuner/progress.jsonl`, which the
+Autotuning panel reads live and again when a finished run is opened. The graph uses the same channel, so it needs no
+new connection and also works for a run on a cluster and for old runs. `Executor.run` emits three new events:
+
+| Event | When | Content |
+|---|---|---|
+| `stage_started` | a stage is entered | `stage` (number), `name`, `jobs`: id, kind, suggestions, configuration, settings |
+| `job_state` | a job changes its state | `stage`, `job`, `state`, `host`, `t`; at the end also `runtime`, `speedup`, `return_code` |
+| `stage_finished` | the barrier is reached, or the stage was cancelled | `stage`, `t`, `cancelled` |
+
+States of a job:
+
+- waiting: `queued`
+- active: `preparing` (copy, patches), `building`, `running`, `validating`. `CodeConfiguration` reports these through
+  an optional callback; a Slurm worker writes them next to its heartbeat.
+- ended: `valid`, `invalid` (validation), `failed` (build or run, told apart by `reason`), `not_applied`, `slow`,
+  `budget`, `lost`, `cancelled`
+
+The existing events stay as they are. `ProgressModel.ingest` skips events it does not know, so the Tk GUI, which is
+frozen, keeps working without the graph.
+
+### View
+The right side of the Autotuning panel gets two tabs below the tiles: **Speedup** (today's plot) and **Stages**.
+
+```
+ 1 Reference      2 Measuring suggestions        3 Best candidate
+ +----------+     +-------------------------+    +----------+
+ | [valid]  | --> | [valid] [invalid] [run] | -->| [queued] |
+ +----------+     | [build] [queued] ...    |    +----------+
+   1 / 1          +-------------------------+      0 / 1
+                    2 / 5   0:42
+```
+
+- Every stage is a box: number, name, finished / all jobs, duration. The arrow to the next one is the barrier. As the
+  stages are a chain, the layout is simple, and no graph library is needed.
+- Every job is a tile, colored by its state (`mode_style.STATUS_COLORS`, extended by the new states) and marked with a
+  symbol, so that the color is not the only difference. It shows the suggestion ids and, when finished, the speedup.
+- The jobs of a large stage (`-A 0` with hundreds of suggestions) wrap into a grid.
+- A new box appears with `stage_started`. The view follows the current stage unless the user scrolled back; a button
+  *Follow* turns that on again.
+- `-A 1`, `4`, `5`, `6` and `7` create long chains of stages with one job. Consecutive finished stages of the same
+  name are drawn as one compact strip that can be expanded.
+- Clicking a job shows its details: suggestions, configuration, host, times, return code, why it failed. The job with
+  the final result is outlined.
+- Only stages that were entered are shown. Later ones do not exist yet, as the algorithm decides on them.
+
+### Code
+- `plots/stage_graph.py`: `StageGraphModel` (`ingest`, `from_events`, like `ProgressModel`) and the layout; imports no
+  GUI toolkit, tested with event lists. A run that ended without `stage_finished` (killed) shows its active and
+  waiting jobs as `cancelled`.
+- `qt_gui/stage_graph_view.py`: a `QGraphicsView` that draws the model and changes only the items an event concerns.
+  Not matplotlib: the speedup plot is redrawn completely for every event, and a stage creates several per job.
+- `AutotuningPanel._on_progress` and `_load_progress_from_file` give the events to both models.
+
+### Choosing the execution
+The settings get **Run on**: *This computer* (default) or *Slurm cluster*, which is disabled with an explanation if
+`srun` is missing. For Slurm, a field holds the options of the allocation (`-N 8 -t 2:00:00 -p ...`); the GUI starts
+the tuner as `salloc <options> discopop_auto_tuner --executor slurm ...`. The tuner itself then always runs inside an
+allocation, from the GUI and the command line alike. Until the first event, the tab says that it waits for the
+allocation. To be checked on a cluster: whether *Stop* reaches the tuner through `salloc`.
+
+## 8. What has to change below the executor
 
 1. **Build trees: a slot per worker.** `BuildKey` gets `slot: int = 0`. It is part of `build_id` if not 0 (`_w<n>`),
    and is kept by `tree_key`, `key_of` and the manifest. Slot 0 is today's tree, so nothing changes locally; every
@@ -209,7 +294,7 @@ The build manifests need no change: the slot makes their file names unique. The 
 that worker, but a GUI on another host that builds or deletes the same tree is not reliably locked out; the slots above
 0 are therefore marked as such in the table of builds.
 
-## 8. Limits of the model
+## 9. Limits of the model
 
 - **Stragglers.** A stage waits for its slowest job. The per-candidate timeout bounds this to about 2x the reference
   per repetition, plus the build and the validation.
@@ -218,20 +303,26 @@ that worker, but a GUI on another host that builds or deletes the same tree is n
 - **Noise.** Measurements from different nodes scatter more than those of one node. `host` is stored with every
   measurement, and a stage could measure the reference on every node to detect a slow one (follow-up).
 
-## 9. Steps
+## 10. Steps
 
-1. `Job` / `JobResult` / `Stage`, `run_job`, `LocalExecutor`; reference, final re-run and `-A 0` use them. No change
-   in behaviour: same `measurements.json` and progress events, checked against the current tests.
-2. `-A 1`, `-A 4`, `-A 5`, `-A 6`, `-s`, then `-A 3` and `-A 7`. Tests of the algorithms can use an executor that
-   returns prepared results instead of building anything.
-3. Build tree slots, records of the workers, `--local-workers` for compile jobs (tests the parallel part without a
+1. `Job` / `JobResult` / `Stage`, `run_job`, `LocalExecutor` with the new events; reference, final re-run and `-A 0`
+   use them. Same `measurements.json` and same existing events as before, checked against the current tests.
+2. The stage graph in the GUI: model, view, tab. From here on it shows `-A 0` on a regular PC.
+3. `-A 1`, `-A 4`, `-A 5`, `-A 6`, `-s`, then `-A 3` and `-A 7`. Tests of the algorithms can use an executor that
+   returns prepared results instead of building anything. Until an algorithm is moved, its graph shows only the
+   reference and the final re-run.
+4. Build tree slots, records of the workers, `--local-workers` for compile jobs (tests the parallel part without a
    cluster; `-A 0 --compile-only` profits at once).
-4. `SlurmExecutor`; tested with a fake `srun` that starts local processes, then on a real cluster.
+5. `SlurmExecutor` and *Run on* in the GUI; tested with a fake `srun` that starts local processes, then on a real
+   cluster. The same search has to give the same stages and jobs with both executors.
 
-## 10. Decisions needed
+Steps 1 to 3 are useful without a cluster and do not depend on the decisions below.
+
+## 11. Decisions needed
 
 1. **Build trees of the workers:** a slot each (proposed: incremental builds, N trees on disk), or a new copy per
    candidate (`--no-kept-build-trees`: no change of `BuildKey`, but a full build every time).
-2. **Allocation:** the tuner runs inside an allocation the user requested (proposed), or submits its workers itself.
+2. **Allocation:** the tuner always runs inside an allocation, requested by the user or by the GUI through `salloc`
+   (proposed), or it submits its workers itself.
 3. **`--time-budget`** stays wall clock time from the start of the tuner (proposed). The time the allocation waited in
    the queue does not count then, as the tuner starts after it.
