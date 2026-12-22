@@ -146,3 +146,12 @@ def test_the_tiles_have_the_colors_of_the_palette(view: StageGraphView, qapp: QA
         assert view.view.viewport().grab().toImage().pixelColor(spot) == qapp.palette().color(QPalette.ColorRole.Base)
     finally:
         qapp.setPalette(before)
+
+
+def test_the_header_has_room_for_the_numbers_of_the_slurm_jobs(view: StageGraphView) -> None:
+    view.ingest(started(1, 2))
+    narrow = view._items[0].width
+    view.ingest({"event": "packages", "stage": 1, "phase": "build", "running": 12, "waiting": 12})
+    item = view._items[0]
+    assert item.width > narrow
+    assert view.fontMetrics().horizontalAdvance(item.box.summary()) <= item.width - 24

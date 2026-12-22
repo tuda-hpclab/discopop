@@ -53,6 +53,8 @@ _PADDING = 12.0
 _HEADER_HEIGHT = 46.0
 _STAGE_GAP = 44.0
 _MIN_STAGE_WIDTH = 190.0
+# with the numbers of running and waiting Slurm jobs in the header
+_MIN_SLURM_STAGE_WIDTH = 290.0
 _BADGE = 20.0
 
 
@@ -159,7 +161,10 @@ class _StageItem(QGraphicsItem):
                 _HEADER_HEIGHT + row * (_TILE_HEIGHT + gap),
             )
         used_rows = min(len(self.jobs), self._rows) if chain else -(-len(self.jobs) // columns)
-        self.width = max(_MIN_STAGE_WIDTH, 2 * _PADDING + columns * (_TILE_WIDTH + gap) - gap)
+        # a box that once got wider stays so: the graph does not jump back when the last Slurm job ends
+        slurm = self.width >= _MIN_SLURM_STAGE_WIDTH or any(stage.queue for stage in self.box.stages)
+        minimum = _MIN_SLURM_STAGE_WIDTH if slurm else _MIN_STAGE_WIDTH
+        self.width = max(minimum, 2 * _PADDING + columns * (_TILE_WIDTH + gap) - gap)
         self.height = _HEADER_HEIGHT + used_rows * (_TILE_HEIGHT + gap) - gap + _PADDING
 
     def _draw_chain(self, painter: QPainter, color: QColor) -> None:
@@ -301,6 +306,8 @@ class StageGraphView(QWidget):
             self.arrange()
             return
         kind = event.get("event")
+        if kind == "packages":
+            self.arrange()
         if kind not in ("job_state", "packages", "stage_finished", "result"):
             return
         for item in self._items:
