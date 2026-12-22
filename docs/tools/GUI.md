@@ -230,7 +230,11 @@ The run puts its approvals into use when it ends (setting *Use approvals right a
 
 The stage runs [`discopop_patch_repair`](Patch_repair.md): an LLM agent repairs generated patches that do not compile. Its cards are *Settings* (the hotspot types, `NO` is off by default, and *Dry run (do not modify the patches)*), *LLM Agent* and *Suggestion Scope*. *LLM Agent* is the box of the *Blocker Resolution* stage: *Connection* offers the stored connections of the LLM configuration shared with the blocker resolution (`.discopop/patch_repair/llm_config.json`); a selected one shows its backend and model read-only, and the run passes `--connection`. With the first entry, *(choose backend and model below)*, *Backend* (with its version or how to install it, queried with the executable set under *Settings > LLM backends*) and *Model* (the models the backend reports, editable; empty: the default) are passed as `--backend` / `--model`; with several stored connections only the backend's section of the file applies, and with exactly one they override that connection's. A connection that cannot be resolved, or a configuration that cannot be read, is shown under *Connection* and stops **Run**. The collapsed *Advanced* section holds *Parallel agents* (how many suggestions are repaired at the same time, default 4, `all`: no limit; the builds run one after another), the agent timeout, the number of prompts and retries and the log level. The chip summarizes the outcome of the last run; *Details* shows the rest.
 
+![The Advanced section with the number of parallel agents](../assets/screenshots/gui_patch_repair_advanced.svg)
+
 The right side shows *Results* (one row per suggestion) and *Patch*, the patch of the selected suggestion before and after the repair, as a diff.
+
+![A run that repairs several suggestions at the same time: the chip counts the finished ones](../assets/screenshots/gui_patch_repair_running.svg)
 
 ## Autotuning
 ![Autotuning stage with the live plot](../assets/screenshots/gui_autotuning.svg)
