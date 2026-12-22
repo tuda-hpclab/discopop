@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QSpinBox,
     QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -36,10 +37,12 @@ from discopop_library.ProjectManager.plots import autotuning_chart, mode_style
 from discopop_library.ProjectManager.plots.autotuning_chart import ProgressModel
 from discopop_library.ProjectManager.plots.data import parse_progress_jsonl, split_progress_events
 from discopop_library.ProjectManager.plots.hotspot_data import hotspots_available_for_explorer
+from discopop_library.ProjectManager.plots.stage_graph import STAGE_EVENTS, StageGraphModel
 from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, widgets
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_AUTOTUNING, TAB_PATTERN_DETECTION, TAB_PROFILING
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
+from discopop_library.ProjectManager.qt_gui.stage_graph_view import StageGraphView
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_browser import open_suggestion_browser
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
@@ -378,7 +381,11 @@ class AutotuningPanel(Panel):
         plot_layout = QVBoxLayout(plot_tab)
         plot_layout.addLayout(tiles)
         plot_layout.addWidget(self.warning_label)
-        plot_layout.addWidget(self.plot_stack, 1)
+        self.stage_view = StageGraphView()
+        self.views = QTabWidget()
+        self.views.addTab(self.plot_stack, "Speedup")
+        self.views.addTab(self.stage_view, "Stages")
+        plot_layout.addWidget(self.views, 1)
         return plot_tab
 
     def output_console(self) -> widgets.OutputConsole:
@@ -497,7 +504,10 @@ class AutotuningPanel(Panel):
     # ── the live plot ────────────────────────────────────────────────────────
 
     def _on_progress(self, event: Dict[str, Any]) -> None:
-        """Ingest one progress event and refresh the live plot."""
+        """Ingest one progress event and refresh the stage graph and the live plot."""
+        self.stage_view.ingest(event)
+        if event.get("event") in STAGE_EVENTS:
+            return  # nothing in the plot changes, and drawing it is slow
         self.progress_model.ingest(event)
         self._show_plot_or_caption(WAITING_PLOT_TEXT)
         self._announce_not_applied(event)
@@ -573,6 +583,7 @@ class AutotuningPanel(Panel):
         if not events:
             return
         self.progress_model = ProgressModel.from_events(events)
+        self.stage_view.set_model(StageGraphModel.from_events(events))
         self._show_plot_or_caption(NO_PLOT_TEXT)
         self._redraw_plot()
         self._update_tiles()
@@ -601,6 +612,8 @@ class AutotuningPanel(Panel):
 
         # start a fresh live plot for this run
         self.progress_model = ProgressModel()
+        self.stage_view.set_model(StageGraphModel())
+        self.stage_view.follow_check.setChecked(True)
         self._reported_not_applied = 0
         self._show_plot_or_caption(WAITING_PLOT_TEXT)
         self._redraw_plot()

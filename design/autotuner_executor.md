@@ -13,8 +13,8 @@
 
 # Stages and jobs: an executor for the autotuner
 
-Status: step 1 of section 10 is implemented (branch `feat/autotuner/executor`), the rest is a design. Off `master`
-e61985d39. The code holds only what step 1 uses: `JobKind.CHECK`, `JobStatus`, `slow_cap`, `deadline`, `keep_tree`,
+Status: steps 1 and 2 of section 10 are implemented (branch `feat/autotuner/executor`), the rest is a design. Off
+`master` e61985d39. The code holds only what step 1 uses: `JobKind.CHECK`, `JobStatus`, `slow_cap`, `deadline`, `keep_tree`,
 `host`, slots and the configuration of a job follow with the step that needs them.
 
 Goal: the search algorithms say *what* has to be measured and what may be measured independently; an executor decides
@@ -327,7 +327,7 @@ The right side of the Autotuning panel gets two tabs below the tiles: **Speedup*
 - A new box appears with `stage_started`. The view follows the current stage unless the user scrolled back; a button
   *Follow* turns that on again.
 - `-A 1`, `4`, `5`, `6` and `7` create long chains of stages with one job. Consecutive finished stages of the same
-  name are drawn as one compact strip that can be expanded.
+  name are drawn as one compact strip that can be expanded (follows with step 3, which creates such chains).
 - With Slurm, the box also says how many packages run and wait (event `packages`), and the jobs of a package are framed.
 - Clicking a job shows its details: suggestions, configuration, host, times, return code, why it failed. The job with
   the final result is outlined.

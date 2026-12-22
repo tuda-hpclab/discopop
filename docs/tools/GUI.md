@@ -245,7 +245,12 @@ The stage runs [`discopop_auto_tuner`](Autotuner.md) for the selected configurat
 | Suggestion Selection | *Search for best combination* (optionally restricted to a subset) or *Evaluate a specific combination*. **Browse / Edit →** opens the list of suggestions. |
 | Advanced (collapsed) | Log level |
 
-The *Live Plot* shows every measured configuration while the tuner runs; its output is in the output pane. The stage does not apply the result: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
+The right side shows the search while the tuner runs, and the last run when the project is opened again (also one started on the command line). The output of the tuner is in the output pane.
+
+- **Speedup**: the plot of every measured configuration.
+- **Stages**: the [stages](Autotuner.md#stages) of the search from left to right, each a box with a tile per job. A stage is added when the search enters it. A tile shows the suggestions of the job and its state: queued, preparing, building, running, validating, then the speedup of a valid result or what went wrong (build or run failed, invalid result, not applied). The combination the search ended with is framed and marked *best*. A click on a tile shows its runtime, return code and duration below the graph. The view follows the running stage until you scroll; *Follow the running stage* turns that on again. For algorithms other than `0`, only the reference and the final measurement appear as stages so far.
+
+The stage does not apply the result: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
 
 ## Execute
 ![Execute stage](../assets/screenshots/gui_execute.svg)

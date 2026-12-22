@@ -515,3 +515,30 @@ def test_ceiling_progress_events_drive_the_tiles_and_the_warning(fixture: Fixtur
     assert values["Compile checks (failed)"] == "1 (1)" and values["Warnings"] == "1"
     assert panel.plot_stack.currentIndex() == 1
     assert "batch 2,3 explains little" in panel.warning_label.text()
+
+
+def test_the_stages_of_a_run_are_shown_live_and_after_it(fixture: Fixture, qtbot: QtBot) -> None:
+    panel = fixture.panel
+    assert [panel.views.tabText(i) for i in range(panel.views.count())] == ["Speedup", "Stages"]
+    code = (
+        'print(\'@@AT_PROGRESS {"event": "stage_started", "stage": 1, "name": "Reference", "t": 0.0, '
+        '"jobs": [{"kind": "measure", "suggestions": []}]}\')\n'
+        'print(\'@@AT_PROGRESS {"event": "job_state", "stage": 1, "job": 0, "state": "running", "t": 0.1}\')\n'
+    )
+    with mock.patch.object(panel, "_redraw_plot") as redraw:
+        run_with(fixture, qtbot, code)
+        assert redraw.call_count == 1  # for the start of the run; the events of the stages leave the plot alone
+    assert [stage.name for stage in panel.stage_view.model.stages] == ["Reference"]
+    assert panel.stage_view.model.stages[0].jobs[0].state == "running"
+
+    # a run that left its events behind, but was killed
+    progress = fixture.dot_dp / "auto_tuner" / "progress.jsonl"
+    progress.parent.mkdir(parents=True, exist_ok=True)
+    progress.write_text("\n".join(line[21:-2] for line in code.splitlines()))
+    panel._load_progress_from_file()
+    assert panel.stage_view.model.stages[0].cancelled
+
+    # a new run starts with an empty graph
+    run_with(fixture, qtbot, "print('no events')", finished=False)
+    assert panel.stage_view.model.stages == []
+    qtbot.waitUntil(lambda: not panel.running, timeout=20000)
