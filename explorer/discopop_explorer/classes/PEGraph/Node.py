@@ -16,6 +16,10 @@ from discopop_explorer.enums.NodeType import NodeType
 from discopop_explorer.utilities.PEGraphConstruction.ParserUtilities import parse_id
 from discopop_library.HostpotLoader.HotspotType import HotspotType
 
+# lines of nodes without a location: 0 (compiler generated code) and 262143, -1 in the 18 bits of a line in Data.xml
+# ("16383:262143", see profiler/share/lib/DPUtils.cpp)
+NO_LINE = (0, 262143)
+
 
 # TODO make the Node class abstract
 class Node:

@@ -30,7 +30,7 @@ from discopop_explorer.classes.PEGraph.Dependency import Dependency
 from discopop_explorer.classes.PEGraph.DummyNode import DummyNode
 from discopop_explorer.classes.PEGraph.FunctionNode import FunctionNode
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
-from discopop_explorer.classes.PEGraph.Node import Node
+from discopop_explorer.classes.PEGraph.Node import NO_LINE, Node
 from discopop_explorer.enums.DepType import DepType
 from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.enums.NodeType import NodeType
@@ -271,9 +271,10 @@ class PEGraphX(object):  # type: ignore[misc]
             min_start_line = func_node.start_line
             max_end_line = func_node.end_line
             for child in direct_children(self, func_node):
-                if child.start_line < min_start_line:
+                # a child without a location (compiler generated code) would stretch the function to the whole file
+                if child.start_line not in NO_LINE and child.start_line < min_start_line:
                     min_start_line = child.start_line
-                if child.end_line > max_end_line:
+                if child.end_line not in NO_LINE and child.end_line > max_end_line:
                     max_end_line = child.end_line
             if min_start_line != func_node.start_line:
                 logger.debug(f"Fixed start line of {func_node.name}: {func_node.start_line} -> {min_start_line}")

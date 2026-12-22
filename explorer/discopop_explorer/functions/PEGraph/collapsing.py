@@ -24,7 +24,7 @@ from discopop_explorer.classes.PEGraph.CUNode import CUNode
 from discopop_explorer.classes.PEGraph.Dependency import Dependency
 from discopop_explorer.classes.PEGraph.FunctionNode import FunctionNode
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
-from discopop_explorer.classes.PEGraph.Node import Node
+from discopop_explorer.classes.PEGraph.Node import NO_LINE, Node
 from discopop_explorer.classes.PEGraph.PEGraphX import PEGraphX
 from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.functions.PEGraph.queries.nodes import all_nodes
@@ -206,11 +206,6 @@ def _fresh_id(pet: PEGraphX, file_id: int, last_numbers: Optional[Dict[int, int]
     return NodeID(f"{file_id}:{last_numbers[file_id]}")
 
 
-# lines of CUs without a location: 0 (compiler generated code) and 262143, -1 in the 18 bits of a line in Data.xml
-# ("16383:262143", see profiler/share/lib/DPUtils.cpp)
-_NO_LINE = (0, 262143)
-
-
 def _collapsed_cu(
     pet: PEGraphX, parent: Node, region: List[Node], last_numbers: Optional[Dict[int, int]] = None
 ) -> CUNode:
@@ -228,7 +223,7 @@ def _collapsed_cu(
     else:
         # the lines of the code: a CU without a location (compiler generated code) would stretch them to the whole
         # file, and the TaskGraph indexes every line of a CU for every context holding it
-        known = [line for n in cus for line in (n.start_line, n.end_line) if line not in _NO_LINE]
+        known = [line for n in cus for line in (n.start_line, n.end_line) if line not in NO_LINE]
         lines = known if known else [line for n in cus for line in (n.start_line, n.end_line)]
         new.start_line, new.end_line = min(lines), max(lines)
     new.instructions_count = sum(max(n.instructions_count, 0) for n in cus)
