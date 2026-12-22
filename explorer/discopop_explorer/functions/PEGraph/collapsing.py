@@ -246,6 +246,13 @@ def _has_edge(pet: PEGraphX, source: NodeID, target: NodeID, dep: Dependency) ->
     return False
 
 
+def _region(pet: PEGraphX, parent_id: NodeID) -> List[Node]:
+    """The nodes a collapse of parent replaces: its children, and a loop itself."""
+    parent = pet.node_at(parent_id)
+    children = _children(pet, parent_id)
+    return children + [parent] if isinstance(parent, LoopNode) else children
+
+
 def apply_collapse(
     pet: PEGraphX, parent_id: NodeID, last_numbers: Optional[Dict[int, int]] = None
 ) -> Tuple[NodeID, List[NodeID]]:
@@ -256,8 +263,7 @@ def apply_collapse(
     become self dependences, all of them. pet.collapsed_into records old id -> new id. last_numbers: see _fresh_id.
     """
     parent = pet.node_at(parent_id)
-    children = _children(pet, parent_id)
-    region = children + [parent] if isinstance(parent, LoopNode) else children
+    region = _region(pet, parent_id)
     region_ids = {n.id for n in region}
     new = _collapsed_cu(pet, parent, region, last_numbers)
     pet.g.add_node(new.id, data=new)
@@ -308,15 +314,20 @@ def _node_columns(node: Node) -> str:
     return f"{type(node).__name__:<12} {node.id:<10} {location:<15} {_class_name(node):<5}"
 
 
-def _numbers(pet: PEGraphX, label: str, removed: str = "") -> str:
-    nodes = [n for _, n in pet.g.nodes(data="data")]
-    types = Counter(type(n).__name__ for n in nodes)
-    classes = Counter(_class_name(n) for n in nodes if isinstance(n, CUNode))
+def _count(nodes: List[Node]) -> Counter[str]:
+    """The numbers of a row: all nodes, per type and the CUs per class; kept up to date per step from the regions."""
+    counts: Counter[str] = Counter(type(n).__name__ for n in nodes)
+    counts.update("CU " + _class_name(n) for n in nodes if isinstance(n, CUNode))
+    counts["nodes"] = len(nodes)
+    return counts
+
+
+def _numbers(counts: Counter[str], label: str, removed: str = "") -> str:
     return (
-        f"{label:>6} | {removed:>7} | {len(nodes):>7}"
-        + "".join(f" {types[name]:>7}" for name in _TYPES)
+        f"{label:>6} | {removed:>7} | {counts['nodes']:>7}"
+        + "".join(f" {counts[name]:>7}" for name in _TYPES)
         + " |"
-        + "".join(f" {classes[name]:>8}" for name in _CLASSES)
+        + "".join(f" {counts['CU ' + name]:>8}" for name in _CLASSES)
     )
 
 
@@ -331,12 +342,10 @@ def collapse_cold_regions(
     logger.debug(_TARGET_HEADER)
     logger.info(f"collapsing until {until.name}" + (", keeping unclassified code" if keep_unclassified else ""))
     logger.info(_NUMBERS_HEADER)
-    if logger.isEnabledFor(logging.INFO):
-        logger.info(_numbers(pet, "before"))
+    counts = _count([n for _, n in pet.g.nodes(data="data")])
+    logger.info(_numbers(counts, "before"))
     worklist = _Worklist(pet, until, keep_unclassified)
     last_numbers: Dict[int, int] = {}
-    # the numbers of the PET cost a pass over it: only for the rows that are shown
-    with_numbers = logger.isEnabledFor(logging.INFO)
     steps = 0
     while max_steps is None or steps < max_steps:
         parent_id = worklist.pop()
@@ -344,16 +353,16 @@ def collapse_cold_regions(
             break
         steps += 1
         parent_columns = _node_columns(pet.node_at(parent_id))
+        counts.subtract(_count(_region(pet, parent_id)))
         new_id, removed = apply_collapse(pet, parent_id, last_numbers)
+        counts.update(_count([pet.node_at(new_id)]))
         hung_from = _parent(pet, new_id)
         if hung_from is not None:
             worklist.update(hung_from)
         logger.debug(f"{steps:>6} | {parent_columns} -> {_node_columns(pet.node_at(new_id))} | {' '.join(removed)}")
-        if with_numbers:
-            logger.info(_numbers(pet, str(steps), str(len(removed))))
+        logger.info(_numbers(counts, str(steps), str(len(removed))))
         if not removed:
             warn(f"Collapse step {steps} removed no node, stopping")
             break
-    if logger.isEnabledFor(logging.INFO):
-        logger.info(_numbers(pet, "after"))
+    logger.info(_numbers(counts, "after"))
     return steps

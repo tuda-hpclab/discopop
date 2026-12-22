@@ -28,7 +28,9 @@ from discopop_explorer.functions.PEGraph.collapsing import (
     apply_collapse,
     assign_hotspot_types,
     at_least,
+    _count,
     _fresh_id,
+    _numbers,
     collapse_cold_regions,
     select_next_collapse,
 )
@@ -310,7 +312,7 @@ def test_a_collapsed_function_keeps_its_node_with_one_cu(loop_pet: PEGraphX) -> 
 @pytest.mark.parametrize("keep_unclassified", [False, True])  # type: ignore[misc]
 @pytest.mark.parametrize("fixture", ["pet", "loop_pet"])  # type: ignore[misc]
 def test_the_collapsing_takes_the_steps_of_select_next_collapse(
-    fixture: str, keep_unclassified: bool, request: Any
+    fixture: str, keep_unclassified: bool, request: Any, caplog: Any
 ) -> None:
     graph: PEGraphX = request.getfixturevalue(fixture)
     if fixture == "pet":
@@ -322,7 +324,10 @@ def test_the_collapsing_takes_the_steps_of_select_next_collapse(
         steps.append(parent_id)
         apply_collapse(reference, parent_id)
     assert steps  # the test compares something
-    assert collapse_cold_regions(graph, HotspotType.MAYBE, keep_unclassified=keep_unclassified) == len(steps)
+    with caplog.at_level(logging.INFO, logger="Explorer.ColdRegions"):
+        assert collapse_cold_regions(graph, HotspotType.MAYBE, keep_unclassified=keep_unclassified) == len(steps)
+    # the numbers kept up to date per step are those of the collapsed PET
+    assert caplog.messages[-1] == _numbers(_count([n for _, n in graph.g.nodes(data="data")]), "after")
     assert graph.collapsed_into == reference.collapsed_into
     assert sorted(graph.g.edges(keys=True)) == sorted(reference.g.edges(keys=True))
 
