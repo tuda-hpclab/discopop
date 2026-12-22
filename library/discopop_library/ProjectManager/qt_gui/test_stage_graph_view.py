@@ -105,12 +105,32 @@ def test_reading_the_run_again_keeps_the_selection(view: StageGraphView) -> None
 
 
 def test_every_state_can_be_painted(view: StageGraphView) -> None:
-    states = "queued preparing building running validating valid built invalid failed not_applied cancelled other"
-    view.ingest(started(1, len(states.split())))
-    for index, name in enumerate(states.split()):
+    states = "queued preparing building running validating valid built invalid failed not_applied slow budget".split()
+    states += ["cancelled", "other"]
+    view.ingest(started(1, len(states)))
+    for index, name in enumerate(states):
         view.ingest(state(1, index, name, runtime=1.0))
     view.ingest({"event": "stage_finished", "stage": 1, "cancelled": True, "t": 3.0})
     view.ingest({"event": "result", "suggestions": [5]})
+    assert not view.grab().isNull()
+
+
+def test_a_chain_grows_in_its_box_without_moving_its_tiles(view: StageGraphView) -> None:
+    for number in range(1, 4):
+        view.ingest(started(number, 1))
+    assert len(view._items) == 1
+    chain = view._items[0]
+    places = [item.pos() for item in chain.jobs]
+    for number in range(4, 30):
+        view.ingest(started(number, 1))
+    assert [item.pos() for item in chain.jobs[:3]] == places
+    assert len({(item.x(), item.y()) for item in chain.jobs}) == len(chain.jobs) == 29
+    # it follows the last step, and a click names the stage of the tile
+    assert 28 in visible_jobs(view, 0) and 0 not in visible_jobs(view, 0)
+    view.select_job(29, 0)
+    assert view.selected_job() == (29, 0)
+    view.ingest(state(29, 0, "running"))
+    assert "running" in view.details.text() and chain.jobs[28].job.active and not chain.jobs[27].job.active
     assert not view.grab().isNull()
 
 

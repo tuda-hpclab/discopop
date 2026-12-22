@@ -143,7 +143,7 @@ def execute_coordinate_descent_combination(
                     timeout_after,
                     executor,
                     debug_stats,
-                    "Coordinate descent, pass " + str(pass_count),
+                    "Descent, pass " + str(pass_count),
                 )
                 last_duration = time.time() - evaluation_started
 

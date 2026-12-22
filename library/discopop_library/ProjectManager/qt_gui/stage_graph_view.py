@@ -8,8 +8,9 @@
 
 """Draws the stages of an autotuner run (``plots/stage_graph.py``): a box per stage, a tile per job.
 
-The boxes are added when a stage is entered; an event only changes the items it concerns. The view follows the running
-stage until the user scrolls away from it.
+The jobs of a stage are independent of each other; stages with a single job that follow each other in one search share
+a box, in which arrows lead from tile to tile. Boxes and tiles are added when a stage is entered; an event only changes
+the items it concerns. The view follows the running stage until the user scrolls away from it.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from discopop_library.ProjectManager.plots.stage_graph import (
     SearchStage,
+    StageBox,
     StageGraphModel,
     StageJob,
     grid_columns,
@@ -45,6 +47,8 @@ SELECT_JOB_TEXT = "Click a job to see its details."
 _TILE_WIDTH = 124.0
 _TILE_HEIGHT = 44.0
 _GAP = 8.0
+# between the tiles of a chain: room for the arrows
+_CHAIN_GAP = 18.0
 _PADDING = 12.0
 _HEADER_HEIGHT = 46.0
 _STAGE_GAP = 44.0
@@ -55,10 +59,12 @@ _BADGE = 20.0
 class _JobItem(QGraphicsItem):
     """The tile of a job."""
 
-    def __init__(self, model: StageGraphModel, job: StageJob, parent: QGraphicsItem) -> None:
+    def __init__(self, model: StageGraphModel, stage: SearchStage, index: int, parent: QGraphicsItem) -> None:
         super().__init__(parent)
         self._model = model
-        self.job = job
+        self.stage = stage
+        self.index = index
+        self.job: StageJob = stage.jobs[index]
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh()
@@ -114,38 +120,68 @@ def _elided(painter: QPainter, text: str, width: float) -> str:
 
 
 class _StageItem(QGraphicsItem):
-    """The box of a stage with the tiles of its jobs, and the arrow from the stage before."""
+    """The box of a stage or of a chain of them with the tiles of the jobs, and the arrow from the box before."""
 
-    def __init__(self, model: StageGraphModel, stage: SearchStage, first: bool) -> None:
+    def __init__(self, model: StageGraphModel, box: StageBox, first: bool) -> None:
         super().__init__()
-        self.stage = stage
+        self._model = model
+        self.box = box
         self._first = first
-        self.jobs = [_JobItem(model, job, self) for job in stage.jobs]
+        self.jobs: List[_JobItem] = []
+        self.add_new_stages()
+        self._rows = 1
         self.width = 0.0
         self.height = 0.0
 
-    def arrange(self, rows: int) -> None:
-        """Place the tiles, row by row."""
+    def add_new_stages(self) -> None:
+        """Add the tiles of the stages the box got since the last call."""
+        known = {item.stage.number for item in self.jobs}
+        for stage in self.box.stages:
+            if stage.number not in known:
+                self.jobs += [_JobItem(self._model, stage, index, self) for index in range(len(stage.jobs))]
+
+    def arrange(self, height: float) -> None:
+        """Place the tiles in the given height: those of a stage row by row, those of a chain column by column, so
+        that a chain grows to the right and its tiles keep their places."""
         self.prepareGeometryChange()
-        columns = grid_columns(len(self.jobs), rows)
+        chain = self.box.chain
+        gap = _CHAIN_GAP if chain else _GAP
+        free = height - _HEADER_HEIGHT - _PADDING
+        self._rows = max(1, int((free + gap) // (_TILE_HEIGHT + gap)))
+        columns = -(-len(self.jobs) // self._rows) if chain else grid_columns(len(self.jobs), self._rows)
         for index, item in enumerate(self.jobs):
-            row, column = divmod(index, columns)
+            if chain:
+                column, row = divmod(index, self._rows)
+            else:
+                row, column = divmod(index, columns)
             item.setPos(
-                _PADDING + column * (_TILE_WIDTH + _GAP),
-                _HEADER_HEIGHT + row * (_TILE_HEIGHT + _GAP),
+                _PADDING + column * (_TILE_WIDTH + gap),
+                _HEADER_HEIGHT + row * (_TILE_HEIGHT + gap),
             )
-        used_rows = -(-len(self.jobs) // columns)
-        self.width = max(_MIN_STAGE_WIDTH, 2 * _PADDING + columns * (_TILE_WIDTH + _GAP) - _GAP)
-        self.height = _HEADER_HEIGHT + used_rows * (_TILE_HEIGHT + _GAP) - _GAP + _PADDING
+        used_rows = min(len(self.jobs), self._rows) if chain else -(-len(self.jobs) // columns)
+        self.width = max(_MIN_STAGE_WIDTH, 2 * _PADDING + columns * (_TILE_WIDTH + gap) - gap)
+        self.height = _HEADER_HEIGHT + used_rows * (_TILE_HEIGHT + gap) - gap + _PADDING
+
+    def _draw_chain(self, painter: QPainter, color: QColor) -> None:
+        """An arrow into every tile but the first: from above, or from the left at the top of a column."""
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        for index, item in enumerate(self.jobs[1:], start=1):
+            if index % self._rows:
+                x, y = item.x() + _TILE_WIDTH / 2, item.y() - _CHAIN_GAP / 2
+                corners = [QPointF(x - 5, y - 3), QPointF(x + 5, y - 3), QPointF(x, y + 4)]
+            else:
+                x, y = item.x() - _CHAIN_GAP / 2, item.y() + _TILE_HEIGHT / 2
+                corners = [QPointF(x - 3, y - 5), QPointF(x - 3, y + 5), QPointF(x + 4, y)]
+            painter.drawPolygon(corners)
 
     def boundingRect(self) -> QRectF:  # noqa: N802
         return QRectF(-_STAGE_GAP, -2, self.width + _STAGE_GAP + 2, self.height + 4)
 
     def paint(self, painter: QPainter, _option: QStyleOptionGraphicsItem, _widget: Optional[QWidget] = None) -> None:
         palette = QGuiApplication.palette()
-        running = self.stage.ended is None and not self.stage.cancelled
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        frame = palette.color(QPalette.ColorRole.Highlight) if running else widgets.border_color(palette)
+        frame = palette.color(QPalette.ColorRole.Highlight) if self.box.running else widgets.border_color(palette)
         painter.setPen(QPen(frame, 1.5))
         painter.setBrush(widgets.surface_color(palette))
         painter.drawRoundedRect(QRectF(0, 0, self.width, self.height), 10, 10)
@@ -156,16 +192,19 @@ class _StageItem(QGraphicsItem):
             painter.drawLine(QPointF(5 - _STAGE_GAP, y), QPointF(tip, y))
             painter.drawPolyline([QPointF(tip - 6, y - 5), QPointF(tip, y), QPointF(tip - 6, y + 5)])
 
+        if self.box.chain:
+            self._draw_chain(painter, palette.color(QPalette.ColorRole.PlaceholderText))
+
         line = QRectF(_PADDING, 6, self.width - 2 * _PADDING, 18)
         font = QFont(painter.font())
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(palette.color(QPalette.ColorRole.WindowText))
-        painter.drawText(line, _LEFT, _elided(painter, self.stage.title(), line.width()))
+        painter.drawText(line, _LEFT, _elided(painter, self.box.title(), line.width()))
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(palette.color(QPalette.ColorRole.PlaceholderText))
-        painter.drawText(line.translated(0, 18), _LEFT, _elided(painter, self.stage.summary(), line.width()))
+        painter.drawText(line.translated(0, 18), _LEFT, _elided(painter, self.box.summary(), line.width()))
 
 
 class _GraphicsView(QGraphicsView):
@@ -238,7 +277,7 @@ class StageGraphView(QWidget):
         self._items = []  # clearing the scene deletes them and reports the end of the selection
         scene = self.view.scene()
         scene.clear()
-        self._items = [_StageItem(model, stage, first=not number) for number, stage in enumerate(model.stages)]
+        self._items = [_StageItem(model, box, first=not number) for number, box in enumerate(model.boxes)]
         for item in self._items:
             scene.addItem(item)
         self._show_graph_or_caption()
@@ -251,24 +290,30 @@ class StageGraphView(QWidget):
         known = len(self.model.stages)
         self.model.ingest(event)
         if len(self.model.stages) > known:
-            item = _StageItem(self.model, self.model.stages[-1], first=not known)
-            self._items.append(item)
-            self.view.scene().addItem(item)
+            if len(self.model.boxes) > len(self._items):
+                item = _StageItem(self.model, self.model.boxes[-1], first=not known)
+                self._items.append(item)
+                self.view.scene().addItem(item)
+            else:
+                self._items[-1].add_new_stages()
+                self._items[-1].update()
             self._show_graph_or_caption()
             self.arrange()
             return
         kind = event.get("event")
-        if kind == "result":
-            changed = self._items
-        elif kind in ("job_state", "stage_finished"):
-            changed = [item for item in self._items if item.stage.number == event.get("stage")]
-        else:
+        if kind not in ("job_state", "stage_finished", "result"):
             return
-        for stage in changed:
-            stage.update()
-            index = event.get("job")
-            for job in stage.jobs if index is None else stage.jobs[index : index + 1]:
+        for item in self._items:
+            changed = [
+                job
+                for job in item.jobs
+                if kind == "result"
+                or (job.stage.number == event.get("stage") and event.get("job") in (None, job.index))
+            ]
+            for job in changed:
                 job.refresh()
+            if changed:
+                item.update()
         self._update_details()
         self._show_current()
 
@@ -276,12 +321,10 @@ class StageGraphView(QWidget):
 
     def arrange(self) -> None:
         """Place the stages from left to right; their tiles fill the height of the view."""
-        free = self.view.viewport().height() - _HEADER_HEIGHT - _PADDING - 2 * _GAP
-        rows = max(1, int((free + _GAP) // (_TILE_HEIGHT + _GAP)))
         x = 0.0
         height = 0.0
         for item in self._items:
-            item.arrange(rows)
+            item.arrange(self.view.viewport().height() - 2 * _GAP)
             item.setPos(x, 0)
             x += item.width + _STAGE_GAP
             height = max(height, item.height)
@@ -295,11 +338,10 @@ class StageGraphView(QWidget):
         """Scroll to the job that runs, or to the end of the graph."""
         if not self._items or not self.follow_check.isChecked():
             return
-        stage = self._items[-1]
-        target: QGraphicsItem = next((item for item in stage.jobs if item.job.active), stage)
-        if target is stage and stage.jobs:
-            waiting = next((item for item in stage.jobs if not item.job.finished), None)
-            target = waiting or stage.jobs[-1]
+        jobs = [item for item in self._items[-1].jobs if item.stage is self.model.stages[-1]]
+        active = next((item for item in jobs if item.job.active), None)
+        waiting = next((item for item in jobs if not item.job.finished), None)
+        target = active or waiting or (jobs[-1] if jobs else self._items[-1])
         self.view.ensureVisible(target, int(_PADDING), int(_PADDING))
 
     # ── selection ────────────────────────────────────────────────────────────
@@ -307,16 +349,17 @@ class StageGraphView(QWidget):
     def selected_job(self) -> Optional[Tuple[int, int]]:
         """The number of the stage and the position in it of the selected job."""
         for item in self._items:
-            for index, job in enumerate(item.jobs):
+            for job in item.jobs:
                 if job.isSelected():
-                    return item.stage.number, index
+                    return job.stage.number, job.index
         return None
 
     def select_job(self, stage: int, index: int) -> None:
         self.view.scene().clearSelection()
         for item in self._items:
-            if item.stage.number == stage and index < len(item.jobs):
-                item.jobs[index].setSelected(True)
+            for job in item.jobs:
+                if (job.stage.number, job.index) == (stage, index):
+                    job.setSelected(True)
 
     def _update_details(self) -> None:
         selected = self.selected_job()

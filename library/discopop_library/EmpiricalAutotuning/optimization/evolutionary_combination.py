@@ -100,9 +100,7 @@ def execute_evolutionary_combination(
     )
 
     # execute best combination to save results
-    result = executor.run(
-        Stage("Result of the evolutionary search", [candidate_job(arguments, search_result, timeout_after)])
-    )[0]
+    result = executor.run(Stage("Search result", [candidate_job(arguments, search_result, timeout_after)]))[0]
     debug_stats.append(result.stat_entry())
 
 

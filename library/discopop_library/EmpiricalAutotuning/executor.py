@@ -317,8 +317,10 @@ def _print(text: str) -> None:
 
 def _describe(result: JobResult) -> str:
     text = ", ".join(str(s) for s in result.job.suggestions) or "no suggestions"
+    if result.job.kind == JobKind.CHECK and result.valid:
+        return text + ": correct"
     text += ": " + result.state.replace("_", " ")
-    if result.state in ("valid", "invalid"):
+    if result.state in ("valid", "invalid") and result.job.kind == JobKind.MEASURE:
         text += ", " + str(round(result.execution.runtime, 4)) + " s"
     elif result.state == "slow":
         text += ", stopped after " + str(round(result.execution.wall_clock_runtime, 4)) + " s"

@@ -10,7 +10,8 @@
 
 The autotuner reports ``stage_started`` when it enters a stage, ``job_state`` whenever a job of it changes its state and
 ``stage_finished`` (``EmpiricalAutotuning/output/progress.py``). A stage appears here when it is entered: the later ones
-do not exist before, as the search decides on them from the results. Free of any GUI toolkit; drawn by
+do not exist before, as the search decides on them from the results. A search that tries one candidate after the other
+enters a stage with a single job for each; such a chain is one :class:`StageBox`. Free of any GUI toolkit; drawn by
 ``qt_gui/stage_graph_view.py``.
 """
 
@@ -40,11 +41,16 @@ _STATE_STYLES: Dict[str, Tuple[str, str]] = {
     "invalid": (mode_style.STATUS_COLORS["invalid"], "!"),
     "failed": (mode_style.STATUS_COLORS["failed"], "✗"),
     "not_applied": (mode_style.STATUS_COLORS["not_applied"], "○"),
+    # ended by a limit of the search, which says nothing about the candidate
+    "slow": (WAITING_COLOR, "▾"),
+    "budget": (WAITING_COLOR, "■"),
     CANCELLED: (WAITING_COLOR, "■"),
 }
 _STATE_LABELS: Dict[str, str] = {
     "invalid": "invalid result",
     "not_applied": "not applied",
+    "slow": "too slow",
+    "budget": "out of time",
 }
 
 
@@ -60,6 +66,9 @@ def state_symbol(state: str) -> str:
 class StageJob:
     kind: str
     suggestions: List[int]
+    # what the job uses instead of the configuration and the settings file of the search
+    configuration: Optional[str] = None
+    settings: Optional[str] = None
     state: str = QUEUED
     return_code: Optional[int] = None
     compilation_failed: bool = False
@@ -82,6 +91,8 @@ class StageJob:
 
     def outcome(self) -> str:
         """The second line of the job's tile: its speedup or runtime if it has a valid one, else its state."""
+        if self.kind == "check":
+            return self.state_label()
         if self.state == "valid" and self.speedup is not None:
             return f"{self.speedup:.2f}x"
         if self.state == "valid" and self.runtime is not None:
@@ -91,17 +102,25 @@ class StageJob:
     def state_label(self) -> str:
         if self.state == "failed":
             return "build failed" if self.compilation_failed else "run failed"
+        if self.state == "valid" and self.kind == "check":
+            return "correct"
         return _STATE_LABELS.get(self.state, self.state)
 
     def details(self) -> str:
         """One line with everything known about the job."""
         parts = ["Suggestions " + self.title() if self.suggestions else "Reference (no suggestions)"]
         parts.append(self.state_label())
+        if self.configuration is not None:
+            parts.append("configuration " + self.configuration)
+        if self.settings is not None:
+            parts.append("built with " + self.settings)
         if self.runtime is not None:
-            parts.append(f"runtime {self.runtime:.4g} s")
-        if self.speedup is not None:
+            # a run that was stopped would have taken longer
+            stopped = "more than " if self.state in ("slow", "budget") else ""
+            parts.append(f"runtime {stopped}{self.runtime:.4g} s")
+        if self.speedup is not None and self.state == "valid":
             parts.append(f"speedup {self.speedup:.2f}x")
-        if self.return_code and not self.compilation_failed:
+        if self.return_code and self.state == "failed" and not self.compilation_failed:
             parts.append(f"return code {self.return_code}")
         if self.started is not None and self.ended is not None:
             parts.append(f"took {format_duration(self.ended - self.started)} in total")
@@ -117,14 +136,40 @@ class SearchStage:
     ended: Optional[float] = None
     cancelled: bool = False
 
+    def continues(self, other: SearchStage) -> bool:
+        """Whether this stage is the next step of the chain ``other`` belongs to."""
+        return len(self.jobs) == len(other.jobs) == 1 and self.name == other.name
+
+
+@dataclass
+class StageBox:
+    """What is drawn as one box: a stage, whose jobs are independent of each other, or a chain of stages with one job
+    each, which run one after the other."""
+
+    stages: List[SearchStage]
+
+    @property
+    def chain(self) -> bool:
+        return len(self.stages) > 1
+
+    @property
+    def running(self) -> bool:
+        return self.stages[-1].ended is None and not self.stages[-1].cancelled
+
     def title(self) -> str:
-        return f"{self.number}  {self.name}"
+        first, last = self.stages[0].number, self.stages[-1].number
+        return (f"{first} - {last}" if self.chain else str(first)) + "  " + self.stages[0].name
 
     def summary(self) -> str:
-        text = f"{sum(job.finished and job.state != CANCELLED for job in self.jobs)} / {len(self.jobs)}"
-        if self.ended is not None:
-            text += " • " + format_duration(self.ended - self.started)
-        if self.cancelled:
+        last = self.stages[-1]
+        jobs = [job for stage in self.stages for job in stage.jobs]
+        if self.chain:
+            text = f"{len(jobs)} steps"
+        else:
+            text = f"{sum(job.finished and job.state != CANCELLED for job in jobs)} / {len(jobs)}"
+        if last.ended is not None:
+            text += " • " + format_duration(last.ended - self.stages[0].started)
+        if last.cancelled:
             text += " • stopped"
         return text
 
@@ -134,6 +179,8 @@ class StageGraphModel:
     """The stages of one autotuner run in the order in which they were entered: each depends on the one before."""
 
     stages: List[SearchStage] = field(default_factory=list)
+    # the same stages, as they are drawn
+    boxes: List[StageBox] = field(default_factory=list)
     # the suggestions of the final result, once it is known
     result: Optional[List[int]] = None
 
@@ -151,21 +198,29 @@ class StageGraphModel:
         kind = event.get("event")
         if kind == "stage_started":
             jobs = [
-                StageJob(str(job.get("kind", "")), [int(s) for s in job.get("suggestions") or []])
+                StageJob(
+                    str(job.get("kind", "")),
+                    [int(s) for s in job.get("suggestions") or []],
+                    job.get("configuration"),
+                    job.get("settings"),
+                )
                 for job in event.get("jobs") or []
             ]
-            self.stages.append(
-                SearchStage(int(event["stage"]), str(event.get("name", "")), jobs, float(event.get("t", 0.0)))
-            )
+            stage = SearchStage(int(event["stage"]), str(event.get("name", "")), jobs, float(event.get("t", 0.0)))
+            if self.stages and stage.continues(self.stages[-1]):
+                self.boxes[-1].stages.append(stage)
+            else:
+                self.boxes.append(StageBox([stage]))
+            self.stages.append(stage)
         elif kind == "job_state":
-            stage = self.stage(event.get("stage"))
+            entered = self.stage(event.get("stage"))
             index = int(event.get("job", -1))
-            if stage is not None and 0 <= index < len(stage.jobs):
-                self._job_state(stage.jobs[index], event)
+            if entered is not None and 0 <= index < len(entered.jobs):
+                self._job_state(entered.jobs[index], event)
         elif kind == "stage_finished":
-            stage = self.stage(event.get("stage"))
-            if stage is not None:
-                self._end(stage, float(event.get("t", stage.started)), bool(event.get("cancelled")))
+            entered = self.stage(event.get("stage"))
+            if entered is not None:
+                self._end(entered, float(event.get("t", entered.started)), bool(event.get("cancelled")))
         elif kind == "result":
             self.result = [int(s) for s in event.get("suggestions") or []]
 
@@ -200,7 +255,13 @@ class StageGraphModel:
 
     def is_result(self, job: StageJob) -> bool:
         """Whether ``job`` measured the combination the search ended with."""
-        return bool(self.result) and job.state == "valid" and sorted(job.suggestions) == sorted(self.result or [])
+        measured = job.kind == "measure" and job.configuration is None and job.settings is None
+        return (
+            bool(self.result)
+            and measured
+            and job.state == "valid"
+            and sorted(job.suggestions) == sorted(self.result or [])
+        )
 
 
 def grid_columns(jobs: int, rows: int, maximum: int = 10) -> int:

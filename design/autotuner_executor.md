@@ -13,9 +13,11 @@
 
 # Stages and jobs: an executor for the autotuner
 
-Status: steps 1 and 2 of section 10 are implemented (branch `feat/autotuner/executor`), the rest is a design. Off
-`master` e61985d39. The code holds only what step 1 uses: `JobKind.CHECK`, `JobStatus`, `slow_cap`, `deadline`, `keep_tree`,
-`host`, slots and the configuration of a job follow with the step that needs them.
+Status: steps 1 to 3 of section 10 are implemented (branch `feat/autotuner/executor`), the rest is a design. Off
+`master` e61985d39. The code holds only what these steps use: `LOST`, `host`, `duration` and slots follow with the step
+that needs them; `JobStatus` became the flags `budget_exhausted` and `stopped_slow` of `JobResult`. Open since step 3:
+the candidates of `-A 3` with copies of their own (`--no-kept-build-trees`, `--skip-cleanup`) are compiled one after the
+other until `--local-workers` (step 4) replaces the `Pool` it had.
 
 Goal: the search algorithms say *what* has to be measured and what may be measured independently; an executor decides
 *where and when*. `-A 0` is the first user, but the interface must carry every algorithm without a special case.
@@ -278,7 +280,8 @@ sbatch --nodes=1 --exclusive -t 8:00:00 --wrap "discopop_auto_tuner -c large -A 
   `--nodes=1 --exclusive` and the array are set by the tuner).
 - The console shows the stages as text: a line when a stage is entered (number, name, number of jobs), the progress
   bar of its jobs as today, and a summary at its end (`5 jobs: 3 valid, 1 invalid, 1 failed, 0:42`). In a log file
-  (`sbatch`), where there is no progress bar, every finished job gets a line instead.
+  (`sbatch`), where there is no progress bar, every finished job gets a line instead. A stage with one job gets a
+  single line, when the job has ended.
 - Ctrl-C ends the search with the best result so far, as today.
 - A run from the command line writes the same `progress.jsonl`, so the GUI can show its stage graph afterwards.
 
@@ -326,8 +329,9 @@ The right side of the Autotuning panel gets two tabs below the tiles: **Speedup*
 - The jobs of a large stage (`-A 0` with hundreds of suggestions) wrap into a grid.
 - A new box appears with `stage_started`. The view follows the current stage unless the user scrolled back; a button
   *Follow* turns that on again.
-- `-A 1`, `4`, `5`, `6` and `7` create long chains of stages with one job. Consecutive finished stages of the same
-  name are drawn as one compact strip that can be expanded (follows with step 3, which creates such chains).
+- `-A 1`, `4`, `5`, `6` and `7` create long chains of stages with one job. Consecutive ones of the same name share a
+  box: a tile per stage, column by column, with an arrow from each tile to the next, so that a chain cannot be confused
+  with the independent jobs of a stage. It grows to the right, and its tiles keep their places.
 - With Slurm, the box also says how many packages run and wait (event `packages`), and the jobs of a package are framed.
 - Clicking a job shows its details: suggestions, configuration, host, times, return code, why it failed. The job with
   the final result is outlined.
@@ -401,8 +405,7 @@ its package, but a GUI on another host that builds or deletes the same tree is n
    before, checked against the current tests.
 2. The stage graph in the GUI: model, view, tab. From here on it shows `-A 0` on a regular PC.
 3. `-A 1`, `-A 4`, `-A 5`, `-A 6`, `-s`, then `-A 3` and `-A 7`. Tests of the algorithms can use an executor that
-   returns prepared results instead of building anything. Until an algorithm is moved, its graph shows only the
-   reference and the final re-run.
+   returns prepared results instead of building anything.
 4. Build tree slots, records of the packages, `--local-workers` for compile jobs (tests the parallel part without a
    cluster; `-A 0 --compile-only` profits at once).
 5. `SlurmExecutor` and *Run on* in the GUI; tested with fake `sbatch` / `squeue` / `scancel` that use local processes,

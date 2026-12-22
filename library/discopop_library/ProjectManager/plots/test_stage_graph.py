@@ -57,12 +57,12 @@ def test_the_jobs_follow_their_states() -> None:
     first, second = model.stages[0].jobs
     assert first.active and not first.finished and not second.active
     model.ingest(state(1, 0, "valid", 4.5, runtime=2.0, speedup=1.5, return_code=0))
-    assert first.finished and first.outcome() == "1.50x" and model.stages[0].summary() == "1 / 2"
+    assert first.finished and first.outcome() == "1.50x" and model.boxes[0].summary() == "1 / 2"
     assert first.details() == "Suggestions 1 • valid • runtime 2 s • speedup 1.50x • took 3.5 s in total"
     model.ingest(state(1, 1, "failed", 5.0, return_code=1, compilation_failed=True))
     model.ingest({"event": "stage_finished", "stage": 1, "cancelled": False, "t": 75.0})
     assert second.outcome() == "build failed" and "return code" not in second.details()
-    assert model.stages[0].summary() == "2 / 2 • 1:15 min"
+    assert model.boxes[0].summary() == "2 / 2 • 1:15 min"
 
 
 def test_a_stopped_stage_shows_what_did_not_run() -> None:
@@ -73,7 +73,7 @@ def test_a_stopped_stage_shows_what_did_not_run() -> None:
         {"event": "stage_finished", "stage": 1, "cancelled": True, "t": 2.0},
     )
     assert [job.state for job in model.stages[0].jobs] == ["valid", CANCELLED, CANCELLED]
-    assert model.stages[0].summary() == "1 / 3 • 2.0 s • stopped"
+    assert model.boxes[0].summary() == "1 / 3 • 2.0 s • stopped"
 
 
 def test_a_run_that_was_killed_counts_as_stopped() -> None:
@@ -112,3 +112,53 @@ def test_the_tiles_fill_the_height_first(jobs: int, rows: int, columns: int) -> 
 
 def test_durations() -> None:
     assert [format_duration(s) for s in (0.72, 75, 3725)] == ["0.7 s", "1:15 min", "1:02:05 h"]
+
+
+def step(number: int, suggestion: int, name: str = "Search", **job: Any) -> List[Dict[str, Any]]:
+    """A stage with one job that has ended."""
+    entered = started(number, [[suggestion]], float(number))
+    entered["name"] = name
+    entered["jobs"][0].update(job)
+    ended = {"event": "stage_finished", "stage": number, "cancelled": False, "t": number + 0.5}
+    return [entered, state(number, 0, "valid", number + 0.5, runtime=1.0), ended]
+
+
+def test_the_steps_of_a_search_share_a_box() -> None:
+    events = step(1, 0, "Reference") + step(2, 1) + step(3, 2) + step(4, 3) + step(5, 1, "Best combination")
+    model = ingest(*events)
+    assert [[stage.number for stage in box.stages] for box in model.boxes] == [[1], [2, 3, 4], [5]]
+    assert model.boxes[1].chain and not model.boxes[0].chain
+    assert model.boxes[1].title() == "2 - 4  Search"
+    assert model.boxes[1].summary() == "3 steps • 2.5 s"
+    model.ingest(started(6, [[1]]))
+    assert model.boxes[-1].running and not model.boxes[1].running
+
+
+def test_stages_with_several_jobs_are_never_joined() -> None:
+    model = ingest(started(1, [[1], [2]]), started(2, [[1], [2]]), started(3, [[1]]), started(4, [[1]]))
+    assert [len(box.stages) for box in model.boxes] == [1, 1, 2]
+
+
+def test_only_the_measurement_of_the_result_is_marked() -> None:
+    model = ingest(
+        *step(1, 7, kind="compile"),
+        *step(2, 7, kind="check"),
+        *step(3, 7, configuration="small"),
+        *step(4, 7, settings="hd_settings.json"),
+        *step(5, 7),
+        {"event": "result", "suggestions": [7]},
+    )
+    assert [stage.number for stage in model.stages if model.is_result(stage.jobs[0])] == [5]
+
+
+def test_a_correctness_run_shows_no_time() -> None:
+    check = ingest(*step(1, 7, kind="check", configuration="small")).stages[0].jobs[0]
+    assert check.outcome() == "correct"
+    assert check.details().startswith("Suggestions 7 • correct • configuration small • runtime 1 s")
+
+
+def test_a_run_stopped_as_too_slow_has_no_speedup() -> None:
+    model = ingest(started(1, [[1]]), state(1, 0, "slow", 9.0, runtime=8.0, speedup=0.2, return_code=124))
+    job = model.stages[0].jobs[0]
+    assert job.finished and job.outcome() == "too slow"
+    assert job.details().startswith("Suggestions 1 • too slow • runtime more than 8 s • took")

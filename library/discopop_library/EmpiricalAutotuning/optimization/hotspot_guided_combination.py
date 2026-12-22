@@ -600,7 +600,7 @@ def execute_hotspot_guided_combination(
     excluded: Set[SUGGESTION_ID] = set()
     deadline = time.time() + time_limit_s if time_limit_s > 0 else None
 
-    stage_name = "Hotspot-guided descent"
+    stage_name = "Hotspot descent"
 
     def evaluate(config: Sequence[SUGGESTION_ID]) -> Tuple[float, bool]:
         return _evaluate(

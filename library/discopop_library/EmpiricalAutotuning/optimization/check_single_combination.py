@@ -78,7 +78,7 @@ def check_single_combination(
     ]
     kept: List[JobResult] = []
     try:
-        selection, baseline = executor.run(Stage("Hotspots of the selection", jobs), on_result=kept.append)
+        selection, baseline = executor.run(Stage("Hotspot comparison", jobs), on_result=kept.append)
         slow_suggestions = _compare_hotspots(baseline, selection, arguments, logger)
     finally:
         for result in kept:

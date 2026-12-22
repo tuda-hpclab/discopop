@@ -101,20 +101,27 @@ Further files are `.discopop/measurements.csv` and `.discopop/dp_autotuner_stati
 A search consists of *stages*, and a stage of *jobs*. A job is one candidate: its patches are applied, it is built, run and validated. The jobs of a stage do not depend on each other; the next stage starts when all of them have ended. `-A 0` has three stages:
 
 ```text
-Stage 1: Reference (1 job)
-  [1/1] no suggestions: valid, 0.5471 s
-Stage 1 finished: 1 valid (0.7 s)
+Stage 1: Reference: no suggestions: valid, 0.5471 s (0.7 s)
 Stage 2: Measuring suggestions (3 jobs)
   [1/3] 0: valid, 0.4155 s
   [2/3] 1: failed to build
   [3/3] 4: not applied
 Stage 2 finished: 1 valid, 1 failed, 1 not applied (1.1 s)
-Stage 3: Best combination (1 job)
-  [1/1] 0: valid, 0.4131 s
-Stage 3 finished: 1 valid (0.6 s)
+Stage 3: Best combination: 0: valid, 0.4131 s (0.6 s)
 ```
 
-In an interactive console, a progress bar replaces the lines of the jobs. `progress.jsonl` records the stages and every state of their jobs (events `stage_started`, `job_state`, `stage_finished`). For the other algorithms, only the reference and the final measurement of the best combination are reported as stages so far.
+In an interactive console, a progress bar replaces the lines of the jobs. `progress.jsonl` records the stages and every state of their jobs (events `stage_started`, `job_state`, `stage_finished`).
+
+The stages of the other algorithms:
+
+| Algorithm | Stages |
+|---|---|
+| `1`, `4`, `5`, `6` | one job per stage, as every candidate depends on the result of the one before |
+| `3` | one stage per generation |
+| `7` | one job per stage: a compile check, a correctness run or a timed run |
+| `-s` | the selection; the two instrumented runs of the refinement (unless `--skip-removal-pass`); the refined selection |
+
+A stage with one job is printed as one line when the job has ended.
 
 To use the result, apply the selected suggestions with the [patch applicator](Patch_applicator.md) (`discopop_patch_applicator -a <ids>`), or let the project manager apply them in its project copy (`discopop_project_manager -x <configuration>:par -a auto`).
 
@@ -155,7 +162,7 @@ For this reason it is important, that the used input data (typically specified i
 ## Where candidates are compiled
 The `seq` and `par` candidates are compiled one after the other in the **kept build tree** of their mode, `<project directory>_discopop_builds/<configuration>_<mode>`, the same tree the [project manager's builds](Project_manager.md#builds) use: before a candidate is compiled, the tree is updated to its suggestions (only the files whose content differs are written) and the candidate is built and run while it holds the tree. With a [`compile_incremental.sh`](Project_manager.md#builds) the build system then recompiles only what the previous candidate did not have, which makes the search much faster for codes with long builds; without one, `compile.sh` builds each candidate from scratch in the tree. The evolutionary search (`-A` evolutionary) therefore evaluates its candidates in sequence, each one after the candidate it differs least from. Nothing is copied per candidate, and the tree stays after the search. The reference configuration (no suggestions applied) is compiled and run in the same tree, never in the project itself: a build in the project would rewrite its outputs, which count in the fingerprints of the project's builds, and the hotspot and profiling builds would be reported stale ("sources changed") after every search.
 
-`--no-kept-build-trees` (in the GUI: *Autotuning* → *Advanced* → *Build trees*) restores the former behaviour: every candidate, and the reference, in a copy of the project of its own, deleted after its run (the evolutionary search compiles its population in parallel then). `--skip-cleanup`, which keeps the code of every candidate, implies it, and the `hd` candidates of the refinement always get copies of their own (two of them are compared). The summary names the tree the best configuration was measured in; it holds the last candidate, so apply the selected suggestions to get the best one.
+`--no-kept-build-trees` (in the GUI: *Autotuning* → *Advanced* → *Build trees*) restores the former behaviour: every candidate, and the reference, in a copy of the project of its own, deleted after its run. `--skip-cleanup`, which keeps the code of every candidate, implies it, and the `hd` candidates of the refinement always get copies of their own (two of them are compared). The summary names the tree the best configuration was measured in; it holds the last candidate, so apply the selected suggestions to get the best one.
 
 ## What the copies contain
 Every candidate is compiled in a copy of the project. Like the builds of the project manager, the copies leave out configured build directories (CMake, meson, autotools out of source) and the paths of `.discopop/project/copy_exclude.json`, see [What a copy leaves out](Project_manager.md#builds); the compile script has to configure its build directory itself. Of the project's `.discopop`, the profiling data (`profiler`) and the pattern detection results (`explorer`) are not copied.
