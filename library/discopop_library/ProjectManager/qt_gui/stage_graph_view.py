@@ -40,6 +40,7 @@ from discopop_library.ProjectManager.plots.stage_graph import (
     state_symbol,
 )
 from discopop_library.ProjectManager.qt_gui import widgets
+from discopop_library.ProjectManager.qt_gui.badges import draw_badge
 
 NO_STAGES_TEXT = "Run the autotuner to see the stages of its search here."
 SELECT_JOB_TEXT = "Click a job to see its details."
@@ -94,11 +95,7 @@ class _JobItem(QGraphicsItem):
         painter.drawRoundedRect(rect, 6, 6)
 
         badge = QRectF(8, (_TILE_HEIGHT - _BADGE) / 2, _BADGE, _BADGE)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(color)
-        painter.drawEllipse(badge)
-        painter.setPen(widgets.mark_color(color))
-        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, state_symbol(self.job.state))
+        draw_badge(painter, badge, color, state_symbol(self.job.state))
 
         left = badge.right() + 7
         title = QRectF(left, 5, _TILE_WIDTH - left - 6, 17)
