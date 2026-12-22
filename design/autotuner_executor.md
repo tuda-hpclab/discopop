@@ -22,7 +22,9 @@ Requirements:
 
 1. The tuner runs on a regular PC as well as on a cluster. Slurm is optional and never needed for the local execution.
 2. Both cases use the same stages. They differ only in how a job is executed: directly, or by a worker on a node.
-3. The GUI shows the graph of the stages with the states of their jobs, and extends it when a stage is entered.
+3. Everything can be used from the command line without the GUI, on a PC and on a cluster. The GUI only starts
+   `discopop_auto_tuner` and displays its events; it holds no logic of the search or the execution.
+4. The GUI shows the graph of the stages with the states of their jobs, and extends it when a stage is entered.
 
 ## 1. Today
 
@@ -209,6 +211,21 @@ N` runs `COMPILE` jobs (and `CHECK` jobs, if asked for) in N processes; `MEASURE
 
 The tuner needs no Slurm library, only `srun`. Other systems (PBS, plain ssh) differ in how the workers are started.
 
+### Command line
+
+```
+discopop_auto_tuner -c large -A 0                                              # regular PC, as today
+salloc -N 8 --exclusive discopop_auto_tuner -c large -A 0 --executor slurm     # cluster, interactive
+sbatch -N 8 --exclusive tune.sh                                                # cluster, tune.sh holds the call
+```
+
+- The existing options and result files stay as they are. `--executor` is the only new option needed.
+- The console shows the stages as text: a line when a stage is entered (number, name, number of jobs), the progress
+  bar of its jobs as today, and a summary at its end (`5 jobs: 3 valid, 1 invalid, 1 failed, 0:42`). In a log file
+  (`sbatch`), where there is no progress bar, every finished job gets a line instead.
+- Ctrl-C ends the search with the best result so far, as today.
+- A run from the command line writes the same `progress.jsonl`, so the GUI can show its stage graph afterwards.
+
 ## 7. The stage graph in the GUI
 
 ### Events
@@ -306,7 +323,8 @@ that worker, but a GUI on another host that builds or deletes the same tree is n
 ## 10. Steps
 
 1. `Job` / `JobResult` / `Stage`, `run_job`, `LocalExecutor` with the new events; reference, final re-run and `-A 0`
-   use them. Same `measurements.json` and same existing events as before, checked against the current tests.
+   use them, and the console output of the stages. Same `measurements.json` and same existing events as
+   before, checked against the current tests.
 2. The stage graph in the GUI: model, view, tab. From here on it shows `-A 0` on a regular PC.
 3. `-A 1`, `-A 4`, `-A 5`, `-A 6`, `-s`, then `-A 3` and `-A 7`. Tests of the algorithms can use an executor that
    returns prepared results instead of building anything. Until an algorithm is moved, its graph shows only the
