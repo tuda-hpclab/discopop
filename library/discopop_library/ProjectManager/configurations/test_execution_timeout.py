@@ -55,6 +55,19 @@ def test_exit_status_124_without_a_timeout_is_an_ordinary_failure(tmp_path: Path
     assert outcome.timeout_expired is False
 
 
+def _living_members(group: int) -> List[str]:
+    """Of a process group, without zombies: in a container, nobody may care for the ended children of ended programs."""
+    members = []
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, _parent, process_group = path.read_text().rpartition(")")[2].split()[:3]
+        except (OSError, ValueError):
+            continue  # ended meanwhile
+        if int(process_group) == group and state != "Z":
+            members.append(path.parent.name)
+    return members
+
+
 @pytest.mark.parametrize("ignores_sigterm", [False, True])
 def test_an_interrupt_ends_a_script_with_a_timeout(tmp_path: Path, ignores_sigterm: bool) -> None:
     """``timeout`` runs the script in a process group of its own, which the SIGINT of a terminal does not reach."""
@@ -76,5 +89,4 @@ def test_an_interrupt_ends_a_script_with_a_timeout(tmp_path: Path, ignores_sigte
         _run_once(str(script), str(tmp_path), dict(os.environ), 1, 60.0, None, started.append)
     thread.join()
     time.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.killpg(started[0].pid, 0)
+    assert not _living_members(started[0].pid)
