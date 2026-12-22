@@ -96,7 +96,7 @@ class JobResult:
 class Stage:
     name: str                             # shown in the progress bar
     jobs: Sequence[Job]
-    deadline: Optional[float] = None      # --time-budget; absolute, clock of the tuner
+    deadline: Optional[float] = None      # --time-budget; absolute, clock of the executor (section 11)
 
 
 class Executor(ABC):
@@ -160,7 +160,7 @@ show_info_stats(debug_stats, logger)
 logged) are shared by all algorithms. The signature changes in one place: `executor` replaces
 `get_unique_configuration_id`.
 
-With N nodes this takes about `ceil(jobs / N)` rounds instead of `jobs`; the first build of every worker is a full one.
+With N workers this takes about `ceil(jobs / N)` rounds instead of `jobs`; the first build in a new tree is a full one.
 
 ## 5. The other algorithms
 
@@ -187,39 +187,78 @@ measured on the same kind of machine as the candidates.
 | option | `--executor local` (default) | `--executor slurm` |
 | stages, algorithms, events, results | the same | the same |
 | a job is executed | directly, by `run_job` in the tuner's process | by `run_job` in a worker on a node |
-| needs | nothing new | `srun`, an allocation, a shared file system |
+| needs | nothing new | `sbatch`, `squeue`, `scancel`, a shared file system |
 
 The backend is chosen explicitly, not by looking for Slurm: a tuner started on a login node must not change where it
-runs because `srun` is installed. `--executor slurm` without `srun` or an allocation ends with an error before
-anything is compiled. The Slurm backend is a module of its own, imported only when it is chosen.
+runs because Slurm is installed. `--executor slurm` without `sbatch` ends with an error before anything is compiled.
+The Slurm backend is a module of its own, imported only when it is chosen.
 
 **`LocalExecutor`**. Runs the jobs one after the other in the order given: today's behaviour. Later `--local-workers
 N` runs `COMPILE` jobs (and `CHECK` jobs, if asked for) in N processes; `MEASURE` jobs stay sequential.
 
-**`SlurmExecutor`**. Works inside one allocation (`salloc` / `sbatch`, checked through
-`SLURM_JOB_ID`), so candidates do not wait in the cluster's queue:
+**`SlurmExecutor`**. Holds no nodes for the whole run. It submits *workers* according to the work of a stage; a worker
+is one Slurm job with one exclusive node, and executes several jobs of the autotuner one after the other.
 
-- It starts one long-lived worker per node (`srun --ntasks-per-node=1 --exclusive`), which keeps its build tree and
-  with it the incremental builds.
-- The tuner assigns the jobs: it writes `<exchange>/<slot>/job.json`, the worker answers with `result.json`, both
-  through a temporary file and `os.replace`. Workers never pick jobs themselves, so there is nothing to lock.
-- A worker whose `srun` task ended or whose heartbeat file is outdated is dropped, and its job is `LOST`.
-- One job per node also for `COMPILE` / `CHECK` at first.
-- Requirements: the project's parent directory (it holds the copies and build trees) is on a file system shared by the
-  nodes, and all nodes are of one type (`--constraint`); the tuner warns if the CPU models differ.
+*How many workers.* When a stage is entered:
+
+```
+wanted    = min(max_workers, ceil(jobs of the stage / jobs_per_worker))
+submitted = wanted - workers still running or queued
+```
+
+| Jobs in the stage | Workers with `max_workers` 8, `jobs_per_worker` 4 |
+|---|---|
+| 1 | 1 |
+| 6 | 2 |
+| 20 | 5 |
+| 100 | 8 (12 to 13 jobs each) |
+
+`jobs_per_worker` is the number of jobs that justify another worker, not a fixed package: a worker pays for its wait in
+the queue and possibly for a full build. For long runs, 1 is sensible.
+
+*Which worker gets which job.* The jobs are not divided up front, as Slurm starts the workers at different times and
+the jobs take different times. A worker that has started or has finished a job gets the next one from the tuner. A
+worker that starts late thus gets fewer jobs, and no node waits for a slow one while there is work.
+
+*When a worker ends.* When the stage has no job left for it:
+
+- Workers still in the queue are cancelled (`scancel`) as soon as there are no unassigned jobs.
+- A running worker waits up to `worker_idle` seconds (default 30) for the next stage, then ends and frees its node.
+  This is what keeps the algorithms with one job per stage (`-A 4` to `-A 7`) from queueing for every single
+  candidate: the next stage normally follows within a second. 0 frees the node at once.
+- At the end of the search, on an error and on Ctrl-C the tuner cancels all its workers. If the tuner itself was
+  killed, its heartbeat file gets outdated and the workers end on their own, so no node stays reserved.
+
+*Exchange.* The tuner writes `<exchange>/<worker>/job.json`, the worker answers with `result.json`, both through a
+temporary file and `os.replace`. Only the tuner assigns jobs, so there is nothing to lock.
+
+*Failures.* A worker that disappears from `squeue` or whose heartbeat is outdated is dropped; its job is `LOST` and
+goes to another worker once. With the time limit of the Slurm job (`-t`), a worker gets a new job only if the time left
+covers the longest job so far; otherwise it ends and is replaced if there is enough work.
+
+*Requirements.*
+
+- The project's parent directory (it holds the copies and build trees) and the DiscoPoP installation are on a file
+  system shared by the nodes.
+- All workers run on the same type of node (`--constraint` or a partition in the Slurm options), as the reference and
+  the candidates may be measured on different nodes; the tuner warns if the CPU models differ.
+- The tuner only coordinates and needs no node of its own. It runs on the login node or, where long processes are not
+  allowed there, in a small job with one core (submitting from inside a job has to be allowed then).
 - Not covered at first: an `execute.sh` that starts `srun` / `mpirun` itself.
 
-The tuner needs no Slurm library, only `srun`. Other systems (PBS, plain ssh) differ in how the workers are started.
+No Slurm library is needed. Other systems (PBS, plain ssh) differ in how workers are submitted, queried and cancelled.
 
 ### Command line
 
 ```
-discopop_auto_tuner -c large -A 0                                              # regular PC, as today
-salloc -N 8 --exclusive discopop_auto_tuner -c large -A 0 --executor slurm     # cluster, interactive
-sbatch -N 8 --exclusive tune.sh                                                # cluster, tune.sh holds the call
+discopop_auto_tuner -c large -A 0                      # regular PC, as today
+discopop_auto_tuner -c large -A 0 --executor slurm \
+    --max-workers 8 --jobs-per-worker 4 --slurm-options "-p <partition> -t 2:00:00"      # cluster
 ```
 
-- The existing options and result files stay as they are. `--executor` is the only new option needed.
+- The existing options and result files stay as they are. New are `--executor` and, for Slurm only, `--max-workers`,
+  `--jobs-per-worker`, `--worker-idle` and `--slurm-options` (passed on to `sbatch`; `--nodes=1 --exclusive` is set by
+  the tuner).
 - The console shows the stages as text: a line when a stage is entered (number, name, number of jobs), the progress
   bar of its jobs as today, and a summary at its end (`5 jobs: 3 valid, 1 invalid, 1 failed, 0:42`). In a log file
   (`sbatch`), where there is no progress bar, every finished job gets a line instead.
@@ -241,7 +280,8 @@ new connection and also works for a run on a cluster and for old runs. `Executor
 
 States of a job:
 
-- waiting: `queued`
+- waiting: `queued` (not assigned yet; the box of the stage names the workers: `3 running, 2 in the Slurm queue`,
+  reported by an event `workers`)
 - active: `preparing` (copy, patches), `building`, `running`, `validating`. `CodeConfiguration` reports these through
   an optional callback; a Slurm worker writes them next to its heartbeat.
 - ended: `valid`, `invalid` (validation), `failed` (build or run, told apart by `reason`), `not_applied`, `slow`,
@@ -285,20 +325,18 @@ The right side of the Autotuning panel gets two tabs below the tiles: **Speedup*
 
 ### Choosing the execution
 The settings get **Run on**: *This computer* (default) or *Slurm cluster*, which is disabled with an explanation if
-`srun` is missing. For Slurm, a field holds the options of the allocation (`-N 8 -t 2:00:00 -p ...`); the GUI starts
-the tuner as `salloc <options> discopop_auto_tuner --executor slurm ...`. The tuner itself then always runs inside an
-allocation, from the GUI and the command line alike. Until the first event, the tab says that it waits for the
-allocation. To be checked on a cluster: whether *Stop* reaches the tuner through `salloc`.
+`sbatch` is missing. For Slurm, there are fields for the options above. The GUI starts the same command as a user
+would, and *Stop* sends the same signal as Ctrl-C, on which the tuner cancels its workers.
 
 ## 8. What has to change below the executor
 
-1. **Build trees: a slot per worker.** `BuildKey` gets `slot: int = 0`. It is part of `build_id` if not 0 (`_w<n>`),
-   and is kept by `tree_key`, `key_of` and the manifest. Slot 0 is today's tree, so nothing changes locally; every
-   other slot has its own tree, lock and state. This revisits decision 7 of `incremental_builds.md` (one `par` slot,
-   no slot pool), which assumed one machine. Price: N build trees on disk. The slots above 0 are deleted by `close()`
-   unless `--keep-worker-trees` is given.
-   Places that rebuild a key by hand and would lose the slot: `CodeConfiguration.apply_suggestions`, `tree_key`,
-   `key_of`.
+1. **Build trees: a slot per running worker.** `BuildKey` gets `slot: int = 0`. It is part of `build_id` if not 0
+   (`_w<n>`), and is kept by `tree_key`, `key_of` and the manifest. Slot 0 is today's tree, so nothing changes
+   locally; every other slot has its own tree, lock and state. This revisits decision 7 of `incremental_builds.md`
+   (one `par` slot, no slot pool), which assumed one machine. Price: N build trees on disk. A new worker takes over
+   the slot of one that has ended, so its builds stay incremental. The slots above 0 are deleted by `close()` unless
+   `--keep-worker-trees` is given. Places that rebuild a key by hand and would lose the slot:
+   `CodeConfiguration.apply_suggestions`, `tree_key`, `key_of`.
 2. **`execution_results.json`.** Every script run (also the builds) rewrites this file under a `FileLock`. Whether
    such a lock works across hosts depends on the file system and its mount options. Therefore `ProjectManagerArguments`
    gets an optional path for the records: a worker collects them in its exchange directory, the tuner merges them
@@ -317,6 +355,8 @@ that worker, but a GUI on another host that builds or deletes the same tree is n
   per repetition, plus the build and the validation.
 - **Several independent chains** (for example `-A 6` descending into separate regions at once) have to be zipped into
   common stages. If that wastes too much time, `submit(job)` can be added below `run`; no algorithm needs it now.
+- **Queue.** On a busy cluster, a stage may wait until the first worker starts, and algorithms with many stages may
+  wait repeatedly if a worker ended in between (`worker_idle`).
 - **Noise.** Measurements from different nodes scatter more than those of one node. `host` is stored with every
   measurement, and a stage could measure the reference on every node to detect a slow one (follow-up).
 
@@ -331,8 +371,8 @@ that worker, but a GUI on another host that builds or deletes the same tree is n
    reference and the final re-run.
 4. Build tree slots, records of the workers, `--local-workers` for compile jobs (tests the parallel part without a
    cluster; `-A 0 --compile-only` profits at once).
-5. `SlurmExecutor` and *Run on* in the GUI; tested with a fake `srun` that starts local processes, then on a real
-   cluster. The same search has to give the same stages and jobs with both executors.
+5. `SlurmExecutor` and *Run on* in the GUI; tested with fake `sbatch` / `squeue` / `scancel` that use local processes,
+   then on a real cluster. The same search has to give the same stages and jobs with both executors.
 
 Steps 1 to 3 are useful without a cluster and do not depend on the decisions below.
 
@@ -340,7 +380,9 @@ Steps 1 to 3 are useful without a cluster and do not depend on the decisions bel
 
 1. **Build trees of the workers:** a slot each (proposed: incremental builds, N trees on disk), or a new copy per
    candidate (`--no-kept-build-trees`: no change of `BuildKey`, but a full build every time).
-2. **Allocation:** the tuner always runs inside an allocation, requested by the user or by the GUI through `salloc`
-   (proposed), or it submits its workers itself.
-3. **`--time-budget`** stays wall clock time from the start of the tuner (proposed). The time the allocation waited in
-   the queue does not count then, as the tuner starts after it.
+2. **Defaults for Slurm:** `max_workers` 8, `jobs_per_worker` 4, `worker_idle` 30 s (proposed).
+3. **`--time-budget`:** wall clock time without the time in which a stage only waits for its first worker (proposed;
+   the executor provides this clock, and `Stage.deadline` refers to it), or including it.
+
+Decided: no fixed allocation for the whole run; the number of Slurm jobs follows the work of the stage (user,
+2026-12-22).
