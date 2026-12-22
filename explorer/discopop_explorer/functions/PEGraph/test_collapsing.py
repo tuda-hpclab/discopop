@@ -10,7 +10,7 @@
 
 import copy
 import logging
-from typing import Any, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
@@ -28,6 +28,7 @@ from discopop_explorer.functions.PEGraph.collapsing import (
     apply_collapse,
     assign_hotspot_types,
     at_least,
+    _fresh_id,
     collapse_cold_regions,
     select_next_collapse,
 )
@@ -324,6 +325,13 @@ def test_the_collapsing_takes_the_steps_of_select_next_collapse(
     assert collapse_cold_regions(graph, HotspotType.MAYBE, keep_unclassified=keep_unclassified) == len(steps)
     assert graph.collapsed_into == reference.collapsed_into
     assert sorted(graph.g.edges(keys=True)) == sorted(reference.g.edges(keys=True))
+
+
+def test_an_id_is_never_given_again(pet: PEGraphX) -> None:
+    last_numbers: Dict[int, int] = {}
+    assert _fresh_id(pet, 2, last_numbers) == NodeID("2:10") and _fresh_id(pet, 5, last_numbers) == NodeID("5:1")
+    pet.g.remove_node(DUMMY)  # 2:9, the highest of its file, collapsed meanwhile
+    assert _fresh_id(pet, 2, last_numbers) == NodeID("2:11")
 
 
 def test_at_least_follows_the_hotness() -> None:

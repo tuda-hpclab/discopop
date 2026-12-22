@@ -193,16 +193,26 @@ class _Worklist:
         return heapq.heappop(self.heap)[-1] if self.heap else None
 
 
-def _fresh_id(pet: PEGraphX, file_id: int) -> NodeID:
-    numbers = (node.node_id for _, node in pet.g.nodes(data="data") if node.file_id == file_id)
-    return NodeID(f"{file_id}:{max(numbers, default=0) + 1}")
+def _fresh_id(pet: PEGraphX, file_id: int, last_numbers: Optional[Dict[int, int]] = None) -> NodeID:
+    """A node id of file_id above every id of the file. last_numbers (file id -> highest number given, filled from the
+    PET when empty) saves the scan of the PET per id and never gives an id again, even once its node is collapsed."""
+    if last_numbers is None:
+        numbers = (node.node_id for _, node in pet.g.nodes(data="data") if node.file_id == file_id)
+        return NodeID(f"{file_id}:{max(numbers, default=0) + 1}")
+    if not last_numbers:
+        for _, node in pet.g.nodes(data="data"):
+            last_numbers[node.file_id] = max(last_numbers.get(node.file_id, 0), node.node_id)
+    last_numbers[file_id] = last_numbers.get(file_id, 0) + 1
+    return NodeID(f"{file_id}:{last_numbers[file_id]}")
 
 
-def _collapsed_cu(pet: PEGraphX, parent: Node, region: List[Node]) -> CUNode:
+def _collapsed_cu(
+    pet: PEGraphX, parent: Node, region: List[Node], last_numbers: Optional[Dict[int, int]] = None
+) -> CUNode:
     """The CU replacing the region: lines of the loop resp. of the function's children, the code of all CUs."""
     cus = sorted((n for n in region if isinstance(n, CUNode)), key=lambda n: (n.start_line, n.node_id))
     # the file of the code: a function's id can belong to another file than its body (functions of headers)
-    new = CUNode(_fresh_id(pet, cus[0].file_id if cus else parent.file_id))
+    new = CUNode(_fresh_id(pet, cus[0].file_id if cus else parent.file_id, last_numbers))
     new.collapsed = True
     new.collapsed_from = [n.id for n in region]
     new.name = f"collapsed_{parent.name}"
@@ -236,18 +246,20 @@ def _has_edge(pet: PEGraphX, source: NodeID, target: NodeID, dep: Dependency) ->
     return False
 
 
-def apply_collapse(pet: PEGraphX, parent_id: NodeID) -> Tuple[NodeID, List[NodeID]]:
+def apply_collapse(
+    pet: PEGraphX, parent_id: NodeID, last_numbers: Optional[Dict[int, int]] = None
+) -> Tuple[NodeID, List[NodeID]]:
     """Replaces the children of parent (and a loop itself) by one collapsed CU; returns its id and the removed ids.
 
     The new CU hangs where the region hung. Edges into and out of the region are moved to it, once each; successor
     edges inside the region are dropped (a self successor would be a loop for the TaskGraph), dependences inside it
-    become self dependences, all of them. pet.collapsed_into records old id -> new id.
+    become self dependences, all of them. pet.collapsed_into records old id -> new id. last_numbers: see _fresh_id.
     """
     parent = pet.node_at(parent_id)
     children = _children(pet, parent_id)
     region = children + [parent] if isinstance(parent, LoopNode) else children
     region_ids = {n.id for n in region}
-    new = _collapsed_cu(pet, parent, region)
+    new = _collapsed_cu(pet, parent, region, last_numbers)
     pet.g.add_node(new.id, data=new)
 
     hung_from = _parent(pet, parent_id) if isinstance(parent, LoopNode) else parent_id
@@ -319,8 +331,12 @@ def collapse_cold_regions(
     logger.debug(_TARGET_HEADER)
     logger.info(f"collapsing until {until.name}" + (", keeping unclassified code" if keep_unclassified else ""))
     logger.info(_NUMBERS_HEADER)
-    logger.info(_numbers(pet, "before"))
+    if logger.isEnabledFor(logging.INFO):
+        logger.info(_numbers(pet, "before"))
     worklist = _Worklist(pet, until, keep_unclassified)
+    last_numbers: Dict[int, int] = {}
+    # the numbers of the PET cost a pass over it: only for the rows that are shown
+    with_numbers = logger.isEnabledFor(logging.INFO)
     steps = 0
     while max_steps is None or steps < max_steps:
         parent_id = worklist.pop()
@@ -328,14 +344,16 @@ def collapse_cold_regions(
             break
         steps += 1
         parent_columns = _node_columns(pet.node_at(parent_id))
-        new_id, removed = apply_collapse(pet, parent_id)
+        new_id, removed = apply_collapse(pet, parent_id, last_numbers)
         hung_from = _parent(pet, new_id)
         if hung_from is not None:
             worklist.update(hung_from)
         logger.debug(f"{steps:>6} | {parent_columns} -> {_node_columns(pet.node_at(new_id))} | {' '.join(removed)}")
-        logger.info(_numbers(pet, str(steps), str(len(removed))))
+        if with_numbers:
+            logger.info(_numbers(pet, str(steps), str(len(removed))))
         if not removed:
             warn(f"Collapse step {steps} removed no node, stopping")
             break
-    logger.info(_numbers(pet, "after"))
+    if logger.isEnabledFor(logging.INFO):
+        logger.info(_numbers(pet, "after"))
     return steps
