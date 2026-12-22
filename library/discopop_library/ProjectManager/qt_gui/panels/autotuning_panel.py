@@ -42,6 +42,7 @@ from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, wid
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_AUTOTUNING, TAB_PATTERN_DETECTION, TAB_PROFILING
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
+from discopop_library.ProjectManager.qt_gui.slurm_section import SlurmSection
 from discopop_library.ProjectManager.qt_gui.stage_graph_view import StageGraphView
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_browser import open_suggestion_browser
@@ -199,7 +200,10 @@ class AutotuningPanel(Panel):
         options = QWidget()
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
+        self.slurm_section = SlurmSection()
+        self.slurm_section.changed.connect(self._update_algorithm_hint)
         options_layout.addWidget(self._build_settings())
+        options_layout.addWidget(self.slurm_section)
         options_layout.addWidget(self._build_selection())
         options_layout.addWidget(self._build_advanced())
         return options
@@ -417,7 +421,10 @@ class AutotuningPanel(Panel):
         """
         algorithm = self._selected_algorithm()
         ceiling = algorithm == CEILING_ALGORITHM
-        self.settings_section.set_row_visible(self.budget_minutes, ceiling)
+        # the time in the queue of Slurm would count
+        self.settings_section.set_row_visible(self.budget_minutes, ceiling and not self.slurm_section.selected)
+        self.slurm_section.set_independent_candidates(self.mode() == SEARCH_MODE and algorithm in ("0", "3"))
+        self.local_workers.setEnabled(not self.slurm_section.selected)
         self.settings_section.set_row_visible(self.correctness_combo, ceiling)
         if algorithm not in HOTSPOT_ALGORITHMS:
             self.algorithm_hint.setText("")
@@ -452,6 +459,7 @@ class AutotuningPanel(Panel):
         self.search_space_selector.set_enabled(search)
         self.evaluate_selector.set_enabled(not search)
         self.algorithm_combo.setEnabled(search)
+        self._update_algorithm_hint()
         self._update_suggestion_count()
 
     def _update_suggestion_count(self) -> None:
@@ -708,8 +716,11 @@ class AutotuningPanel(Panel):
         configuration = self.project_state.current_config or "tiny"
         algorithm = self._selected_algorithm()
         correctness = self.correctness_combo.currentText()
+        slurm = self.slurm_section.request()
         # the options of the ceiling-guided search are read for that algorithm only
-        time_budget_s = float(self.budget_minutes.value() * 60) if algorithm == CEILING_ALGORITHM else 0.0
+        time_budget_s = (
+            float(self.budget_minutes.value() * 60) if algorithm == CEILING_ALGORITHM and slurm is None else 0.0
+        )
         correctness_config = (
             correctness
             if algorithm == CEILING_ALGORITHM and correctness not in ("", SAME_CONFIGURATION, configuration)
@@ -727,9 +738,10 @@ class AutotuningPanel(Panel):
             evaluate_ids=evaluate_ids,
             search_space_ids=search_space_ids,
             kept_build_trees=self.kept_build_trees_check.isChecked(),
-            local_workers=self.local_workers.value(),
+            local_workers=self.local_workers.value() if slurm is None else 1,
             time_budget_s=time_budget_s,
             correctness_config=correctness_config,
+            slurm=slurm,
         )
 
     def _announce_request(self, request: AutotunerRequest) -> None:
@@ -749,6 +761,8 @@ class AutotuningPanel(Panel):
             budget = f"{request.time_budget_s / 60:g} min" if request.time_budget_s > 0 else "unlimited"
             output(f"  Time budget: {budget}\n")
             output(f"  Correctness on: {request.correctness_config or request.configuration}\n")
+        if request.slurm is not None:
+            output("  Run on: Slurm cluster" + (f" ({request.slurm.options})" if request.slurm.options else "") + "\n")
         output(f"  Log Level: {request.log_level}\n\n")
 
         if request.mode == EVALUATE_MODE:

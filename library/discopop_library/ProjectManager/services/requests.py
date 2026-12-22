@@ -34,6 +34,20 @@ class ExplorerRequest:
 
 
 @dataclass(frozen=True)
+class SlurmRequest:
+    """How the autotuner uses a Slurm cluster (``--executor slurm``)."""
+
+    # Slurm jobs per stage; not used if the candidates per Slurm job are given
+    max_packages: int
+    jobs_per_package: Optional[int]
+    # Slurm jobs running at the same time, if the candidates per Slurm job are given (0: no limit)
+    max_parallel: int
+    options: str = ""
+    shared_builds: bool = True
+    build_options: str = ""
+
+
+@dataclass(frozen=True)
 class AutotunerRequest:
     configuration: str
     hotspot_types: str
@@ -57,6 +71,8 @@ class AutotunerRequest:
     # and the configuration the correctness is checked on (empty: the tuning configuration)
     time_budget_s: float = 0.0
     correctness_config: str = ""
+    # None: on this computer
+    slurm: Optional[SlurmRequest] = None
 
 
 @dataclass(frozen=True)

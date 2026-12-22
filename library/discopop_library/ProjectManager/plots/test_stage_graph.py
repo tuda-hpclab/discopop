@@ -101,8 +101,8 @@ def test_other_events_and_unknown_jobs_are_skipped() -> None:
 
 
 def test_a_state_of_a_newer_autotuner_is_shown_by_its_name() -> None:
-    job = StageJob("measure", [1], state="lost")
-    assert job.outcome() == "lost" and state_symbol("lost") == "?" and state_color("lost")
+    job = StageJob("measure", [1], state="paused")
+    assert job.outcome() == "paused" and state_symbol("paused") == "?" and state_color("paused")
 
 
 @pytest.mark.parametrize("jobs, rows, columns", [(1, 5, 1), (5, 5, 1), (6, 5, 2), (300, 5, 10), (3, 0, 3)])
@@ -168,3 +168,20 @@ def test_a_built_candidate_waiting_for_its_run_has_not_finished() -> None:
     """--local-workers: several candidates are built at the same time and then run one after the other."""
     job = StageJob("measure", [1], state="waiting")
     assert job.active and not job.finished and job.outcome() == "built, waiting"
+
+
+def test_the_work_of_slurm_is_shown_while_the_stage_runs() -> None:
+    def packages(phase: str, running: int, waiting: int) -> Dict[str, Any]:
+        return {"event": "packages", "stage": 1, "phase": phase, "running": running, "waiting": waiting}
+
+    model = ingest(started(1, [[1], [2]]), packages("build", 2, 1))
+    assert model.boxes[0].summary() == "0 / 2 • Slurm builds: 2 running, 1 waiting"
+    model.ingest(packages("run", 0, 2))
+    assert model.boxes[0].summary() == "0 / 2 • Slurm runs: 2 waiting"
+    model.ingest(state(1, 0, "valid", runtime=1.0, host="node7"))
+    model.ingest(state(1, 1, "lost"))
+    jobs = model.stages[0].jobs
+    assert "on node7" in jobs[0].details()
+    assert jobs[1].finished and jobs[1].outcome() == "no result"
+    model.ingest({"event": "stage_finished", "stage": 1, "cancelled": False, "t": 3.0})
+    assert model.boxes[0].summary() == "2 / 2 • 3.0 s"

@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from discopop_library.ProjectManager.plots import mode_style
 
-STAGE_EVENTS = ("stage_started", "job_state", "stage_finished")
+STAGE_EVENTS = ("stage_started", "job_state", "packages", "stage_finished")
 
 QUEUED = "queued"
 # a job that had not ended when its stage was stopped
@@ -46,6 +46,7 @@ _STATE_STYLES: Dict[str, Tuple[str, str]] = {
     # ended by a limit of the search, which says nothing about the candidate
     "slow": (WAITING_COLOR, "▾"),
     "budget": (WAITING_COLOR, "■"),
+    "lost": (WAITING_COLOR, "?"),
     CANCELLED: (WAITING_COLOR, "■"),
 }
 _STATE_LABELS: Dict[str, str] = {
@@ -54,6 +55,7 @@ _STATE_LABELS: Dict[str, str] = {
     "slow": "too slow",
     "budget": "out of time",
     "waiting": "built, waiting",
+    "lost": "no result",
 }
 
 
@@ -80,6 +82,8 @@ class StageJob:
     # seconds since the start of the tuner
     started: Optional[float] = None
     ended: Optional[float] = None
+    # the computer that executed it, if it was another one
+    host: Optional[str] = None
 
     @property
     def active(self) -> bool:
@@ -125,6 +129,8 @@ class StageJob:
             parts.append(f"speedup {self.speedup:.2f}x")
         if self.return_code and self.state == "failed" and not self.compilation_failed:
             parts.append(f"return code {self.return_code}")
+        if self.host is not None:
+            parts.append("on " + self.host)
         if self.started is not None and self.ended is not None:
             parts.append(f"took {format_duration(self.ended - self.started)} in total")
         return " • ".join(parts)
@@ -138,10 +144,19 @@ class SearchStage:
     started: float = 0.0
     ended: Optional[float] = None
     cancelled: bool = False
+    # what Slurm does with its packages
+    queue: str = ""
 
     def continues(self, other: SearchStage) -> bool:
         """Whether this stage is the next step of the chain ``other`` belongs to."""
         return len(self.jobs) == len(other.jobs) == 1 and self.name == other.name
+
+
+def _queue_text(event: Dict[str, Any]) -> str:
+    """The event ``packages`` in words, e.g. "Slurm builds: 2 running, 1 waiting"."""
+    counts = [f"{event[key]} {key}" for key in ("running", "waiting") if event.get(key)]
+    phase = "builds" if event.get("phase") == "build" else "runs"
+    return f"Slurm {phase}: " + ", ".join(counts) if counts else ""
 
 
 @dataclass
@@ -174,6 +189,8 @@ class StageBox:
             text += " • " + format_duration(last.ended - self.stages[0].started)
         if last.cancelled:
             text += " • stopped"
+        if self.running and last.queue:
+            text += " • " + last.queue
         return text
 
 
@@ -220,6 +237,10 @@ class StageGraphModel:
             index = int(event.get("job", -1))
             if entered is not None and 0 <= index < len(entered.jobs):
                 self._job_state(entered.jobs[index], event)
+        elif kind == "packages":
+            entered = self.stage(event.get("stage"))
+            if entered is not None:
+                entered.queue = _queue_text(event)
         elif kind == "stage_finished":
             entered = self.stage(event.get("stage"))
             if entered is not None:
@@ -234,6 +255,7 @@ class StageGraphModel:
             job.started = event.get("t")
         if job.finished:
             job.ended = event.get("t")
+            job.host = event.get("host")
             job.return_code = event.get("return_code")
             job.compilation_failed = bool(event.get("compilation_failed"))
             job.runtime = event.get("runtime")

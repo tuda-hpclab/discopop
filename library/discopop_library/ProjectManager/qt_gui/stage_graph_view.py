@@ -301,7 +301,7 @@ class StageGraphView(QWidget):
             self.arrange()
             return
         kind = event.get("event")
-        if kind not in ("job_state", "stage_finished", "result"):
+        if kind not in ("job_state", "packages", "stage_finished", "result"):
             return
         for item in self._items:
             changed = [

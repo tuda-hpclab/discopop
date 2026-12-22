@@ -135,6 +135,15 @@ def update_settings_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> P
 
 
 @pytest.fixture(autouse=True)
+def no_slurm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The commands of Slurm are never started; a test shows a status with ``SlurmSection.show_status``."""
+    from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
+    from discopop_library.ProjectManager.qt_gui import slurm_section
+
+    monkeypatch.setattr(slurm_section, "slurm_status", lambda: SlurmStatus(False, "Slurm was not found.", False))
+
+
+@pytest.fixture(autouse=True)
 def delete_leftover_widgets(qapp: QApplication) -> Iterator[None]:
     """Delete the windows a test left behind, while the application still exists.
 

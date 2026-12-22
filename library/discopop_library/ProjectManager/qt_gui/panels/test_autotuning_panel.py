@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 from pytestqt.qtbot import QtBot
 
+from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
 from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
@@ -448,6 +449,23 @@ def test_the_number_of_parallel_builds_can_be_set(fixture: Fixture) -> None:
     panel.local_workers.setMaximum(8)
     panel.local_workers.setValue(3)
     assert panel._snapshot_request().local_workers == 3
+
+
+def test_a_run_on_the_cluster_leaves_out_what_does_not_work_there(fixture: Fixture) -> None:
+    panel = fixture.panel
+    panel.show()
+    panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
+    panel.budget_minutes.setValue(5)
+    panel.local_workers.setMaximum(8)
+    panel.local_workers.setValue(3)
+    panel.slurm_section.show_status(SlurmStatus(True, "partitions: main"))
+    panel.slurm_section.slurm_radio.click()
+    assert not panel.budget_minutes.isVisible() and not panel.local_workers.isEnabled()
+    request = panel._snapshot_request()
+    assert request.slurm is not None and request.time_budget_s == 0 and request.local_workers == 1
+    panel.slurm_section.local_radio.click()
+    request = panel._snapshot_request()
+    assert request.slurm is None and request.time_budget_s == 300 and request.local_workers == 3
 
 
 def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:
