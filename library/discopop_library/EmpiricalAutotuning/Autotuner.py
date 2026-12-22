@@ -42,7 +42,13 @@ from discopop_library.EmpiricalAutotuning.optimization.measure_only import execu
 from discopop_library.EmpiricalAutotuning.optimization.parallel_region_combination_with_refinement import (  # noqa: F401  used by the commented-out code
     execute_parallel_region_combination_with_refinement,
 )
-from discopop_library.EmpiricalAutotuning.executor import LocalExecutor, Stage, candidate_job, configuration_of
+from discopop_library.EmpiricalAutotuning.executor import (
+    Executor,
+    LocalExecutor,
+    Stage,
+    candidate_job,
+    configuration_of,
+)
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.output.progress import (
     DebugStatEntry,
@@ -181,6 +187,14 @@ def reference_failure_reason(result: ExecutionResult) -> Optional[str]:
 
 
 def run(arguments: AutotunerArguments) -> None:
+    executor = LocalExecutor(arguments, get_unique_configuration_id)
+    try:
+        _run(arguments, executor)
+    finally:
+        executor.close()
+
+
+def _run(arguments: AutotunerArguments, executor: Executor) -> None:
     # the time budget of -A 7 counts from here: the reference run is part of it
     run_start_time = time.time()
     logger.info("Starting discopop autotuner.")
@@ -203,7 +217,6 @@ def run(arguments: AutotunerArguments) -> None:
     # compiled and run like a candidate (kept build tree or a copy), never in the project: a build there would rewrite
     # its outputs, which count in the fingerprints of the project's builds in a project without git (every file outside
     # .discopop does), and the GUI would report the hd and dp builds as stale after every search
-    executor = LocalExecutor(arguments, get_unique_configuration_id)
     reference = executor.run(Stage("Reference", [candidate_job(arguments, [], None)]))[0]
     reference_configuration = configuration_of(arguments, reference)
     reference_result = cast(ExecutionResult, reference_configuration.execution_result)

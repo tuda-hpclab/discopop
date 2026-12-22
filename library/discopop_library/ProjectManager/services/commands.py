@@ -69,6 +69,8 @@ def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optio
         command += ["-xr", str(request.repetitions)]
     if not request.kept_build_trees:
         command.append("--no-kept-build-trees")
+    if request.local_workers > 1:
+        command += ["--local-workers", str(request.local_workers)]
     # the ceiling-guided batch search (7) only; unset options keep the autotuner's defaults
     if request.algorithm == "7":
         if request.time_budget_s > 0:

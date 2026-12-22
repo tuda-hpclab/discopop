@@ -196,6 +196,12 @@ def test_the_interpreter_bin_is_put_on_the_path_once() -> None:
     assert environment_with_interpreter_on_path(environment)["PATH"] == environment["PATH"]
 
 
+def test_autotuner_command_with_parallel_builds() -> None:
+    assert "--local-workers" not in autotuner_command(_autotuner(), "d", "py")
+    command = autotuner_command(_autotuner(local_workers=3), "d", "py")
+    assert command[command.index("--local-workers") + 1] == "3"
+
+
 def test_autotuner_command_without_kept_build_trees() -> None:
     assert "--no-kept-build-trees" not in autotuner_command(_autotuner(), "d", "py")
     assert "--no-kept-build-trees" in autotuner_command(_autotuner(kept_build_trees=False), "d", "py")

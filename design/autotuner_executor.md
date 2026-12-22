@@ -13,11 +13,12 @@
 
 # Stages and jobs: an executor for the autotuner
 
-Status: steps 1 to 3 of section 10 are implemented (branch `feat/autotuner/executor`), the rest is a design. Off
+Status: steps 1 to 4 of section 10 are implemented (branch `feat/autotuner/executor`), the rest is a design. Off
 `master` e61985d39. The code holds only what these steps use: `LOST`, `host`, `duration` and slots follow with the step
-that needs them; `JobStatus` became the flags `budget_exhausted` and `stopped_slow` of `JobResult`. Open since step 3:
-the candidates of `-A 3` with copies of their own (`--no-kept-build-trees`, `--skip-cleanup`) are compiled one after the
-other until `--local-workers` (step 4) replaces the `Pool` it had.
+that needs them; `JobStatus` became the flags `budget_exhausted` and `stopped_slow` of `JobResult`. The `Pool` in which
+`-A 3` compiled copies (`--no-kept-build-trees`, `--skip-cleanup`) is replaced by `--local-workers`, which is off by
+default. The records of the packages (section 8, point 2) come with step 5: on one machine the lock of
+`execution_results.json` is enough.
 
 Goal: the search algorithms say *what* has to be measured and what may be measured independently; an executor decides
 *where and when*. `-A 0` is the first user, but the interface must carry every algorithm without a special case.
@@ -197,8 +198,13 @@ The backend is chosen explicitly, not by looking for Slurm: a tuner started on a
 runs because Slurm is installed. `--executor slurm` without `sbatch` ends with an error before anything is compiled.
 The Slurm backend is a module of its own, imported only when it is chosen.
 
-**`LocalExecutor`**. Runs the jobs one after the other in the order given: today's behaviour. Later `--local-workers
-N` runs `COMPILE` jobs (and `CHECK` jobs, if asked for) in N processes; `MEASURE` jobs stay sequential.
+**`LocalExecutor`**. Runs the jobs one after the other in the order given: today's behaviour. `--local-workers
+N` builds the candidates of a stage in N processes (`build_workers.py`), each in the build tree of its slot. A process
+only builds: a `MEASURE` job is handed to it as a `COMPILE` job, and when every process holds a built candidate, the
+tuner runs these one after the other (`ensure_build` finds the build current), so nothing is built during a run and no
+process has to wait for a permission. The processes have process groups of their own: an interrupt of the tuner is
+passed on to them and their scripts once, and they end if the tuner is gone. The jobs of a process that died are
+executed by the tuner.
 
 **`SlurmExecutor`**. Every stage is one Slurm **job array**; every task of the array is a **package** of jobs of the
 autotuner, which it executes one after the other on one exclusive node:
@@ -366,7 +372,7 @@ its array. The toggle comes with the Slurm executor (step 5), so that it never o
 
 1. **Build trees: a slot per package.** `BuildKey` gets `slot: int = 0`. It is part of `build_id` if not 0 (`_w<n>`),
    and is kept by `tree_key`, `key_of` and the manifest. Slot 0 is today's tree, so nothing changes locally; package
-   `i` of a stage uses slot `i + 1`. The packages of a stage have different slots and stages do not overlap, so no
+   `i` of a stage uses slot `i + 1` (the processes of `--local-workers` use the slots from 0). The packages of a stage have different slots and stages do not overlap, so no
    two nodes use a tree at the same time and no lock has to work across nodes. The first build of a package is a full
    one, the others are incremental. The trees of the first slots (as many as packages may run at a
    time) stay for the next stage, the others are deleted at the end of their package, so at most about twice as many
@@ -406,20 +412,17 @@ its package, but a GUI on another host that builds or deletes the same tree is n
 2. The stage graph in the GUI: model, view, tab. From here on it shows `-A 0` on a regular PC.
 3. `-A 1`, `-A 4`, `-A 5`, `-A 6`, `-s`, then `-A 3` and `-A 7`. Tests of the algorithms can use an executor that
    returns prepared results instead of building anything.
-4. Build tree slots, records of the packages, `--local-workers` for compile jobs (tests the parallel part without a
-   cluster; `-A 0 --compile-only` profits at once).
-5. `SlurmExecutor` and *Run on* in the GUI; tested with fake `sbatch` / `squeue` / `scancel` that use local processes,
+4. Build tree slots and `--local-workers` (tests the parallel part without a cluster; `-A 0` and `-A 3` profit at once).
+5. Records of the packages, `SlurmExecutor` and *Run on* in the GUI; tested with fake `sbatch` / `squeue` / `scancel` that use local processes,
    then on a real cluster. The same search has to give the same stages and jobs with both executors.
 
 Steps 1 to 3 are useful without a cluster and do not depend on the decisions below.
 
 ## 11. Decisions needed
 
-1. **Build trees of the packages:** a tree per package that later packages reuse (proposed), or a new copy per
-   candidate (`--no-kept-build-trees`: no change of `BuildKey`, but a full build every time).
-2. **Defaults for Slurm:** `--max-packages 4`; `--max-parallel 4` with `--jobs-per-package` (proposed).
+1. **Defaults for Slurm:** `--max-packages 4`; `--max-parallel 4` with `--jobs-per-package` (proposed).
 
-Decided (user, 2026-12-22): no fixed allocation for the whole run; the number of Slurm jobs follows the work of the
+Decided (user, 2026-12-22): a build tree per package that later packages reuse; no fixed allocation for the whole run; the number of Slurm jobs follows the work of the
 stage; never several nodes at once; fixed packages of jobs instead of workers that ask for work;
 the size or the number of the packages is configurable, one excludes the other; the GUI hints at a Slurm that was
 found and lets the user choose with a toggle, which is only active if Slurm is set up and accessible.

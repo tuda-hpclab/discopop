@@ -25,7 +25,7 @@ from discopop_library.PatchApplicator.outside_project import (
     split_by_outside_project,
 )
 from discopop_library.PatchApplicator.patch_applicator import run_with_result as apply_suggestions
-from discopop_library.ProjectManager.configurations.copy_exclusions import CopyExclusions
+from discopop_library.ProjectManager.configurations.copy_exclusions import CopyExclusions, build_bookkeeping
 from discopop_library.ProjectManager.services.copy_exclude import load_copy_exclude
 
 PATH = str
@@ -119,15 +119,15 @@ def copy_dot_discopop(arguments: ProjectManagerArguments, tree: PATH, leave_out:
     if os.path.lexists(destination):
         shutil.rmtree(destination)
     source = os.path.abspath(os.path.join(arguments.project_root, ".discopop"))
+
+    def ignore(directory: str, names: List[str]) -> List[str]:
+        directory = os.path.abspath(directory)
+        if directory == source:
+            return [name for name in names if name in leave_out]
+        return build_bookkeeping(names) if directory == os.path.join(source, "project") else []
+
     if os.path.isdir(source):
-        shutil.copytree(
-            source,
-            destination,
-            ignore=lambda directory, names: (
-                [name for name in names if name in leave_out] if os.path.abspath(directory) == source else []
-            ),
-            ignore_dangling_symlinks=True,
-        )
+        shutil.copytree(source, destination, ignore=ignore, ignore_dangling_symlinks=True)
     rewrite_file_mapping(os.path.join(destination, "FileMapping.txt"), arguments.project_root, os.path.abspath(tree))
 
 

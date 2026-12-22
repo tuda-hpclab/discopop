@@ -51,7 +51,7 @@ def _failing_job(_arguments: Any, job: Job, *_args: Any) -> JobResult:
 
 
 def _arguments(tmp_path: Any, compile_only: bool) -> Any:
-    arguments = mock.Mock()
+    arguments = mock.Mock(local_workers=1)
     arguments.project_path = str(tmp_path)
     arguments.dot_dp_path = str(tmp_path / ".discopop")
     arguments.configuration = "tiny"

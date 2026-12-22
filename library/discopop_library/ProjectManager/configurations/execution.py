@@ -763,9 +763,12 @@ def _store_execution_result(
             del execution_results[config_name][script_name][settings_name][idx]
         execution_results[config_name][script_name][settings_name].append(result_dict)
 
-        # overwrite execution results file
-        with open(execution_results_path, "w+") as f:
+        # overwrite the execution results file in one step: the process may be killed (a worker of the autotuner), and
+        # others may copy the file
+        temporary = execution_results_path + ".tmp"
+        with open(temporary, "w") as f:
             json.dump(execution_results, f, sort_keys=True, indent=4)
+        os.replace(temporary, execution_results_path)
 
     return result_dict
 

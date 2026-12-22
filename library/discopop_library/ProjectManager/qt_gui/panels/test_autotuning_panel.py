@@ -442,6 +442,14 @@ def test_the_kept_build_trees_can_be_switched_off(fixture: Fixture) -> None:
     assert not panel._snapshot_request().kept_build_trees
 
 
+def test_the_number_of_parallel_builds_can_be_set(fixture: Fixture) -> None:
+    panel = fixture.panel
+    assert panel._snapshot_request().local_workers == 1
+    panel.local_workers.setMaximum(8)
+    panel.local_workers.setValue(3)
+    assert panel._snapshot_request().local_workers == 3
+
+
 def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:
     panel = fixture.panel
     panel.show()

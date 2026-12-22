@@ -290,6 +290,17 @@ class AutotuningPanel(Panel):
             "One candidate after the other in the build tree of its mode (seq, par), incrementally with a "
             "compile_incremental.sh. Off: a copy of the project per candidate, deleted after its run."
         )
+        self.local_workers = QSpinBox()
+        self.local_workers.setRange(1, max(os.cpu_count() or 1, 1))
+        section.add_row(
+            "Parallel builds:",
+            self.local_workers,
+            "Candidates built at the same time, for algorithms 0 and 3. They always run one by one.",
+        )
+        self.local_workers.setToolTip(
+            "Needs a build tree per parallel build (deleted at the end) and the memory of that many compilations. "
+            "Little gain if compile.sh already uses all cores."
+        )
         advanced = widgets.CollapsibleSection("Advanced", section, summary="log level, build trees")
 
         def summary() -> str:
@@ -298,11 +309,14 @@ class AutotuningPanel(Panel):
                 parts.append("log level " + self.log_level.currentText())
             if not self.kept_build_trees_check.isChecked():
                 parts.append("copies instead of build trees")
+            if self.local_workers.value() > 1:
+                parts.append(str(self.local_workers.value()) + " parallel builds")
             return ", ".join(parts) if parts else "log level, build trees (defaults)"
 
         advanced.set_summary_provider(summary)
         self.log_level.currentTextChanged.connect(lambda _text: advanced.refresh_summary())
         self.kept_build_trees_check.toggled.connect(lambda _checked: advanced.refresh_summary())
+        self.local_workers.valueChanged.connect(lambda _value: advanced.refresh_summary())
         return advanced
 
     def _build_selection(self) -> QWidget:
@@ -713,6 +727,7 @@ class AutotuningPanel(Panel):
             evaluate_ids=evaluate_ids,
             search_space_ids=search_space_ids,
             kept_build_trees=self.kept_build_trees_check.isChecked(),
+            local_workers=self.local_workers.value(),
             time_budget_s=time_budget_s,
             correctness_config=correctness_config,
         )

@@ -109,6 +109,10 @@ def parse_args() -> AutotunerArguments:
     "candidate in a copy of the project of its own (deleted after its run) instead of one after the other in the "
     "kept build tree of its mode, which the project manager's builds use as well and which compile_incremental.sh "
     "compiles incrementally. Needs a copy of the project per candidate at a time.")
+    parser.add_argument("--local-workers", type=int, default=1, metavar="N", help="Build up to N candidates at the "
+    "same time, for searches that try several independent ones (-A 0, -A 3, --compile-only). Runs are never parallel, "
+    "so the measurements are not affected. Needs a build tree per worker (deleted at the end) and the memory of N "
+    "compilations: if compile.sh already uses all cores (make -j), a larger N gains little. Default: 1")
     parser.add_argument("--skip-cleanup", action="store_true", help="Disable the deletion of created code variants. "
     "May require a lot of disk space.")
     parser.add_argument("--sanitize", action="store_true", help="Enable the invocation of ThreadSanitizer if "
@@ -149,6 +153,10 @@ def parse_args() -> AutotunerArguments:
         print("ERROR: --execution-repetitions: " + repetitions_error)
         sys.exit(1)
 
+    if arguments.local_workers < 1:
+        print("ERROR: --local-workers must be at least 1")
+        sys.exit(1)
+
     if arguments.time_budget < 0:
         print("ERROR: --time-budget must not be negative")
         sys.exit(1)
@@ -170,6 +178,7 @@ def parse_args() -> AutotunerArguments:
         algorithm=arguments.algorithm,
         compile_only=arguments.compile_only,
         kept_build_trees=arguments.kept_build_trees,
+        local_workers=arguments.local_workers,
         noise_threshold=arguments.noise_threshold,
         hs_min_share=arguments.hs_min_share,
         max_measurements=arguments.max_measurements,

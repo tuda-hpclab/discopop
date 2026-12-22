@@ -162,3 +162,9 @@ def test_a_run_stopped_as_too_slow_has_no_speedup() -> None:
     job = model.stages[0].jobs[0]
     assert job.finished and job.outcome() == "too slow"
     assert job.details().startswith("Suggestions 1 • too slow • runtime more than 8 s • took")
+
+
+def test_a_built_candidate_waiting_for_its_run_has_not_finished() -> None:
+    """--local-workers: several candidates are built at the same time and then run one after the other."""
+    job = StageJob("measure", [1], state="waiting")
+    assert job.active and not job.finished and job.outcome() == "built, waiting"

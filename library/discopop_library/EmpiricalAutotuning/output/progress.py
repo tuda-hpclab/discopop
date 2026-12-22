@@ -28,8 +28,9 @@ Event kinds (field ``event``):
 * ``stage_started`` / ``job_state`` / ``stage_finished`` -- the stages of the search and the states of their jobs, see
   :mod:`discopop_library.EmpiricalAutotuning.executor`. A job is identified by the number of its ``stage`` and its
   position ``job`` in the list ``jobs`` of ``stage_started``; it is waiting until its first ``job_state``. States:
-  ``preparing``, ``building``, ``running``, ``validating``, then one of ``valid``, ``built`` (--compile-only),
-  ``invalid``, ``failed``, ``not_applied``. ``t`` is the time in seconds since the start of the tuner.
+  ``preparing``, ``building``, ``waiting`` (built, until no other candidate is built or run; --local-workers only),
+  ``running``, ``validating``, then one of ``valid``, ``built`` (--compile-only), ``invalid``, ``failed``,
+  ``not_applied``. ``t`` is the time in seconds since the start of the tuner.
 
 The ceiling-guided search (``-A 7``) adds ``ceiling_plan``, ``compile_check``, ``correctness_check``, ``ceiling_batch``,
 ``ceiling_suspects`` and ``ceiling_stop`` (see optimization/ceiling_guided_combination.py). Only the timed runs on the

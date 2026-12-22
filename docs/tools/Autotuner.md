@@ -148,6 +148,7 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `--gain-warning-share F` | `0.5` | `-A 7`: warn about an accepted batch that realized less than this share of the gain its ceiling promised |
 | `--no-iteration-cap` | cap on | Amdahl ceilings: do not limit a loop's speedup by its iteration count (counts come from the dependence profiling input) |
 | `--skip-removal-pass` | off | `-A 6`: skip the final removal pass; with `-s`: measure exactly the given selection |
+| `--local-workers N` | `1` | Build up to N candidates at the same time; runs are never parallel (see [Parallel builds](#parallel-builds)) |
 | `--compile-only` | off | Build every candidate, execute none |
 | `--skip-cleanup` | off | Keep the created code variants (may need much disk space) |
 | `--sanitize` | off | Run ThreadSanitizer if `DP_COMPILE_SANITIZE.sh` and `DP_EXECUTE_SANITIZE.sh` are provided |
@@ -163,6 +164,13 @@ For this reason it is important, that the used input data (typically specified i
 The `seq` and `par` candidates are compiled one after the other in the **kept build tree** of their mode, `<project directory>_discopop_builds/<configuration>_<mode>`, the same tree the [project manager's builds](Project_manager.md#builds) use: before a candidate is compiled, the tree is updated to its suggestions (only the files whose content differs are written) and the candidate is built and run while it holds the tree. With a [`compile_incremental.sh`](Project_manager.md#builds) the build system then recompiles only what the previous candidate did not have, which makes the search much faster for codes with long builds; without one, `compile.sh` builds each candidate from scratch in the tree. The evolutionary search (`-A` evolutionary) therefore evaluates its candidates in sequence, each one after the candidate it differs least from. Nothing is copied per candidate, and the tree stays after the search. The reference configuration (no suggestions applied) is compiled and run in the same tree, never in the project itself: a build in the project would rewrite its outputs, which count in the fingerprints of the project's builds, and the hotspot and profiling builds would be reported stale ("sources changed") after every search.
 
 `--no-kept-build-trees` (in the GUI: *Autotuning* → *Advanced* → *Build trees*) restores the former behaviour: every candidate, and the reference, in a copy of the project of its own, deleted after its run. `--skip-cleanup`, which keeps the code of every candidate, implies it, and the `hd` candidates of the refinement always get copies of their own (two of them are compared). The summary names the tree the best configuration was measured in; it holds the last candidate, so apply the selected suggestions to get the best one.
+
+### Parallel builds
+`--local-workers N` (in the GUI: *Autotuning* → *Advanced* → *Parallel builds*) builds up to N candidates of a stage at the same time. The runs are never parallel: the tuner builds N candidates, then runs them one after the other while nothing else is built, and then builds the next ones. It helps where a stage has several jobs, i.e. with `-A 0`, `-A 3` and `--compile-only`; the other algorithms try one candidate after the other.
+
+- Every parallel build has a build tree of its own (`<configuration>_par_w1`, ...), which is reused for the next candidates and deleted when the tuner ends. After `kill -9`, they stay; `discopop_project_manager --list-builds` shows them, `--delete-builds` deletes them.
+- N compilations need the memory of N compilations. If `compile.sh` already uses all cores (`make -j`), there is little to gain.
+- The default is 1. With `--no-kept-build-trees` or `--skip-cleanup`, the evolutionary search used to compile its population in parallel by itself; it needs this option for that now.
 
 ## What the copies contain
 Every candidate is compiled in a copy of the project. Like the builds of the project manager, the copies leave out configured build directories (CMake, meson, autotools out of source) and the paths of `.discopop/project/copy_exclude.json`, see [What a copy leaves out](Project_manager.md#builds); the compile script has to configure its build directory itself. Of the project's `.discopop`, the profiling data (`profiler`) and the pattern detection results (`explorer`) are not copied.

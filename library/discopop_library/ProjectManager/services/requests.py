@@ -51,6 +51,8 @@ class AutotunerRequest:
     # compile the seq / par candidates one after the other in the kept build tree of their mode (False: a copy of
     # the project per candidate, --no-kept-build-trees)
     kept_build_trees: bool = True
+    # how many candidates are built at the same time (--local-workers)
+    local_workers: int = 1
     # algorithm 7 (ceiling-guided batch search) only: wall clock budget of the whole search in seconds (0: unlimited)
     # and the configuration the correctness is checked on (empty: the tuning configuration)
     time_budget_s: float = 0.0

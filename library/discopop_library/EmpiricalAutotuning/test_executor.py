@@ -91,7 +91,7 @@ def _local_executor(monkeypatch: pytest.MonkeyPatch, outcomes: Dict[Tuple[int, .
         return outcome if isinstance(outcome, JobResult) else JobResult(job, outcome, "copy")
 
     monkeypatch.setattr(executor_module, "run_job", fake_run_job)
-    return LocalExecutor(SimpleNamespace(configuration="tiny"), lambda: 0)  # type: ignore[arg-type]
+    return LocalExecutor(SimpleNamespace(configuration="tiny", local_workers=1), lambda: 0)  # type: ignore[arg-type]
 
 
 def _stage(*suggestions: int) -> Stage:

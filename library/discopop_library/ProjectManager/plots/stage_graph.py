@@ -27,7 +27,8 @@ STAGE_EVENTS = ("stage_started", "job_state", "stage_finished")
 QUEUED = "queued"
 # a job that had not ended when its stage was stopped
 CANCELLED = "cancelled"
-ACTIVE_STATES = ("preparing", "building", "running", "validating")
+# "waiting": built, until nothing else is built or run
+ACTIVE_STATES = ("preparing", "building", "waiting", "running", "validating")
 
 ACTIVE_COLOR = "#2563eb"
 WAITING_COLOR = "#8b919b"
@@ -36,6 +37,7 @@ WAITING_COLOR = "#8b919b"
 _STATE_STYLES: Dict[str, Tuple[str, str]] = {
     QUEUED: (WAITING_COLOR, "…"),
     **{state: (ACTIVE_COLOR, "▶") for state in ACTIVE_STATES},
+    "waiting": (ACTIVE_COLOR, "…"),
     "valid": (mode_style.STATUS_COLORS["valid"], "✓"),
     "built": (mode_style.STATUS_COLORS["valid"], "✓"),
     "invalid": (mode_style.STATUS_COLORS["invalid"], "!"),
@@ -51,6 +53,7 @@ _STATE_LABELS: Dict[str, str] = {
     "not_applied": "not applied",
     "slow": "too slow",
     "budget": "out of time",
+    "waiting": "built, waiting",
 }
 
 

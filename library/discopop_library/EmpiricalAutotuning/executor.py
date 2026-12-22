@@ -18,25 +18,39 @@ Jobs and results are plain data. The :class:`CodeConfiguration` of a candidate e
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import sys
 import time
 from abc import ABC, abstractmethod
-from collections import Counter
+from collections import Counter, deque
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, List, Optional, Sequence, Set, Tuple
 
 from tqdm import tqdm  # type: ignore
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
-from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration, kept_build_key
+from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import (
+    CodeConfiguration,
+    kept_build_key,
+    project_manager_arguments,
+    uses_kept_build_trees,
+)
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
 from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry, get_active_reporter
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
+from discopop_library.ProjectManager.configurations.builds import BuildInUseError, BuildKey, delete_kept_tree
 from discopop_library.StatusReporting.console import supports_redrawing
+
+if TYPE_CHECKING:
+    from discopop_library.EmpiricalAutotuning.build_workers import BuildWorkers
+
+logger = logging.getLogger("Autotuner")
 
 SETTINGS_NAME = "par_settings.json"
 
@@ -141,8 +155,14 @@ def run_job(
     get_unique_configuration_id: Callable[[], int],
     on_state: Callable[[str], None] = lambda _state: None,
     deadline: Optional[float] = None,
+    slot: int = 0,
+    built_copy: Optional[str] = None,
 ) -> JobResult:
-    """Execute one job in this process. Not thread safe: applying the patches changes the working directory."""
+    """Execute one job in this process. Not thread safe: applying the patches changes the working directory.
+
+    ``slot`` is the kept build tree to use (``BuildKey.slot``): jobs running at the same time need different ones.
+    ``built_copy`` is the copy of the project in which the candidate was built already: it is only run.
+    """
     arguments = replace(
         arguments,
         compile_only=job.kind == JobKind.COMPILE,
@@ -150,14 +170,17 @@ def run_job(
         execution_repetitions=arguments.execution_repetitions if job.repetitions is None else job.repetitions,
     )
     on_state("preparing")
-    project = CodeConfiguration(arguments.project_path, arguments.dot_dp_path, job.settings)
-    candidate = project.create_copy(arguments, job.settings, get_unique_configuration_id)
+    if built_copy is None:
+        project = CodeConfiguration(arguments.project_path, arguments.dot_dp_path, job.settings)
+        candidate = project.create_copy(arguments, job.settings, get_unique_configuration_id, slot)
+    else:
+        candidate = CodeConfiguration(built_copy, os.path.join(built_copy, ".discopop"), job.settings)
     candidate.on_state = on_state
     keep = False
     try:
-        if job.suggestions:
+        if job.suggestions and built_copy is None:
             candidate.apply_suggestions(arguments, list(job.suggestions))
-        candidate.execute(
+        (candidate.execute if built_copy is None else candidate.execute_only)(
             arguments,
             timeout=job.timeout,
             thread_count=arguments.thread_count,
@@ -292,24 +315,158 @@ class Executor(ABC):
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
         """Run all jobs; report the states they enter and exactly one result for each."""
 
+    def close(self) -> None:
+        """Release what the executor kept for further stages."""
+
+
+def packages_of(jobs: int, packages: int) -> List[List[int]]:
+    """Divide the indices of ``jobs`` jobs evenly into at most ``packages`` packages of consecutive ones (a search may
+    have put similar candidates next to each other, which makes incremental builds in the same tree cheap)."""
+    packages = min(packages, jobs)
+    bounds = [jobs * i // packages for i in range(packages + 1)]
+    return [list(range(first, last)) for first, last in zip(bounds, bounds[1:])]
+
 
 class LocalExecutor(Executor):
-    """Runs the jobs one after the other in this process."""
+    """Runs the jobs on this machine: one after the other in this process or, with ``--local-workers N``, built by N
+    processes at a time. Runs are never parallel: the candidates built are run one after the other in this process,
+    and only then are the next ones built. Every process builds in a tree of its own, which it keeps for the next job.
+    """
 
     def __init__(self, arguments: AutotunerArguments, get_unique_configuration_id: Callable[[], int]) -> None:
         super().__init__(arguments)
         self._get_unique_configuration_id = get_unique_configuration_id
+        self._workers: Optional[BuildWorkers] = None
+        # the build trees besides the kept one of the project manager
+        self._extra_trees: Set[BuildKey] = set()
 
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
+        if self._arguments.local_workers > 1 and len(stage.jobs) > 1:
+            self._run_with_workers(stage, on_state, on_result)
+            return
         for index, job in enumerate(stage.jobs):
-
-            def state_of_this_job(state: str, index: int = index) -> None:
-                on_state(index, state)
-
             on_result(
                 index,
-                run_job(self._arguments, job, self._get_unique_configuration_id, state_of_this_job, stage.deadline),
+                run_job(
+                    self._arguments,
+                    job,
+                    self._get_unique_configuration_id,
+                    lambda state, index=index: on_state(index, state),  # type: ignore[misc]
+                    stage.deadline,
+                ),
             )
+
+    def _run_with_workers(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
+        copy_ids = [self._get_unique_configuration_id() for _ in stage.jobs]
+        packages = [deque(package) for package in packages_of(len(stage.jobs), self._arguments.local_workers)]
+        # index of a job -> its slot and the result of its build
+        built: Dict[int, Tuple[int, Optional[JobResult]]] = {}
+        try:
+            while any(packages):
+                self._build(stage, packages, copy_ids, built, on_state, on_result)
+                for index in sorted(built):
+                    slot, build = built[index]
+                    # a kept tree is found to be current, a copy is used as it is; without a build (its worker died)
+                    # the whole job is run here
+                    result = run_job(
+                        self._arguments,
+                        stage.jobs[index],
+                        lambda index=index: copy_ids[index],  # type: ignore[misc]
+                        lambda state, index=index, build=build: (  # type: ignore[misc]
+                            None if build is not None and state in ("preparing", "building") else on_state(index, state)
+                        ),
+                        stage.deadline,
+                        slot,
+                        None if build is None or build.in_kept_tree else build.root_path,
+                    )
+                    del built[index]
+                    on_result(index, result)
+        finally:
+            for _, build in built.values():
+                self._discard(build)
+
+    def _build(
+        self,
+        stage: Stage,
+        packages: Sequence[Deque[int]],
+        copy_ids: Sequence[int],
+        built: Dict[int, Tuple[int, Optional[JobResult]]],
+        on_state: StateCallback,
+        on_result: ResultCallback,
+    ) -> None:
+        """Let every worker go through its package until it holds a candidate to be run (added to ``built``)."""
+        from discopop_library.EmpiricalAutotuning.build_workers import BuildWorkers
+
+        if self._workers is None:
+            self._workers = BuildWorkers(self._arguments, self._arguments.local_workers)
+        workers = self._workers
+        pending: Dict[Future[JobResult], Tuple[int, int]] = {}
+        broken = False
+
+        def start_next(slot: int) -> None:
+            if broken or not packages[slot]:
+                return
+            index = packages[slot].popleft()
+            job = stage.jobs[index]
+            if slot > 0 and uses_kept_build_trees(self._arguments, job.settings):
+                arguments = replace(self._arguments, configuration=job.configuration or self._arguments.configuration)
+                self._extra_trees.add(kept_build_key(arguments, job.settings, slot))
+            build = job if job.kind == JobKind.COMPILE else replace(job, kind=JobKind.COMPILE, keep_tree=True)
+            pending[workers.submit(index, build, copy_ids[index], slot, stage.deadline)] = (index, slot)
+
+        try:
+            for slot in range(len(packages)):
+                start_next(slot)
+            while pending:
+                for future in workers.wait(pending, on_state):
+                    index, slot = pending[future]
+                    job = stage.jobs[index]
+                    try:
+                        result = future.result()
+                    except BrokenProcessPool:
+                        broken = True
+                        del pending[future]
+                        built[index] = (slot, None)
+                        continue
+                    del pending[future]
+                    if job.kind != JobKind.COMPILE and result.valid:
+                        built[index] = (slot, result)
+                        on_state(index, "waiting")
+                        continue
+                    if job.kind != JobKind.COMPILE and not job.keep_tree:
+                        self._discard(result)
+                    on_result(index, replace(result, job=job))
+                    start_next(slot)
+        except BaseException:
+            self._workers = None
+            workers.cancel()
+            workers.close()
+            for future in pending:
+                if future.done() and future.exception() is None:
+                    self._discard(future.result())
+            raise
+        if broken:
+            self._workers = None
+            workers.close()
+            logger.warning(
+                "A process building candidates ended unexpectedly (out of memory?). Its candidates are built one after "
+                "the other; consider a smaller --local-workers."
+            )
+
+    def _discard(self, build: Optional[JobResult]) -> None:
+        if build is not None and not self._arguments.skip_cleanup and os.path.isdir(build.root_path):
+            delete_tree(build)
+
+    def close(self) -> None:
+        if self._workers is not None:
+            self._workers.close()
+            self._workers = None
+        for key in self._extra_trees:
+            try:
+                delete_kept_tree(project_manager_arguments(self._arguments, None), key)
+            except BuildInUseError:
+                logger.warning("The build tree " + key.build_id + " is in use and was not deleted.")
+        self._extra_trees.clear()
 
 
 def _print(text: str) -> None:

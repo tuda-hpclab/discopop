@@ -52,6 +52,8 @@ class AutotunerArguments(GeneralArguments):
     # the configuration has a compile_incremental.sh) instead of in a copy of the project each; see
     # EmpiricalAutotuning/Classes/CodeConfiguration.uses_kept_build_trees.
     kept_build_trees: bool = True
+    # How many candidates of a stage are built at the same time (executor.LocalExecutor); they are run one by one
+    local_workers: int = 1
     # Tuning knobs of the hotspot-guided region descent (-A 6). Defaults are chosen so
     # the algorithm can be run without any of them.
     noise_threshold: float = 0.02

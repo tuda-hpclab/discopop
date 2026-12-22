@@ -820,7 +820,7 @@ class _FakeConfiguration:
         self.log.append((operation, self.owner, arguments.configuration, arguments.execution_repetitions))
 
     def create_copy(
-        self, arguments: AutotunerArguments, settings: str, get_id: Callable[[], int]
+        self, arguments: AutotunerArguments, settings: str, get_id: Callable[[], int], _slot: int = 0
     ) -> "_FakeConfiguration":
         self.log.append(
             ("create_copy", arguments.configuration, arguments.configuration, arguments.execution_repetitions)

@@ -162,6 +162,12 @@ def without_left_out(root: PATH, entries: Dict[str, Any], listed: Sequence[str] 
     return drop_below(entries, left_out_paths(root, entries, listed))
 
 
+def build_bookkeeping(names: Sequence[str]) -> List[str]:
+    """What of the content ``names`` of ``.discopop/project`` no copy of the project gets: the records of its builds,
+    locks and files being written. Other builds write them, possibly while the copy is made."""
+    return [name for name in names if name == "builds" or name.endswith((".lock", ".tmp"))]
+
+
 @dataclass
 class CopyExclusions:
     """What a copy of ``root`` leaves out, as relative paths (``/`` separated); filled while copying."""
@@ -186,6 +192,8 @@ class CopyExclusions:
             directory = os.path.abspath(directory)
             if directory == dot_discopop:
                 return [name for name in names if name in self.dot_discopop]
+            if directory == os.path.join(dot_discopop, "project"):
+                return build_bookkeeping(names)
             relative_dir = os.path.relpath(directory, root)
             prefix = "" if relative_dir == "." else relative_dir.replace(os.sep, "/") + "/"
             left_out: List[str] = []
