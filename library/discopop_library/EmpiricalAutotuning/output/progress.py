@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from discopop_library.Amdahl.model import (
     SuggestionRegion,
@@ -212,20 +212,29 @@ class ProgressReporter:
     def _elapsed(self) -> float:
         return round(time.time() - self._start, 3)
 
-    def stage_started(self, stage: int, name: str, jobs: Sequence[Tuple[str, Sequence[SUGGESTION_ID]]]) -> None:
-        """A stage is entered. ``jobs``: (kind, suggestions) of each job."""
+    def stage_started(self, stage: int, name: str, jobs: List[Dict[str, Any]]) -> None:
+        """A stage is entered. ``jobs``: ``kind`` and ``suggestions`` of each job, and the ``configuration`` and
+        ``settings`` it uses if they are not those of the search."""
         self._emit(
             {
                 "event": "stage_started",
                 "stage": stage,
                 "name": name,
-                "jobs": [{"kind": kind, "suggestions": [int(s) for s in ids]} for kind, ids in jobs],
+                "jobs": jobs,
                 "t": self._elapsed(),
             }
         )
 
-    def job_state(self, stage: int, job: int, state: str, execution: Optional[ExecutionResult] = None) -> None:
-        """A job entered ``state``. ``execution``: its result, if it has ended."""
+    def job_state(
+        self,
+        stage: int,
+        job: int,
+        state: str,
+        execution: Optional[ExecutionResult] = None,
+        comparable: bool = True,
+    ) -> None:
+        """A job entered ``state``. ``execution``: its result, if it has ended. ``comparable``: it ran what the
+        reference ran, so its runtime gives a speedup (not on another configuration or with instrumentation)."""
         obj: Dict[str, Any] = {
             "event": "job_state",
             "stage": stage,
@@ -238,7 +247,7 @@ class ProgressReporter:
             obj["return_code"] = int(execution.return_code)
             obj["compilation_failed"] = execution.compilation_failed
             obj["runtime"] = round(execution.runtime, 4) if measured else None
-            obj["speedup"] = self._speedup(execution.runtime) if measured else None
+            obj["speedup"] = self._speedup(execution.runtime) if measured and comparable else None
         self._emit(obj)
 
     def stage_finished(self, stage: int, cancelled: bool) -> None:

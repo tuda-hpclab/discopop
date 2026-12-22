@@ -6,14 +6,16 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
+from dataclasses import replace
 from logging import Logger
+import os
 import subprocess
-from typing import Callable, Dict, List, Tuple, cast
+from typing import Dict, List, Tuple
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
-from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, JobResult, Stage, candidate_job, delete_tree
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_debug_stats
 from discopop_library.HostpotLoader.utilities import get_patterns_by_hotspot_type
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
@@ -31,7 +33,7 @@ def check_single_combination(
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
     applied_suggestions: list[int],
 ) -> None:
     # time limited reverse greedy search in hotspot parallelizations
@@ -46,22 +48,10 @@ def check_single_combination(
     logger.info("Press CTRL+C to manually stop.")
     try:
         # execute current and check validity
-        tmp_config = reference_configuration.create_copy(arguments, "par_settings.json", get_unique_configuration_id)
-        tmp_config.apply_suggestions(arguments, applied_suggestions)
-        tmp_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-        if not arguments.skip_cleanup:
-            tmp_config.deleteFolder()
-        debug_stats.append(
-            (
-                applied_suggestions,
-                cast(ExecutionResult, tmp_config.execution_result).runtime,
-                cast(ExecutionResult, tmp_config.execution_result).return_code,
-                cast(ExecutionResult, tmp_config.execution_result).result_valid,
-                cast(ExecutionResult, tmp_config.execution_result).thread_sanitizer,
-                tmp_config.root_path,
-                cast(ExecutionResult, tmp_config.execution_result).failed_suggestions,
-            )
-        )
+        result = executor.run(
+            Stage("Selected suggestions", [candidate_job(arguments, applied_suggestions, timeout_after)])
+        )[0]
+        debug_stats.append(result.stat_entry())
 
         show_debug_stats(debug_stats, logger)
     except KeyboardInterrupt:
@@ -81,26 +71,38 @@ def check_single_combination(
 
     # step 2: refinement
 
-    # get hotspot measurement of created configuration
-    sibling_config = reference_configuration.create_copy(arguments, "hd_settings.json", get_unique_configuration_id)
-    sibling_config.apply_suggestions(arguments, applied_suggestions)
-    sibling_config.execute(arguments, timeout=None, thread_count=arguments.thread_count)
+    # hotspot measurements of the selection and of the unmodified code; the comparison reads them from the copies
+    jobs = [
+        replace(candidate_job(arguments, suggestions, None), settings="hd_settings.json", keep_tree=True)
+        for suggestions in (applied_suggestions, [])
+    ]
+    kept: List[JobResult] = []
+    try:
+        selection, baseline = executor.run(Stage("Hotspots of the selection", jobs), on_result=kept.append)
+        slow_suggestions = _compare_hotspots(baseline, selection, arguments, logger)
+    finally:
+        for result in kept:
+            delete_tree(result)
+    logger.info("Slow suggestions: " + str(slow_suggestions))
 
-    # prepare creation of cleaned results
-    cleaned_config = reference_configuration.create_copy(arguments, "par_settings.json", get_unique_configuration_id)
+    # measure the selection without them
+    refined = [id for id in applied_suggestions if id not in slow_suggestions]
+    result = executor.run(Stage("Refined selection", [candidate_job(arguments, refined, timeout_after)]))[0]
+    debug_stats.append(result.stat_entry())
 
-    # get baseline hotspot measurement of reference_configuration
-    baseline_configuration = reference_configuration.create_copy(
-        arguments, "hd_settings.json", get_unique_configuration_id
-    )
-    baseline_configuration.execute(arguments, timeout=None, thread_count=arguments.thread_count)
+    logger.info("DEBUG STATS AFTER REFINEMENT")
+    show_debug_stats(debug_stats, logger)
 
-    # compare measurements and apply refinement
+
+def _compare_hotspots(
+    baseline: JobResult, selection: JobResult, arguments: AutotunerArguments, logger: Logger
+) -> List[int]:
+    """The suggestions whose region became slower than in the unmodified code."""
     cmd = (
         "hotspot_comparator -b "
-        + baseline_configuration.config_dot_dp_path
+        + os.path.join(baseline.root_path, ".discopop")
         + " -u "
-        + sibling_config.config_dot_dp_path
+        + os.path.join(selection.root_path, ".discopop")
     )
     if arguments.allow_plots:
         cmd += " --plot"
@@ -115,29 +117,4 @@ def check_single_combination(
     raw_slow_suggestions_str = (
         raw_slow_suggestions_str.replace(" ", "").replace("[", "").replace("]", "").replace("\n", "")
     )
-    slow_suggestions = [int(id_str) for id_str in raw_slow_suggestions_str.split(",") if len(id_str) > 0]
-    logger.info("Slow suggestions: " + str(slow_suggestions))
-
-    # create cleaned configuration
-    cleaned_config.apply_suggestions(arguments, [id for id in applied_suggestions if id not in slow_suggestions])
-    cleaned_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-
-    debug_stats.append(
-        (
-            [id for id in applied_suggestions if id not in slow_suggestions],
-            cast(ExecutionResult, cleaned_config.execution_result).runtime,
-            cast(ExecutionResult, cleaned_config.execution_result).return_code,
-            cast(ExecutionResult, cleaned_config.execution_result).result_valid,
-            cast(ExecutionResult, cleaned_config.execution_result).thread_sanitizer,
-            cleaned_config.root_path,
-            cast(ExecutionResult, cleaned_config.execution_result).failed_suggestions,
-        )
-    )
-
-    # cleanup
-    sibling_config.deleteFolder()
-    baseline_configuration.deleteFolder()
-    cleaned_config.deleteFolder()
-
-    logger.info("DEBUG STATS AFTER REFINEMENT")
-    show_debug_stats(debug_stats, logger)
+    return [int(id_str) for id_str in raw_slow_suggestions_str.split(",") if len(id_str) > 0]

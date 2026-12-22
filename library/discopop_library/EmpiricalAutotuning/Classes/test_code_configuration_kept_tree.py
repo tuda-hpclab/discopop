@@ -18,6 +18,7 @@ import pytest
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
+from discopop_library.EmpiricalAutotuning.executor import Job, JobKind, run_job
 
 
 @pytest.fixture
@@ -123,15 +124,11 @@ def test_the_reference_is_never_compiled_in_the_project(project: Dict[str, Path]
     reported stale ("sources changed") after every search."""
     before = _project_files(project)
     arguments = _arguments(project, kept_build_trees=kept_build_trees)
-    reference = CodeConfiguration.reference(arguments, lambda: 1)
-    assert (reference.kept_key is not None) == kept_build_trees
-    if kept_build_trees:
-        assert reference.kept_key is not None and reference.kept_key.suggestions == ()
-    reference.execute(arguments, timeout=None, thread_count=1, is_initial=True)
-    assert reference.execution_result is not None and reference.execution_result.result_valid
+    reference = run_job(arguments, Job((), JobKind.MEASURE), lambda: 1)
+    assert reference.valid and reference.in_kept_tree == kept_build_trees
     assert os.path.realpath(reference.root_path) != os.path.realpath(project["root"])
-    assert (Path(reference.root_path) / "prog.out").read_text() == "main 0\nother 0\n"
-    reference.deleteFolder()
+    if kept_build_trees:
+        assert (Path(reference.root_path) / "prog.out").read_text() == "main 0\nother 0\n"
     assert _project_files(project) == before
 
 

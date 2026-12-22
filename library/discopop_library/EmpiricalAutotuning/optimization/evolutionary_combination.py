@@ -6,20 +6,18 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-import copy
 from logging import Logger
-from multiprocessing.pool import Pool
 import random
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, cast
+from typing import Dict, Iterable, List, Optional, Set, Tuple, cast
 
 from tabulate import tabulate  # type: ignore
-from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.output.intermediate import (  # noqa: F401  used by the commented-out code
     show_info_stats,
 )
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, JobResult, Stage, candidate_job
 from discopop_library.EmpiricalAutotuning.output.intermediate import (  # noqa: F401  used by the commented-out code
     show_debug_stats,
 )
@@ -64,7 +62,7 @@ def execute_evolutionary_combination(
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
 ) -> None:
 
     # NOTES:
@@ -97,27 +95,15 @@ def execute_evolutionary_combination(
         reference_configuration,
         arguments,
         timeout_after,
-        get_unique_configuration_id,
+        executor,
         time_limit_s,
     )
 
     # execute best combination to save results
-    tmp_config = reference_configuration.create_copy(arguments, "par_settings.json", get_unique_configuration_id)
-    tmp_config.apply_suggestions(arguments, list(search_result))
-    tmp_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-    if not arguments.skip_cleanup:
-        tmp_config.deleteFolder()
-    debug_stats.append(
-        (
-            list(search_result),
-            cast(ExecutionResult, tmp_config.execution_result).runtime,
-            cast(ExecutionResult, tmp_config.execution_result).return_code,
-            cast(ExecutionResult, tmp_config.execution_result).result_valid,
-            cast(ExecutionResult, tmp_config.execution_result).thread_sanitizer,
-            tmp_config.root_path,
-            cast(ExecutionResult, tmp_config.execution_result).failed_suggestions,
-        )
-    )
+    result = executor.run(
+        Stage("Result of the evolutionary search", [candidate_job(arguments, search_result, timeout_after)])
+    )[0]
+    debug_stats.append(result.stat_entry())
 
 
 #    # step 1: identify valid suggestions
@@ -209,7 +195,7 @@ def perform_evolutionary_search(
     reference_configuration: CodeConfiguration,
     arguments: AutotunerArguments,
     timeout_after: float,
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
     time_limit_s: Optional[int] = None,
 ) -> Tuple[int, ...]:
     """Search for the best combination of suggestions.
@@ -237,9 +223,7 @@ def perform_evolutionary_search(
     # end statistics
 
     population, unused_maybes = __initialize(logger, population_size, patterns_by_hotspot_type)
-    evaluated = __calculate_fitness(
-        logger, population, reference_configuration, arguments, timeout_after, get_unique_configuration_id, 0
-    )
+    evaluated = __calculate_fitness(logger, population, reference_configuration, arguments, timeout_after, executor, 0)
     selection_size = min(population_size, max(1, int(len(population) * selection_strength)))
 
     generation_counter = 0
@@ -287,7 +271,7 @@ def perform_evolutionary_search(
                 reference_configuration,
                 arguments,
                 timeout_after,
-                get_unique_configuration_id,
+                executor,
                 generation_counter,
             )
             population = __select(logger, population, selection_size)
@@ -614,118 +598,52 @@ def __select(logger: Logger, population: List[CHROMOSOME], selection_size: int) 
     return selection
 
 
-entry_to_configuration: Dict[CHROMOSOME, CodeConfiguration] = dict()
-
-
 def __calculate_fitness(
     logger: Logger,
     population: List[CHROMOSOME],
     reference_configuration: CodeConfiguration,
     arguments: AutotunerArguments,
     timeout_after: float,
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
     generation: int,
 ) -> List[CHROMOSOME]:
-    """Measure every not-yet-known member of ``population`` and update the caches.
+    """Measure every not-yet-known member of ``population`` in one stage and update the caches.
 
     Returns the chromosomes that were newly evaluated in this call, i.e. exactly
     those reported as ``measurement`` progress events for ``generation``.
     """
-    global fitness_cache
-    global runtime_cache
-    global validity_cache
-    global entry_to_configuration
     logger.info("Calculating fitness...")
     logger.info("--- Removing duplicates")
     population_wo_duplicates = list(dict.fromkeys(population))
-
-    compilation_successful: Dict[CHROMOSOME, bool] = dict()
-
-    compilation_successful, entry_to_configuration = __compile_population(
-        logger,
-        population_wo_duplicates,
-        reference_configuration,
-        arguments,
-        timeout_after,
-        get_unique_configuration_id,
-        compilation_successful,
-    )
-
-    logger.info("--- Executing population")
     newly_evaluated: List[CHROMOSOME] = []
-    for entry in search_bar(
-        nearest_neighbour_order([p for p in population_wo_duplicates if p not in fitness_cache]),
-        desc="Executing population",
-    ):
-        unapplied = __application_failed(entry)
-        if unapplied is not None:
-            # Not a measurement at all: the patches never reached the code, so this
-            # chromosome is reported as "not applied" instead of as a slow parallel
-            # run. Fitness stays 0.0 via validity_cache.
-            return_code_cache[entry] = 0
-            validity_cache[entry] = False
-            newly_evaluated.append(entry)
-            reporter = get_active_reporter()
-            if reporter is not None:
-                reporter.measurement(
-                    list(entry), 0.0, 0, False, False, generation=generation, failed_suggestions=unapplied
-                )
-            if not arguments.skip_cleanup and entry in entry_to_configuration:
-                entry_to_configuration[entry].deleteFolder()
-                del entry_to_configuration[entry]
-            continue
 
-        in_kept_tree = entry in entry_to_configuration and entry_to_configuration[entry].kept_key is not None
-        if not in_kept_tree and (entry not in compilation_successful or not compilation_successful[entry]):
-            # A configuration that does not build is a failed evaluation, not a
-            # non-event: record it so it scores 0.0 and shows up in the search plot.
-            return_code_cache[entry] = 1
-            validity_cache[entry] = False
-            newly_evaluated.append(entry)
-            reporter = get_active_reporter()
-            if reporter is not None:
-                reporter.measurement(list(entry), 0.0, 1, False, False, generation=generation)
-            continue
-
-        if in_kept_tree:
-            # compile (incrementally, after the previous candidate) and run, holding the build tree meanwhile
-            entry_to_configuration[entry].execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-            if entry_to_configuration[entry].execution_result is None:
-                entry_to_configuration[entry].execution_result = ExecutionResult(0.1, 1, False, False)
-        else:
-            entry_to_configuration[entry].execute_only(
-                arguments, timeout=timeout_after, thread_count=arguments.thread_count
-            )
-
-        exec_res = cast(ExecutionResult, entry_to_configuration[entry].execution_result)
-        return_code_cache[entry] = exec_res.return_code
-        validity_cache[entry] = exec_res.return_code == 0 and exec_res.result_valid and exec_res.thread_sanitizer
-        runtime = exec_res.runtime
-        runtime_cache[entry] = runtime
+    def record(result: JobResult) -> None:
+        # A configuration whose patches did not apply, or that does not build, is a failed evaluation, not a
+        # non-event: it scores 0.0 (validity_cache) and shows up in the search plot.
+        entry: CHROMOSOME = tuple(result.job.suggestions)
+        execution = result.execution
+        return_code_cache[entry] = execution.return_code
+        validity_cache[entry] = result.valid
+        runtime_cache[entry] = execution.runtime
         newly_evaluated.append(entry)
-
         # report this individual as a measurement for the live search plot
         reporter = get_active_reporter()
         if reporter is not None:
             reporter.measurement(
                 list(entry),
-                exec_res.runtime,
-                exec_res.return_code,
-                exec_res.result_valid,
-                exec_res.thread_sanitizer,
+                # a failed build has a placeholder as its runtime
+                0.0 if execution.compilation_failed else execution.runtime,
+                execution.return_code,
+                execution.result_valid,
+                execution.thread_sanitizer,
                 generation=generation,
-                failed_suggestions=exec_res.failed_suggestions,
+                failed_suggestions=execution.failed_suggestions,
             )
 
-        if not arguments.skip_cleanup:
-            entry_to_configuration[entry].deleteFolder()
-            del entry_to_configuration[entry]
-
-    logger.info("--- Cleanup ")
-    for entry in search_bar(entry_to_configuration, desc="Cleanup"):
-        if not arguments.skip_cleanup:
-            entry_to_configuration[entry].deleteFolder()
-    entry_to_configuration.clear()
+    # neighbours in the order share most of their suggestions, so that the kept build tree is compiled incrementally
+    unknown = nearest_neighbour_order([entry for entry in population_wo_duplicates if entry not in fitness_cache])
+    jobs = [candidate_job(arguments, entry, timeout_after) for entry in unknown]
+    executor.run(Stage("Generation " + str(generation), jobs), on_result=record)
 
     # update fitness
     reference_runtime = cast(ExecutionResult, reference_configuration.execution_result).runtime
@@ -766,91 +684,6 @@ def get_fitness(chromosome: CHROMOSOME, reference_runtime: float) -> FITNESS:
     if runtime <= 0.0:
         return 0.0
     return reference_runtime / runtime
-
-
-def __application_failed(chromosome: CHROMOSOME) -> Optional[List[int]]:
-    """The requested suggestions that never reached this chromosome's code, or None.
-
-    None means the code was patched as requested (or nothing was requested). A list
-    means the configuration must neither be built nor measured, because its runtime
-    would be the runtime of the unmodified code.
-    """
-    global entry_to_configuration
-    configuration = entry_to_configuration.get(chromosome)
-    if configuration is None:
-        return None
-    application = configuration.suggestion_application
-    if application is None or not application.failure:
-        return None
-    return [int(s) for s in application.unapplied if s.lstrip("-").isdigit()]
-
-
-def __compile_population(
-    logger: Logger,
-    population: List[CHROMOSOME],
-    reference_configuration: CodeConfiguration,
-    arguments: AutotunerArguments,
-    timeout_after: float,
-    get_unique_configuration_id: Callable[[], int],
-    compilation_successful: Dict[CHROMOSOME, bool],
-) -> Tuple[Dict[CHROMOSOME, bool], Dict[CHROMOSOME, CodeConfiguration]]:
-    global entry_to_configuration
-    logger.info("--- Compiling population")
-
-    logger.info("----- Prepare code")
-    for entry in search_bar(population, desc="Preparing code"):
-        if entry in fitness_cache:
-            continue
-        entry_to_configuration[entry] = reference_configuration.create_copy(
-            arguments, "par_settings.json", get_unique_configuration_id
-        )
-        application = entry_to_configuration[entry].apply_suggestions(arguments, list(entry))
-        if application is not None and application.failure:
-            # the copy still holds the unmodified code, so building and measuring it
-            # would attribute a sequential runtime to this chromosome
-            logger.error("Not building " + str(entry) + ": " + application.summary())
-            compilation_successful[entry] = False
-    logger.info("----- Compiling")
-    local_results: List[Tuple[CHROMOSOME, bool]] = []
-    param_list: List[Tuple[CHROMOSOME, AutotunerArguments, float]] = []
-    for entry in population:
-        if entry in fitness_cache:
-            continue
-        if __application_failed(entry) is not None:
-            continue
-        if entry in entry_to_configuration and entry_to_configuration[entry].kept_key is not None:
-            # compiled in the kept build tree right before its run (one candidate at a time), see execution
-            continue
-        param_list.append((entry, copy.deepcopy(arguments), timeout_after))
-    with Pool() as pool:
-        # local_results = list(tqdm(pool.imap_unordered(__compile_configuration, param_list), total=len(param_list)))
-        local_results = list(
-            search_bar(
-                pool.imap_unordered(__compile_configuration, param_list), total=len(param_list), desc="Compiling"
-            )
-        )
-
-    # merge local into global result
-    for local in local_results:
-        compilation_successful[local[0]] = local[1]
-    return compilation_successful, entry_to_configuration
-
-
-def __compile_configuration(args: Tuple[CHROMOSOME, AutotunerArguments, float]) -> Tuple[CHROMOSOME, bool]:
-    """Build one configuration. Runs in a ``Pool`` worker.
-
-    Only the returned flag makes it back to the parent process: ``compile_only`` also
-    records a failure on the ``CodeConfiguration`` object, but that mutation happens on
-    the worker's copy and is lost. The parent therefore has to rely on this flag to
-    tell whether the build produced a binary worth executing.
-    """
-    global entry_to_configuration
-    configuration, arguments, _timeout_after = args
-    # builds are not bounded by the runtime derived timeout (see CodeConfiguration.compile_only)
-    compilation_successful = entry_to_configuration[configuration].compile_only(
-        arguments, thread_count=arguments.thread_count
-    )
-    return configuration, compilation_successful
 
 
 def __initialize(

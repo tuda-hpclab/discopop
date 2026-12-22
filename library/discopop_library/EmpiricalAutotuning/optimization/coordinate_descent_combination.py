@@ -8,13 +8,14 @@
 
 import time
 from logging import Logger
-from typing import Callable, Dict, List, Optional, Set, Tuple, cast
+from typing import Dict, List, Optional, Set, Tuple, cast
 
 from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, Stage, candidate_job
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
@@ -29,8 +30,9 @@ def _evaluate(
     reference_configuration: CodeConfiguration,
     arguments: AutotunerArguments,
     timeout_after: float,
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
     debug_stats: List[DebugStatEntry],
+    stage_name: str,
 ) -> Tuple[float, bool]:
     """Compile and run a configuration. Returns (runtime, is_valid).
     Falls back to the reference runtime when the config is empty."""
@@ -38,27 +40,9 @@ def _evaluate(
         ref_res = cast(ExecutionResult, reference_configuration.execution_result)
         return ref_res.runtime, ref_res.return_code == 0 and ref_res.result_valid and ref_res.thread_sanitizer
 
-    tmp_config = reference_configuration.create_copy(arguments, "par_settings.json", get_unique_configuration_id)
-    tmp_config.apply_suggestions(arguments, list(config))
-    tmp_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-    if not arguments.skip_cleanup:
-        tmp_config.deleteFolder()
-
-    exec_res = cast(ExecutionResult, tmp_config.execution_result)
-    debug_stats.append(
-        (
-            sorted(config),
-            exec_res.runtime,
-            exec_res.return_code,
-            exec_res.result_valid,
-            exec_res.thread_sanitizer,
-            tmp_config.root_path,
-            cast(ExecutionResult, tmp_config.execution_result).failed_suggestions,
-        )
-    )
-
-    is_valid = exec_res.return_code == 0 and exec_res.result_valid and exec_res.thread_sanitizer
-    return exec_res.runtime, is_valid
+    result = executor.run(Stage(stage_name, [candidate_job(arguments, sorted(config), timeout_after)]))[0]
+    debug_stats.append(result.stat_entry())
+    return result.execution.runtime, result.valid
 
 
 def execute_coordinate_descent_combination(
@@ -70,7 +54,7 @@ def execute_coordinate_descent_combination(
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
     deadline: Optional[float] = None,
 ) -> None:
     """Coordinate descent over the suggestions.
@@ -113,7 +97,7 @@ def execute_coordinate_descent_combination(
         return
     evaluation_started = time.time()
     current_runtime, current_valid = _evaluate(
-        current_config, reference_configuration, arguments, timeout_after, get_unique_configuration_id, debug_stats
+        current_config, reference_configuration, arguments, timeout_after, executor, debug_stats, "Initial combination"
     )
     last_duration = time.time() - evaluation_started
 
@@ -157,8 +141,9 @@ def execute_coordinate_descent_combination(
                     reference_configuration,
                     arguments,
                     timeout_after,
-                    get_unique_configuration_id,
+                    executor,
                     debug_stats,
+                    "Coordinate descent, pass " + str(pass_count),
                 )
                 last_duration = time.time() - evaluation_started
 

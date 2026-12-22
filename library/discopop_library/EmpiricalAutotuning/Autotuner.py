@@ -307,7 +307,7 @@ def run(arguments: AutotunerArguments) -> None:
                 arguments,
                 timeout_after,
                 debug_stats,
-                get_unique_configuration_id,
+                executor,
             )
         #        elif parallel_region_combination_with_refinement:
         #            execute_parallel_region_combination_with_refinement(
@@ -331,7 +331,7 @@ def run(arguments: AutotunerArguments) -> None:
                 arguments,
                 timeout_after,
                 debug_stats,
-                get_unique_configuration_id,
+                executor,
             )
         elif arguments.algorithm == 4:
             execute_greedy_combination(
@@ -343,7 +343,7 @@ def run(arguments: AutotunerArguments) -> None:
                 arguments,
                 timeout_after,
                 debug_stats,
-                get_unique_configuration_id,
+                executor,
             )
         elif arguments.algorithm == 5:
             execute_coordinate_descent_combination(
@@ -355,7 +355,7 @@ def run(arguments: AutotunerArguments) -> None:
                 arguments,
                 timeout_after,
                 debug_stats,
-                get_unique_configuration_id,
+                executor,
             )
         elif arguments.algorithm == 6:
             execute_hotspot_guided_combination(
@@ -367,7 +367,7 @@ def run(arguments: AutotunerArguments) -> None:
                 arguments,
                 timeout_after,
                 debug_stats,
-                get_unique_configuration_id,
+                executor,
             )
         elif arguments.algorithm == 7:
             ceiling_outcome = execute_ceiling_guided_combination(
@@ -379,7 +379,7 @@ def run(arguments: AutotunerArguments) -> None:
                 arguments,
                 timeout_after,
                 debug_stats,
-                get_unique_configuration_id,
+                executor,
                 start_time=run_start_time,
             )
         else:
@@ -402,7 +402,7 @@ def run(arguments: AutotunerArguments) -> None:
             arguments,
             timeout_after,
             debug_stats,
-            get_unique_configuration_id,
+            executor,
             [int(s) for s in arguments.suggestions.split(",") if s not in skipped_outside_project],
         )
 

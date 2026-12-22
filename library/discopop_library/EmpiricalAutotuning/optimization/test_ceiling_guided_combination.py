@@ -25,6 +25,8 @@ import pytest
 from discopop_library.Amdahl.model import SuggestionRegion
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning import executor as executor_module
+from discopop_library.EmpiricalAutotuning.executor import LocalExecutor
 from discopop_library.EmpiricalAutotuning.optimization import ceiling_guided_combination as cgc
 from discopop_library.EmpiricalAutotuning.optimization.ceiling_guided_combination import (
     BudgetExhausted,
@@ -788,7 +790,7 @@ def test_when_steps_take_their_estimated_time_the_search_ends_within_the_budget(
     assert search.stop_reason in ("budget", "headroom", "pool_empty")
 
 
-# -- the binding to CodeConfiguration ------------------------------------------------------------------------------
+# -- the binding to the executor ------------------------------------------------------------------------------------
 
 
 class _FakeConfiguration:
@@ -804,19 +806,14 @@ class _FakeConfiguration:
     runtime_of: Optional[Callable[[List[int]], float]] = None
     exhausted_for: Set[str] = set()
 
-    def __init__(self, owner: str, applied: Optional[List[int]] = None) -> None:
+    def __init__(self, owner: str, *_unused: Any) -> None:
         self.budget_exhausted = False
+        self.kept_key = None
         self.owner = owner
-        self.applied: List[int] = applied or []
+        self.applied: List[int] = []
         self.root_path = "/fake/" + owner
         self.execution_result: Optional[ExecutionResult] = None
         self.stopped_slow = False
-
-    @classmethod
-    def reference(cls, arguments: AutotunerArguments, get_id: Callable[[], int]) -> "_FakeConfiguration":
-        configuration = cls(arguments.configuration)
-        cls.log.append(("reference", configuration.owner, arguments.configuration, arguments.execution_repetitions))
-        return configuration
 
     def _record(self, operation: str, arguments: AutotunerArguments) -> None:
         # the configuration object belongs to the configuration it was made for: every operation must agree
@@ -825,26 +822,15 @@ class _FakeConfiguration:
     def create_copy(
         self, arguments: AutotunerArguments, settings: str, get_id: Callable[[], int]
     ) -> "_FakeConfiguration":
-        self._record("create_copy", arguments)
+        self.log.append(
+            ("create_copy", arguments.configuration, arguments.configuration, arguments.execution_repetitions)
+        )
         return _FakeConfiguration(arguments.configuration)
 
     def apply_suggestions(self, arguments: AutotunerArguments, ids: List[int]) -> None:
         self._record("apply", arguments)
         self.applied = list(ids)
         return None
-
-    def compile_only(
-        self,
-        arguments: AutotunerArguments,
-        thread_count: int,
-        is_initial: bool = False,
-        compile_timeout: Optional[float] = None,
-    ) -> bool:
-        self._record("compile", arguments)
-        if "compile" in self.exhausted_for:
-            self.budget_exhausted = True
-            return False
-        return True
 
     def execute(
         self,
@@ -855,8 +841,12 @@ class _FakeConfiguration:
         deadline: Optional[float] = None,
         slow_cap: Optional[float] = None,
     ) -> None:
-        self._record("execute", arguments)
+        self._record("compile" if arguments.compile_only else "execute", arguments)
         self.deadlines.append(deadline)
+        if arguments.compile_only:
+            self.budget_exhausted = "compile" in self.exhausted_for
+            self.execution_result = ExecutionResult(0.0, 0, True, True, compiled_only=True)
+            return
         self.limits.append((arguments.configuration, timeout, slow_cap))
         self.stopped_slow = False
         if arguments.configuration in self.broken_configurations:
@@ -899,7 +889,7 @@ def binding(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Dict[st
     # the arguments check for the files of a real project
     monkeypatch.setattr(AutotunerArguments, "_AutotunerArguments__validate", lambda self: None)
     monkeypatch.setattr(AutotunerArguments, "_AutotunerArguments__validate_correctness_config", lambda self, name: None)
-    monkeypatch.setattr(cgc, "CodeConfiguration", _FakeConfiguration)
+    monkeypatch.setattr(executor_module, "CodeConfiguration", _FakeConfiguration)
     monkeypatch.setattr(cgc, "load_detailed_hotspots", lambda _path: [object()])
     shares = {1: 0.5, 2: 0.2, 3: 0.1}
     monkeypatch.setattr(cgc, "build_regions", lambda _dr, _hs, **_kw: _regions(shares))
@@ -942,7 +932,6 @@ def _arguments(tmp_path: Path, **kwargs: Any) -> AutotunerArguments:
 def _run_binding(binding: Dict[str, Any], start_time: Optional[float] = None, **kwargs: Any) -> List[DebugStatEntry]:
     arguments = _arguments(binding["tmp"], **kwargs)
     debug_stats: List[DebugStatEntry] = ProgressList()
-    ids = iter(range(1, 10_000))
     binding["outcome"] = cgc.execute_ceiling_guided_combination(
         object(),  # type: ignore[arg-type]
         {},
@@ -952,7 +941,7 @@ def _run_binding(binding: Dict[str, Any], start_time: Optional[float] = None, **
         arguments,
         30.0,
         debug_stats,
-        lambda: next(ids),
+        LocalExecutor(arguments, lambda: 0),
         start_time=start_time,
     )
     return debug_stats
@@ -961,8 +950,9 @@ def _run_binding(binding: Dict[str, Any], start_time: Optional[float] = None, **
 def test_correctness_runs_use_the_replaced_arguments_and_timed_runs_the_original(binding: Dict[str, Any]) -> None:
     debug_stats = _run_binding(binding, correctness_config="tiny")
     log = _FakeConfiguration.log
-    # the correctness reference ran once under the correctness configuration
-    assert ("reference", "tiny", "tiny", 1) in log
+    # the correctness reference ran first, without suggestions, under the correctness configuration
+    assert [entry[0] for entry in log[:3]] == ["create_copy", "execute", "create_copy"]
+    assert log[1] == ("execute", "tiny", "tiny", 1)
     for operation, owner, configuration, repetitions in log:
         # a configuration object is never used under the other configuration's arguments
         assert owner == configuration, (operation, owner, configuration)
@@ -996,7 +986,8 @@ def test_without_a_correctness_config_the_tuning_configuration_is_used(binding: 
     # correctness runs still use one repetition, timed runs the given ones
     assert any(op == "execute" and reps == 1 for op, _, _, reps in log)
     assert any(op == "execute" and reps == 3 for op, _, _, reps in log)
-    assert not any(op == "reference" for op, _, _, _ in log)
+    # the reference of the tuner serves as the reference of the correctness runs, too
+    assert [op for op, _, _, _ in log[:4]] == ["create_copy", "apply", "compile", "create_copy"]
 
 
 def test_a_broken_correctness_configuration_stops_before_the_search(binding: Dict[str, Any]) -> None:
@@ -1216,8 +1207,7 @@ def test_a_budget_used_up_by_the_reference_runs_stops_before_the_search(binding:
     assert outcome.stop_reason == "budget" and outcome.accepted == []
     assert outcome.configuration is binding["reference"]
     # not even the correctness reference was run
-    assert not any(op == "reference" for op, _, _, _ in _FakeConfiguration.log)
-    assert not any(op in ("compile", "execute") for op, _, _, _ in _FakeConfiguration.log)
+    assert _FakeConfiguration.log == []
 
 
 def test_the_deadline_is_handed_to_every_step_of_the_search(binding: Dict[str, Any]) -> None:
@@ -1430,7 +1420,6 @@ def test_the_normal_timeout_keeps_its_meaning_when_it_is_the_smaller_limit(bindi
     _FakeConfiguration.runtime_of = lambda applied: 40.0
     arguments = _arguments(binding["tmp"], correctness_config="tiny")
     debug_stats: List[DebugStatEntry] = ProgressList()
-    ids = iter(range(1, 10_000))
     binding["outcome"] = cgc.execute_ceiling_guided_combination(
         object(),  # type: ignore[arg-type]
         {},
@@ -1440,7 +1429,7 @@ def test_the_normal_timeout_keeps_its_meaning_when_it_is_the_smaller_limit(bindi
         arguments,
         5.0,
         debug_stats,
-        lambda: next(ids),
+        LocalExecutor(arguments, lambda: 0),
     )
     assert debug_stats and not any(isinstance(e, StoppedSlowEntry) for e in debug_stats)
     assert all(e[2] == 124 and not e[3] for e in debug_stats)  # a failure, as before

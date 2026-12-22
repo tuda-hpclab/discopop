@@ -19,13 +19,16 @@ Jobs and results are plain data. The :class:`CodeConfiguration` of a candidate e
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import time
 from abc import ABC, abstractmethod
 from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from tqdm import tqdm  # type: ignore
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration, kept_build_key
@@ -41,7 +44,9 @@ SETTINGS_NAME = "par_settings.json"
 class JobKind(str, Enum):
     # build only
     COMPILE = "compile"
-    # build, run and validate; the run is timed, so nothing else may run on the machine meanwhile
+    # build, run and validate; only the outcome counts, not the time
+    CHECK = "check"
+    # as CHECK, but the run is timed: nothing else may run on the machine meanwhile
     MEASURE = "measure"
 
 
@@ -53,6 +58,14 @@ class Job:
     kind: JobKind
     # seconds for each execution (never for the build); None: no limit
     timeout: Optional[float] = None
+    # stops an execution after this many seconds as too slow, which is no failure (JobResult.stopped_slow)
+    slow_cap: Optional[float] = None
+    # the configuration and the number of executions; None: those of the tuner's arguments
+    configuration: Optional[str] = None
+    repetitions: Optional[int] = None
+    settings: str = SETTINGS_NAME
+    # leave the copy of the project to the caller, who reads its results and deletes it (delete_tree)
+    keep_tree: bool = False
 
 
 @dataclass(frozen=True)
@@ -63,6 +76,10 @@ class JobResult:
     # the kept build tree
     root_path: str
     in_kept_tree: bool = False
+    # stopped by the deadline of the stage or by the slow cap of the job: no verdict about the candidate, whatever
+    # ``execution`` says
+    budget_exhausted: bool = False
+    stopped_slow: bool = False
 
     @property
     def valid(self) -> bool:
@@ -72,6 +89,10 @@ class JobResult:
     @property
     def state(self) -> str:
         """The outcome in one word, for the progress events and the console."""
+        if self.budget_exhausted:
+            return "budget"
+        if self.stopped_slow:
+            return "slow"
         if self.execution.application_failed:
             return "not_applied"
         if self.execution.return_code != 0:
@@ -96,8 +117,11 @@ class JobResult:
 class Stage:
     """Jobs that do not depend on each other."""
 
+    # the consecutive stages of one search with a single job each have the same name: they are shown as one chain
     name: str
     jobs: Sequence[Job]
+    # absolute (time.time()): stops the build or run that exceeds it (JobResult.budget_exhausted)
+    deadline: Optional[float] = None
 
 
 # called with the index of a job in its stage and the state the job entered
@@ -116,27 +140,54 @@ def run_job(
     job: Job,
     get_unique_configuration_id: Callable[[], int],
     on_state: Callable[[str], None] = lambda _state: None,
+    deadline: Optional[float] = None,
 ) -> JobResult:
     """Execute one job in this process. Not thread safe: applying the patches changes the working directory."""
-    arguments = replace(arguments, compile_only=job.kind == JobKind.COMPILE)
+    arguments = replace(
+        arguments,
+        compile_only=job.kind == JobKind.COMPILE,
+        configuration=arguments.configuration if job.configuration is None else job.configuration,
+        execution_repetitions=arguments.execution_repetitions if job.repetitions is None else job.repetitions,
+    )
     on_state("preparing")
-    project = CodeConfiguration(arguments.project_path, arguments.dot_dp_path, SETTINGS_NAME)
-    candidate = project.create_copy(arguments, SETTINGS_NAME, get_unique_configuration_id)
+    project = CodeConfiguration(arguments.project_path, arguments.dot_dp_path, job.settings)
+    candidate = project.create_copy(arguments, job.settings, get_unique_configuration_id)
     candidate.on_state = on_state
+    keep = False
     try:
         if job.suggestions:
             candidate.apply_suggestions(arguments, list(job.suggestions))
-        candidate.execute(arguments, timeout=job.timeout, thread_count=arguments.thread_count)
+        candidate.execute(
+            arguments,
+            timeout=job.timeout,
+            thread_count=arguments.thread_count,
+            deadline=deadline,
+            slow_cap=job.slow_cap,
+        )
+        keep = job.keep_tree
     finally:
-        if not arguments.skip_cleanup:
+        if not (keep or arguments.skip_cleanup):
             candidate.deleteFolder()
     assert candidate.execution_result is not None
-    return JobResult(job, candidate.execution_result, candidate.root_path, candidate.kept_key is not None)
+    return JobResult(
+        job,
+        candidate.execution_result,
+        candidate.root_path,
+        candidate.kept_key is not None,
+        candidate.budget_exhausted,
+        candidate.stopped_slow,
+    )
+
+
+def delete_tree(result: JobResult) -> None:
+    """Delete the copy a job with ``keep_tree`` left behind (a kept build tree stays)."""
+    if not result.in_kept_tree:
+        shutil.rmtree(result.root_path)
 
 
 def configuration_of(arguments: AutotunerArguments, result: JobResult) -> CodeConfiguration:
-    """The configuration ``result`` belongs to, for the code that does not work with jobs yet: the searches besides
-    ``-A 0`` (they create their candidates from the reference configuration) and the report of the best candidate."""
+    """The configuration ``result`` belongs to, for the code that does not work with jobs yet: the
+    reference the searches compare with, and the report of the best candidate."""
     configuration = CodeConfiguration(result.root_path, os.path.join(result.root_path, ".discopop"), SETTINGS_NAME)
     configuration.execution_result = result.execution
     if result.in_kept_tree:
@@ -149,7 +200,8 @@ def configuration_of(arguments: AutotunerArguments, result: JobResult) -> CodeCo
 class Executor(ABC):
     """Runs stages. The backends only differ in how they run the jobs of a stage (:meth:`_run_jobs`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, arguments: AutotunerArguments) -> None:
+        self._arguments = arguments
         self._stage_count = 0
 
     def run(self, stage: Stage, on_result: Callable[[JobResult], None] = lambda _result: None) -> List[JobResult]:
@@ -170,9 +222,13 @@ class Executor(ABC):
         # the lines of the finished jobs replace the progress bar where it cannot be drawn (log files, the GUI)
         list_jobs = not supports_redrawing(sys.stderr)
 
-        print("Stage " + str(number) + ": " + stage.name + " (" + _count(total, "job") + ")", flush=True)
+        # a search can have hundreds of stages with one job: these get one line, when the job has ended
+        single = total == 1
+
+        if not single:
+            _print("Stage " + str(number) + ": " + stage.name + " (" + str(total) + " jobs)")
         if reporter is not None:
-            reporter.stage_started(number, stage.name, [(job.kind.value, job.suggestions) for job in stage.jobs])
+            reporter.stage_started(number, stage.name, [self._event_entry(job) for job in stage.jobs])
 
         def job_state(index: int, state: str) -> None:
             if reporter is not None:
@@ -182,14 +238,14 @@ class Executor(ABC):
             results[index] = result
             outcomes[result.state] += 1
             if reporter is not None:
-                reporter.job_state(number, index, result.state, result.execution)
-            if list_jobs:
-                print("  [" + str(sum(outcomes.values())) + "/" + str(total) + "] " + _describe(result), flush=True)
+                reporter.job_state(number, index, result.state, result.execution, self._comparable(result.job))
+            if list_jobs and not single:
+                _print("  [" + str(sum(outcomes.values())) + "/" + str(total) + "] " + _describe(result))
             bar.update(1)
             on_result(result)
 
         cancelled = True
-        bar = search_bar(total=total, desc=stage.name)
+        bar = search_bar(total=total, desc=stage.name, leave=not single)
         try:
             self._run_jobs(stage, job_state, job_ended)
             cancelled = False
@@ -197,18 +253,37 @@ class Executor(ABC):
             bar.close()
             if reporter is not None:
                 reporter.stage_finished(number, cancelled)
-            summary = ", ".join(str(count) + " " + state.replace("_", " ") for state, count in outcomes.items())
-            print(
-                "Stage "
-                + str(number)
-                + (" stopped" if cancelled else " finished")
-                + (": " + summary if summary else "")
-                + " ("
-                + str(round(time.time() - started, 1))
-                + " s)",
-                flush=True,
-            )
+            duration = " (" + str(round(time.time() - started, 1)) + " s)"
+            if single:
+                ended = "stopped" if results[0] is None else _describe(results[0])
+                _print("Stage " + str(number) + ": " + stage.name + ": " + ended + duration)
+            else:
+                summary = ", ".join(str(count) + " " + state.replace("_", " ") for state, count in outcomes.items())
+                _print(
+                    "Stage "
+                    + str(number)
+                    + (" stopped" if cancelled else " finished")
+                    + (": " + summary if summary else "")
+                    + duration
+                )
         return [result for result in results if result is not None]
+
+    def _comparable(self, job: Job) -> bool:
+        """Whether the runtime of ``job`` can be compared with the one of the reference."""
+        return (
+            job.kind == JobKind.MEASURE
+            and job.settings == SETTINGS_NAME
+            and job.configuration in (None, self._arguments.configuration)
+        )
+
+    def _event_entry(self, job: Job) -> Dict[str, Any]:
+        """The job in the event ``stage_started``; what differs from the tuner's own settings is named."""
+        entry: Dict[str, Any] = {"kind": job.kind.value, "suggestions": [int(s) for s in job.suggestions]}
+        if job.configuration not in (None, self._arguments.configuration):
+            entry["configuration"] = job.configuration
+        if job.settings != SETTINGS_NAME:
+            entry["settings"] = job.settings
+        return entry
 
     @abstractmethod
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
@@ -219,8 +294,7 @@ class LocalExecutor(Executor):
     """Runs the jobs one after the other in this process."""
 
     def __init__(self, arguments: AutotunerArguments, get_unique_configuration_id: Callable[[], int]) -> None:
-        super().__init__()
-        self._arguments = arguments
+        super().__init__(arguments)
         self._get_unique_configuration_id = get_unique_configuration_id
 
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
@@ -229,11 +303,16 @@ class LocalExecutor(Executor):
             def state_of_this_job(state: str, index: int = index) -> None:
                 on_state(index, state)
 
-            on_result(index, run_job(self._arguments, job, self._get_unique_configuration_id, state_of_this_job))
+            on_result(
+                index,
+                run_job(self._arguments, job, self._get_unique_configuration_id, state_of_this_job, stage.deadline),
+            )
 
 
-def _count(number: int, noun: str) -> str:
-    return str(number) + " " + noun + ("" if number == 1 else "s")
+def _print(text: str) -> None:
+    """Print a line above the progress bars of the searches, if there are any."""
+    tqdm.write(text)
+    sys.stdout.flush()
 
 
 def _describe(result: JobResult) -> str:
@@ -241,6 +320,10 @@ def _describe(result: JobResult) -> str:
     text += ": " + result.state.replace("_", " ")
     if result.state in ("valid", "invalid"):
         text += ", " + str(round(result.execution.runtime, 4)) + " s"
+    elif result.state == "slow":
+        text += ", stopped after " + str(round(result.execution.wall_clock_runtime, 4)) + " s"
+    elif result.state == "budget":
+        text = text[: -len("budget")] + "stopped by the time budget"
     elif result.execution.compilation_failed:
         text += " to build"
     elif result.state == "failed":

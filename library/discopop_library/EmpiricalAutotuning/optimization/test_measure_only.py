@@ -51,7 +51,7 @@ class _Executor(Executor):
     """Answers every job with a valid run; the suggestions in ``failing`` do not build."""
 
     def __init__(self, failing: Collection[int] = (), interrupted_after: Optional[int] = None) -> None:
-        super().__init__()
+        super().__init__(SimpleNamespace(configuration="tiny"))  # type: ignore[arg-type]
         self.failing = failing
         self.interrupted_after = interrupted_after
         self.stages: List[List[List[int]]] = []

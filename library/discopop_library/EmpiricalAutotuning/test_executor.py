@@ -10,6 +10,7 @@
 
 import json
 import os
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
@@ -27,6 +28,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
     Stage,
     candidate_job,
     configuration_of,
+    delete_tree,
     run_job,
 )
 from discopop_library.EmpiricalAutotuning.output.progress import ProgressReporter, set_active_reporter
@@ -81,15 +83,15 @@ def events(tmp_path: Any) -> Iterator[Any]:
 def _local_executor(monkeypatch: pytest.MonkeyPatch, outcomes: Dict[Tuple[int, ...], Any]) -> LocalExecutor:
     """A local executor whose jobs end with the given outcomes; an exception is raised."""
 
-    def fake_run_job(_arguments: Any, job: Job, _get_id: Any, on_state: Any) -> JobResult:
+    def fake_run_job(_arguments: Any, job: Job, _get_id: Any, on_state: Any, _deadline: Any) -> JobResult:
         on_state("building")
         outcome = outcomes[job.suggestions]
         if isinstance(outcome, BaseException):
             raise outcome
-        return JobResult(job, outcome, "copy")
+        return outcome if isinstance(outcome, JobResult) else JobResult(job, outcome, "copy")
 
     monkeypatch.setattr(executor_module, "run_job", fake_run_job)
-    return LocalExecutor(None, lambda: 0)  # type: ignore[arg-type]
+    return LocalExecutor(SimpleNamespace(configuration="tiny"), lambda: 0)  # type: ignore[arg-type]
 
 
 def _stage(*suggestions: int) -> Stage:
@@ -112,6 +114,16 @@ def _stage(*suggestions: int) -> Stage:
 def test_the_state_names_the_outcome(execution: ExecutionResult, state: str, valid: bool) -> None:
     result = JobResult(Job((1,), JobKind.MEASURE), execution, "copy")
     assert (result.state, result.valid) == (state, valid)
+
+
+def test_a_run_ended_by_a_limit_of_the_search_is_no_verdict() -> None:
+    timed_out = ExecutionResult(12.0, 124, False, True)
+    job = Job((1,), JobKind.MEASURE)
+    slow = JobResult(job, timed_out, "copy", stopped_slow=True)
+    # a validation the budget did not leave the time for looks like an invalid result
+    budget = JobResult(job, ExecutionResult(12.0, 0, False, True), "copy", budget_exhausted=True)
+    assert (slow.state, slow.valid) == ("slow", False)
+    assert (budget.state, budget.valid) == ("budget", False)
 
 
 def test_the_results_are_in_the_order_of_the_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,6 +184,42 @@ def test_the_console_lists_the_jobs_of_a_stage(
     assert lines[3].startswith("Stage 1 finished: 1 valid, 1 failed (")
 
 
+def test_a_stage_with_one_job_gets_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    slow = JobResult(Job((2,), JobKind.MEASURE), ExecutionResult(12.0, 124, False, True), "copy", stopped_slow=True)
+    executor = _local_executor(monkeypatch, {(1,): VALID, (2,): slow, (3,): KeyboardInterrupt()})
+    executor.run(_stage(1))
+    executor.run(_stage(2))
+    with pytest.raises(KeyboardInterrupt):
+        executor.run(_stage(3))
+    lines = [line.rsplit(" (", 1)[0] for line in capsys.readouterr().out.splitlines()]
+    assert lines == [
+        "Stage 1: Test: 1: valid, 1.0 s",
+        "Stage 2: Test: 2: slow, stopped after 12.0 s",
+        "Stage 3: Test: stopped",
+    ]
+
+
+def test_only_runs_like_the_reference_have_a_speedup(monkeypatch: pytest.MonkeyPatch, events: Any) -> None:
+    """The runtime of another configuration, or with instrumentation, says nothing about a speedup."""
+    executor = _local_executor(monkeypatch, {(1,): VALID})
+    jobs = [
+        Job((1,), JobKind.MEASURE, configuration="tiny"),
+        Job((1,), JobKind.CHECK),
+        Job((1,), JobKind.MEASURE, configuration="small"),
+        Job((1,), JobKind.MEASURE, settings="hd_settings.json"),
+    ]
+    executor.run(Stage("Test", jobs))
+    assert [event["speedup"] for event in events() if "speedup" in event] == [2.0, None, None, None]
+    assert events()[0]["jobs"] == [
+        {"kind": "measure", "suggestions": [1]},
+        {"kind": "check", "suggestions": [1]},
+        {"kind": "measure", "suggestions": [1], "configuration": "small"},
+        {"kind": "measure", "suggestions": [1], "settings": "hd_settings.json"},
+    ]
+
+
 def _fake_scripts(monkeypatch: pytest.MonkeyPatch) -> List[Tuple[str, Any]]:
     """Replace the execution of the scripts; the value lists (script, timeout) of the calls."""
     calls: List[Tuple[str, Any]] = []
@@ -199,6 +247,39 @@ def test_a_measurement_builds_and_runs_in_a_copy_that_is_deleted(
     assert os.path.exists(arguments.project_path)
 
 
+def test_a_job_can_differ_from_the_arguments_of_the_tuner(
+    arguments: AutotunerArguments, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: List[Tuple[Any, ...]] = []
+
+    def execute(self: CodeConfiguration, used: AutotunerArguments, **limits: Any) -> None:
+        seen.append((used.configuration, used.execution_repetitions, limits["slow_cap"], limits["deadline"]))
+        self.execution_result = VALID
+
+    monkeypatch.setattr(CodeConfiguration, "execute", execute)
+    small = os.path.join(arguments.dot_dp_path, "project", "configs", "small")
+    os.mkdir(small)
+    with open(os.path.join(small, "execute.sh"), "w"):
+        pass
+    arguments.execution_repetitions = 3
+    run_job(arguments, candidate_job(arguments, [], None), lambda: 1)
+    run_job(
+        arguments,
+        Job((), JobKind.CHECK, slow_cap=4.0, configuration="small", repetitions=1),
+        lambda: 1,
+        deadline=9.0,
+    )
+    assert seen == [("tiny", 3, None, None), ("small", 1, 4.0, 9.0)]
+
+
+def test_a_kept_copy_is_left_to_the_caller(arguments: AutotunerArguments, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_scripts(monkeypatch)
+    result = run_job(arguments, Job((), JobKind.MEASURE, keep_tree=True), lambda: 1)
+    assert os.path.isdir(result.root_path)
+    delete_tree(result)
+    assert not os.path.exists(result.root_path)
+
+
 def test_a_compile_only_run_creates_jobs_that_execute_nothing(
     arguments: AutotunerArguments, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -224,7 +305,10 @@ def test_a_candidate_whose_patches_do_not_apply_is_not_built(
     assert not os.path.exists(result.root_path)
 
 
-def test_an_interrupted_job_leaves_no_copy(arguments: AutotunerArguments, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("keep_tree", [False, True])
+def test_an_interrupted_job_leaves_no_copy(
+    arguments: AutotunerArguments, monkeypatch: pytest.MonkeyPatch, keep_tree: bool
+) -> None:
     copies: List[str] = []
 
     def interrupted(*args: Any, **_kwargs: Any) -> None:
@@ -233,7 +317,7 @@ def test_an_interrupted_job_leaves_no_copy(arguments: AutotunerArguments, monkey
 
     monkeypatch.setattr(code_configuration_module, "execute_configuration", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        run_job(arguments, candidate_job(arguments, [], None), lambda: 1)
+        run_job(arguments, Job((), JobKind.MEASURE, keep_tree=keep_tree), lambda: 1)
     assert len(copies) == 1 and not os.path.exists(copies[0])
 
 
