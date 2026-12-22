@@ -226,3 +226,17 @@ cp main.c prog.out
     assert [r.state for r in results] == ["valid"] * 5
     assert "ended unexpectedly" in caplog.text
     assert _left_over(project) == (["cfg_par"] if kept_build_trees else [])
+
+
+def test_a_worker_goes_on_incrementally_in_its_tree(project: Path) -> None:
+    configs = project / ".discopop" / "project" / "configs"
+    (configs / "compile_incremental.sh").write_text((configs / "compile.sh").read_text())
+    (configs / "cfg" / "execute.sh").write_text('#!/bin/bash\necho "$(basename $PWD) $(cat prog.out)" >> ../../ran\n')
+    executor = _executor(project, local_workers=2)
+    executor.run(Stage("s", [Job((suggestion,), JobKind.MEASURE) for suggestion in (1, 2, 4, 5)]))
+    executor.close()
+    stored = json.loads((configs.parent / "execution_results.json").read_text())["cfg"]["execute.sh"]
+    kinds = {entry["applied_suggestions"][0]: entry["build_kind"] for entry in stored["par_settings.json"]}
+    assert kinds == {"1": "full", "2": "incremental", "4": "full", "5": "incremental"}
+    ran = (project.parent / "ran").read_text().splitlines()
+    assert sorted(ran) == ["cfg_par main 1", "cfg_par main 2", "cfg_par_w1 main 4", "cfg_par_w1 main 5"]

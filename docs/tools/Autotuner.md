@@ -168,8 +168,8 @@ The `seq` and `par` candidates are compiled one after the other in the **kept bu
 ### Parallel builds
 `--local-workers N` (in the GUI: *Autotuning* → *Advanced* → *Parallel builds*) builds up to N candidates of a stage at the same time. The runs are never parallel: the tuner builds N candidates, then runs them one after the other while nothing else is built, and then builds the next ones. It helps where a stage has several jobs, i.e. with `-A 0`, `-A 3` and `--compile-only`; the other algorithms try one candidate after the other.
 
-- Every parallel build has a build tree of its own (`<configuration>_par_w1`, ...), which is reused for the next candidates and deleted when the tuner ends. After `kill -9`, they stay; `discopop_project_manager --list-builds` shows them, `--delete-builds` deletes them.
-- N compilations need the memory of N compilations. If `compile.sh` already uses all cores (`make -j`), there is little to gain.
+- Every parallel build has a build tree of its own (`<configuration>_par_w1`, ...), which is reused for the next candidates and deleted when the tuner ends. After `kill -9`, they stay in `<project>_discopop_builds/`; the next run with parallel builds uses and deletes them, and `discopop_project_manager --delete-builds all` deletes them with all other builds.
+- N compilations need the memory of N compilations. A compiler that is killed because the memory is used up counts as a candidate that does not build, so choose N such that they fit. If `compile.sh` already uses all cores (`make -j`), there is little to gain.
 - The default is 1. With `--no-kept-build-trees` or `--skip-cleanup`, the evolutionary search used to compile its population in parallel by itself; it needs this option for that now.
 
 ## What the copies contain
