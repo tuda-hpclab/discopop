@@ -190,12 +190,14 @@ def _run_process(
                 try:
                     stdout, stderr = process.communicate(timeout=wait)
                     return subprocess.CompletedProcess(list(argv), process.returncode, stdout, stderr)
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as expired:
                     # communicate keeps what it read so far, and can be called again
                     if deadline is not None and time.monotonic() >= deadline:
-                        process.kill()
-                        stdout, stderr = process.communicate()
-                        raise subprocess.TimeoutExpired(list(argv), timeout or 0.0, output=stdout, stderr=stderr)
+                        # not communicate() again: it would wait for every process the agent started that
+                        # still holds the pipes, not only for the agent
+                        raise subprocess.TimeoutExpired(
+                            list(argv), timeout or 0.0, output=expired.output, stderr=expired.stderr
+                        )
         except BaseException:
             process.kill()
             raise
