@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import sys
+from dataclasses import replace
 from typing import Optional
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import (
@@ -21,6 +22,14 @@ from discopop_library.EmpiricalAutotuning.ArgumentClasses import (
 from discopop_library.GlobalLogger.setup import setup_logger
 from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, run
 from discopop_library.EmpiricalAutotuning.slurm import SlurmError, slurm_status
+from discopop_library.EmpiricalAutotuning.slurm_header import (
+    SlurmHeader,
+    header_problems,
+    load_header,
+    parse_options,
+    read_text,
+    required_options,
+)
 from discopop_library.ProjectManager.configurations.execution_time import (
     DEFAULT_EXECUTION_TIME_REGEX,
     DEFAULT_EXECUTION_TIME_TAG,
@@ -140,6 +149,13 @@ def parse_args() -> AutotunerArguments:
     parser.add_argument("--slurm-build-options", default="", metavar="OPTIONS", help="[--executor slurm] Further "
     "options for the Slurm jobs that build candidates, which share their nodes with other jobs. Default: "
     "--cpus-per-task=4, if --slurm-options does not set it")
+    parser.add_argument("--slurm-header", default=None, metavar="FILE", help="[--executor slurm] Use the #SBATCH lines "
+    "and commands (module load) of FILE as the header of the job files instead of the stored header, which is that of "
+    "the project (.discopop/project/slurm/header.sh, header_build.sh) or else the default in ~/.discopop_config/slurm")
+    parser.add_argument("--slurm-build-header", default=None, metavar="FILE", help="[--executor slurm] Lines to add to "
+    "the header for the Slurm jobs that build candidates; the same option replaces the one in the header")
+    parser.add_argument("--print-slurm-job", action="store_true", help="[--executor slurm] Print the job files and "
+    "exit. Nothing is submitted.")
     parser.add_argument("--no-shared-builds", dest="shared_builds", action="store_false", help="[--executor slurm] "
     "Build the candidates on the exclusive nodes that run them, one after the other in the same build tree, instead of "
     "in Slurm jobs of their own on shared nodes. Waits only once per stage in the queue and uses "
@@ -192,12 +208,17 @@ def parse_args() -> AutotunerArguments:
     if slurm_error is not None:
         print("ERROR: " + slurm_error)
         sys.exit(1)
+    try:
+        header = _slurm_header(arguments)
+    except (OSError, ValueError) as error:
+        print("ERROR: the header of the Slurm jobs cannot be used: " + str(error))
+        sys.exit(1)
 
     if arguments.time_budget < 0:
         print("ERROR: --time-budget must not be negative")
         sys.exit(1)
 
-    return AutotunerArguments(
+    tuner_arguments = AutotunerArguments(
         log_level=arguments.log.upper(),
         write_log=arguments.write_log,
         dot_dp_path=arguments.dot_dp_path,
@@ -222,6 +243,8 @@ def parse_args() -> AutotunerArguments:
         slurm_options=arguments.slurm_options,
         shared_builds=arguments.shared_builds,
         slurm_build_options=arguments.slurm_build_options,
+        slurm_header=header.measurement,
+        slurm_build_header=header.build,
         noise_threshold=arguments.noise_threshold,
         hs_min_share=arguments.hs_min_share,
         max_measurements=arguments.max_measurements,
@@ -233,6 +256,37 @@ def parse_args() -> AutotunerArguments:
         gain_warning_share=arguments.gain_warning_share,
         iteration_cap=arguments.iteration_cap,
     )
+    if arguments.print_slurm_job:
+        _print_slurm_jobs(tuner_arguments)
+        sys.exit(0)
+    return tuner_arguments
+
+
+def _slurm_header(arguments: Namespace) -> SlurmHeader:
+    """The header for this run; raises OSError or ValueError if it cannot be used."""
+    if arguments.executor != "slurm":
+        return SlurmHeader()
+    if arguments.slurm_header is not None:
+        header = SlurmHeader(read_text(arguments.slurm_header))
+    else:
+        header = load_header(os.path.join(arguments.dot_dp_path, "project"))[0]
+    if arguments.slurm_build_header is not None:
+        header = replace(header, build=read_text(arguments.slurm_build_header))
+    problems = header_problems(header)
+    if problems:
+        raise ValueError(os.linesep.join(["", *problems]))
+    return header
+
+
+def _print_slurm_jobs(arguments: AutotunerArguments) -> None:
+    from discopop_library.EmpiricalAutotuning.slurm_executor import job_file_of
+
+    for title, exclusive in (("Build jobs", False), ("Measurement jobs", True)):
+        file = job_file_of(arguments, exclusive, required_options(exclusive, 4, 4), "<directory>", "<program>")
+        print("# ---- " + title + " (as for a stage with 4 Slurm jobs) ----")
+        for note in file.notes + file.warnings:
+            print("# NOTE: " + note)
+        print(file.text)
 
 
 def _check_slurm_options(arguments: Namespace) -> Optional[str]:
@@ -240,7 +294,9 @@ def _check_slurm_options(arguments: Namespace) -> Optional[str]:
     if arguments.executor != "slurm":
         given = [arguments.max_packages, arguments.jobs_per_package, arguments.max_parallel]
         texts = arguments.slurm_options + arguments.slurm_build_options
-        if any(value is not None for value in given) or texts or not arguments.shared_builds:
+        given += [arguments.slurm_header, arguments.slurm_build_header]
+        others = texts or not arguments.shared_builds or arguments.print_slurm_job
+        if any(value is not None for value in given) or others:
             return "the options for Slurm need --executor slurm"
         return None
     if arguments.max_packages is not None and arguments.max_packages < 1:
@@ -259,9 +315,11 @@ def _check_slurm_options(arguments: Namespace) -> Optional[str]:
     if arguments.local_workers > 1:
         return "--local-workers does not work with --executor slurm"
     try:
-        shlex.split(arguments.slurm_options), shlex.split(arguments.slurm_build_options)
+        parse_options(shlex.split(arguments.slurm_options) + shlex.split(arguments.slurm_build_options))
     except ValueError as error:
         return "--slurm-options / --slurm-build-options: " + str(error)
+    if arguments.print_slurm_job:
+        return None
     status = slurm_status()
     return None if status.available else "--executor slurm: " + status.text
 

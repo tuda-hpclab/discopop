@@ -71,6 +71,9 @@ class AutotunerArguments(GeneralArguments):
     slurm_options: str = ""
     shared_builds: bool = True
     slurm_build_options: str = ""
+    # the header of the Slurm jobs (slurm_header.SlurmHeader)
+    slurm_header: str = ""
+    slurm_build_header: Optional[str] = None
     # ProjectManagerArguments.execution_records, set for a package
     execution_records: Optional[str] = None
     # Tuning knobs of the hotspot-guided region descent (-A 6). Defaults are chosen so

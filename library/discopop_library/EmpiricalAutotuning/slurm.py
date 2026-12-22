@@ -12,14 +12,14 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
+
+from discopop_library.EmpiricalAutotuning.slurm_header import HEADER_FILE, Option, default_header_directory
 
 COMMANDS = ("sbatch", "squeue", "scancel", "sinfo")
-
-# of a Slurm job that builds candidates, unless the options say otherwise
-DEFAULT_BUILD_CPUS = 4
 
 _TIMEOUT_SECONDS = 60
 _SUBMIT_ATTEMPTS = 3
@@ -108,30 +108,12 @@ class JobArray:
             return False
 
 
-def submit_array(script: str, tasks: int, parallel: int, exclusive: bool, options: str, log: str) -> JobArray:
-    """Submit ``script`` as a job array of ``tasks`` jobs, each on one node (which it has for itself if ``exclusive``),
-    at most ``parallel`` of them at the same time."""
-    given = shlex.split(options)
-    defaults: List[str] = []
-    if exclusive and not any(option.startswith("--mem") for option in given):
-        # --exclusive gives all CPUs of the node, but not its memory
-        defaults.append("--mem=0")
-    if not exclusive and not any(option.startswith(("-c", "--cpus-per-task")) for option in given):
-        defaults.append("--cpus-per-task=" + str(DEFAULT_BUILD_CPUS))
-    command = [
-        "sbatch",
-        "--job-name=discopop_autotuner",
-        *defaults,
-        *given,
-        "--parsable",
-        "--array=0-" + str(tasks - 1) + ("%" + str(parallel) if parallel < tasks else ""),
-        "--nodes=1",
-        *(["--exclusive"] if exclusive else []),
-        # started again by Slurm, a job would repeat what it has done; the tuner submits what is missing itself
-        "--no-requeue",
-        "--output=" + log,
-        script,
-    ]
+def submit_array(script: str, required: Sequence[Option], options: str) -> JobArray:
+    """Submit the job file ``script``. The ``options`` of the command line win over those in the file, and ``required``
+    over everything (they are in the file as well, but a variable like SBATCH_REQUEUE would win)."""
+    command = ["sbatch", *shlex.split(options), "--parsable"]
+    command += ["--" + option.name + ("" if option.value is None else "=" + option.value) for option in required]
+    command.append(script)
     problem = ""
     for attempt in range(_SUBMIT_ATTEMPTS):
         if attempt:
@@ -147,4 +129,26 @@ def submit_array(script: str, tasks: int, parallel: int, exclusive: bool, option
             job_id, _, cluster = answer.stdout.strip().splitlines()[-1].partition(";")
             return JobArray(job_id, cluster)
         problem = answer.stderr.strip()
-    raise SlurmError("sbatch refused the job: " + problem + os.linesep + "Command: " + shlex.join(command))
+    raise SlurmError(
+        "sbatch refused the job: "
+        + problem
+        + os.linesep
+        + "Account, partition and the like belong into the header of the job file: Autotuning > Execution in the GUI "
+        + "or "
+        + os.path.join(default_header_directory(), HEADER_FILE)
+        + os.linesep
+        + "Command: "
+        + shlex.join(command)
+    )
+
+
+def check_job_file(text: str) -> Tuple[bool, str]:
+    """Whether Slurm would accept the job file, which is not submitted, and what it says about it."""
+    with tempfile.NamedTemporaryFile("w", suffix=".sh") as script:
+        script.write(text)
+        script.flush()
+        try:
+            answer = _run(["sbatch", "--test-only", script.name])
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return False, "sbatch did not answer: " + str(error)
+    return answer.returncode == 0, (answer.stderr.strip() or answer.stdout.strip()).replace("sbatch: ", "")

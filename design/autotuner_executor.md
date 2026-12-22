@@ -210,7 +210,7 @@ two Slurm **job arrays**, the second submitted when the first has ended:
 
 ```
 sbatch <slurm options> <build options> --parsable --array=0-<packages - 1>[%<max_parallel>] --nodes=1 --no-requeue package.sh
-sbatch --mem=0 <slurm options> --parsable --array=... --nodes=1 --exclusive --no-requeue package.sh
+sbatch <slurm options> --parsable --array=... --nodes=1 --exclusive --no-requeue package.sh
 ```
 
 Every task of an array is a **package** of jobs of the autotuner, which it executes one after the other. The second
@@ -219,6 +219,15 @@ candidate waits for its run, it is built in a copy of the project (one per candi
 the kept tree of the package. `--no-shared-builds` does both in one array of exclusive nodes, with the kept trees: one
 wait in the queue per stage and incremental builds, but nodes reserved during the builds. Jobs of the kind `COMPILE`
 use the kept trees and never an exclusive node. A `CHECK` runs exclusively, as its timeout stems from a timed run.
+
+*Job file.* `package.sh` starts with the options above, the defaults and the user's header (`slurm_header.py`): the lines
+of a job file for the measurement jobs, plus those that differ for the build jobs, which never inherit what claims a whole node
+(`--exclusive`, numbers of CPUs and tasks, `--mem=0`).
+It is text and no form, as clusters differ too much. It is stored in files, which the command line and the GUI share:
+for the project, or as the user's default, which a header of the project replaces completely. The defaults are in the
+file and not on the command line, where they would win over the header. Relative paths of the output are below
+`.discopop/project/builds/slurm`: a new file in the project itself would make its builds out of date, and the rest of
+`.discopop` is copied for the candidates.
 
 The user decides how a stage is divided, by one of two options that exclude each other:
 
@@ -368,7 +377,8 @@ The settings get a toggle **Run on**: *This computer* (default) or *Slurm cluste
   tooltip names what is missing. An installed `sbatch` without a reachable controller therefore does not count.
 - If Slurm was found, a hint tells the user so and points to the toggle; the selection itself is never changed
   automatically. The hint disappears once *Slurm cluster* is selected.
-- For Slurm, there are fields for the options above; the two ways to divide a stage are radio buttons.
+- For Slurm, there are fields for the options above; the two ways to divide a stage are radio buttons. The header of the job files
+  has a dialog with a preview of both job files and a check (`sbatch --test-only`).
 - A stored selection of Slurm falls back to *This computer*, with a notice, on a machine without it.
 
 The check is a function without a GUI import (`slurm_status()`, next to the executor), so the command line uses the

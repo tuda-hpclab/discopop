@@ -53,6 +53,15 @@ from discopop_library.EmpiricalAutotuning.executor import (
 )
 from discopop_library.EmpiricalAutotuning.output.progress import get_active_reporter
 from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError, submit_array
+from discopop_library.EmpiricalAutotuning.slurm_header import (
+    JobFile,
+    Option,
+    SlurmHeader,
+    job_file,
+    log_folder,
+    parse_options,
+    required_options,
+)
 from discopop_library.GlobalLogger.setup import setup_logger
 from discopop_library.ProjectManager.configurations.builds import builds_dir_of
 from discopop_library.ProjectManager.configurations.execution import merge_execution_records
@@ -105,6 +114,26 @@ def division_of(arguments: AutotunerArguments, jobs: int) -> Tuple[List[List[int
     return packages, min(len(packages), arguments.max_parallel or len(packages))
 
 
+def job_file_of(
+    arguments: AutotunerArguments, exclusive: bool, required: Sequence[Option], directory: str, command: str
+) -> JobFile:
+    """The job file of an array whose files are in ``directory``."""
+    return job_file(
+        SlurmHeader(arguments.slurm_header, arguments.slurm_build_header),
+        exclusive,
+        parse_options(shlex.split(options_of(arguments, exclusive))),
+        required,
+        os.path.abspath(arguments.project_path),
+        os.path.join(directory, "log_%a.txt"),
+        command,
+    )
+
+
+def options_of(arguments: AutotunerArguments, exclusive: bool) -> str:
+    """Those of the command line."""
+    return arguments.slurm_options + ("" if exclusive else " " + arguments.slurm_build_options)
+
+
 class SlurmExecutor(Executor):
     def __init__(self, arguments: AutotunerArguments, get_unique_configuration_id: Callable[[], int]) -> None:
         super().__init__(arguments)
@@ -114,6 +143,8 @@ class SlurmExecutor(Executor):
             builds_dir_of(os.path.abspath(arguments.project_path) + "/.discopop/project"), "slurm", run
         )
         self._keep_directory = False
+        # where the last array writes its output
+        self._logs = str(self._directory)
         # the CPU model of the first result (the reference) and the warnings given
         self._cpu: Optional[str] = None
         self._warned: Set[str] = set()
@@ -168,7 +199,7 @@ class SlurmExecutor(Executor):
                 "The Slurm jobs ended without the results of "
                 + str(len(missing))
                 + " candidate(s) (a node failure, or the time or memory limit of the Slurm job). They are "
-                "submitted once more. Logs: " + str(self._directory)
+                "submitted once more. Logs: " + self._logs
             )
             # built anew: the first attempt may have deleted or damaged the copies
             for work in missing:
@@ -183,8 +214,8 @@ class SlurmExecutor(Executor):
         problem = (
             str(len(missing))
             + " candidate(s) without a result, see the logs in "
-            + str(self._directory)
-            + ". Do the limits in the Slurm options (time, memory) suffice for a whole package?"
+            + self._logs
+            + ". Do the limits of the Slurm jobs (time, memory) suffice for a whole package?"
         )
         if self._arguments.compile_only:
             # a build without a verdict must not be reported as one that failed
@@ -226,11 +257,15 @@ class SlurmExecutor(Executor):
         # affect the programs of the project
         paths = [os.path.abspath(path) for path in sys.path if path]
         start = "import sys; sys.path[:0] = " + repr(paths) + "; from " + __name__ + " import main; main(*sys.argv[1:])"
-        script.write_text(
-            "#!/bin/bash\n"
-            + shlex.join(["exec", sys.executable, "-c", start, str(directory)])
-            + ' "$SLURM_ARRAY_TASK_ID"\n'
-        )
+        command = shlex.join(["exec", sys.executable, "-c", start, str(directory)]) + ' "$SLURM_ARRAY_TASK_ID"'
+        required = required_options(exclusive, len(packages), parallel)
+        file = job_file_of(arguments, exclusive, required, str(directory), command)
+        script.write_text(file.text)
+        for warning in file.warnings:
+            self._warn_once(warning, "Header of the job file: " + warning)
+        for path in file.logs:
+            _create_folder(log_folder(path))
+        self._logs = ", ".join(file.logs)
 
         missing = {work.index: work for work in works}
         states: Dict[int, str] = {}
@@ -255,14 +290,7 @@ class SlurmExecutor(Executor):
         array: Optional[JobArray] = None
         try:
             with _deferred_interrupt():
-                array = submit_array(
-                    str(script),
-                    len(packages),
-                    parallel,
-                    exclusive,
-                    arguments.slurm_options + ("" if exclusive else " " + arguments.slurm_build_options),
-                    str(directory / "log_%a.txt"),
-                )
+                array = submit_array(str(script), required, options_of(arguments, exclusive))
             print_line(
                 "  Slurm job "
                 + array.job_id
@@ -355,7 +383,7 @@ class SlurmExecutor(Executor):
                 + " on "
                 + outcome.host
                 + "): run times cannot be compared, and code built for one of them (-march=native) may not run on the "
-                "other. Choose one type of node with --slurm-options (a partition, or --constraint).",
+                "other. Choose one type of node in the header of the job file (a partition, or --constraint).",
             )
         if exclusive and self._arguments.thread_count > outcome.cpus:
             self._warn_once(
@@ -391,6 +419,15 @@ def _deferred_interrupt() -> Iterator[None]:
         signal.signal(signal.SIGINT, previous)
     if received:
         raise KeyboardInterrupt
+
+
+def _create_folder(folder: str) -> None:
+    """Slurm does not create the folder of the output: the job would fail without a word."""
+    try:
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+    except OSError as error:
+        raise SlurmError("The folder for the output of the Slurm jobs cannot be created: " + str(error))
 
 
 def _write(path: Path, content: Any) -> None:

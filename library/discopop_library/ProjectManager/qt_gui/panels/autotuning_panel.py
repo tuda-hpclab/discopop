@@ -200,7 +200,7 @@ class AutotuningPanel(Panel):
         options = QWidget()
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
-        self.execution_section = ExecutionSection()
+        self.execution_section = ExecutionSection(self.arguments.project_dir)
         self.execution_section.changed.connect(self._update_algorithm_hint)
         options_layout.addWidget(self._build_settings())
         options_layout.addWidget(self.execution_section)
@@ -747,7 +747,7 @@ class AutotuningPanel(Panel):
             output(f"  Time budget: {budget}\n")
             output(f"  Correctness on: {request.correctness_config or request.configuration}\n")
         if request.slurm is not None:
-            output("  Run on: Slurm cluster" + (f" ({request.slurm.options})" if request.slurm.options else "") + "\n")
+            output(f"  Run on: Slurm cluster (job file header: {self.execution_section.header_label.text()})\n")
         output(f"  Log Level: {request.log_level}\n\n")
 
         if request.mode == EVALUATE_MODE:

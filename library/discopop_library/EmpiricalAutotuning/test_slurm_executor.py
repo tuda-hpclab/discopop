@@ -22,7 +22,9 @@ import pytest
 from discopop_library.EmpiricalAutotuning import slurm, slurm_executor
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.executor import Job, JobKind, JobResult, Stage, configuration_of
+from discopop_library.EmpiricalAutotuning.__main__ import parse_args
 from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor, division_of
+from discopop_library.EmpiricalAutotuning.slurm_header import SlurmHeader, project_header_directory, save_header
 from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS, intervals, jobs, left_over, overlaps
 
 
@@ -196,7 +198,7 @@ def test_the_copies_of_built_candidates_that_never_ran_are_deleted(
 
     def submit_only_builds(script: str, *arguments: Any) -> slurm.JobArray:
         if "_run" in script:
-            Path(script).write_text("exit 1")
+            Path(script).write_text(Path(script).read_text().replace("exec ", "exit 1 # "))
         return submit(script, *arguments)
 
     monkeypatch.setattr(slurm_executor, "submit_array", submit_only_builds)
@@ -256,3 +258,54 @@ def test_the_status_says_what_is_missing(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("PATH", "/nowhere")
     status = slurm.slurm_status()
     assert not status.available and not status.installed and "sbatch" in status.text
+
+
+def test_the_header_is_used_and_says_where_the_output_goes(
+    project: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    folder = tmp_path_factory.mktemp("output") / "out"
+    header = "#SBATCH -A p001\n#SBATCH -o " + str(folder) + "/%A_%a.txt\necho header of $SLURM_ARRAY_TASK_ID\n"
+    executor = _executor(project, slurm_options="", slurm_header=header, slurm_build_header="echo only builds\n")
+    results = _run(executor, Stage("s", jobs(JobKind.MEASURE)[:1]))
+    assert results[0].state == "valid"
+    build, run = (Path(path).read_text().splitlines() for path in sorted(folder.iterdir()))
+    assert build[:2] == ["header of 0", "only builds"] and run[0] == "header of 0" and "only builds" not in run
+    assert _nothing_left(project)
+
+
+def test_a_folder_for_the_output_that_cannot_be_created_is_an_error(project: Path) -> None:
+    with pytest.raises(slurm.SlurmError, match="folder for the output"):
+        _run(_executor(project, slurm_header="#SBATCH -o /proc/no/%j\n"), Stage("s", jobs(JobKind.MEASURE)[:1]))
+
+
+def test_slurm_can_be_asked_whether_it_accepts_a_job_file() -> None:
+    assert slurm.check_job_file("#!/bin/bash\n") == (True, "Job 7 to start at 2026-12-22T17:00:00")
+    accepted, answer = slurm.check_job_file("#SBATCH -A wrong\n")
+    assert not accepted and "Invalid account" in answer
+
+
+def test_the_job_files_can_be_printed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(project.parent))
+    save_header(project_header_directory(str(project / ".discopop" / "project")), SlurmHeader("#SBATCH -A p001\n"))
+    command = [
+        "tuner",
+        "-c",
+        "cfg",
+        "--dot-dp-path",
+        str(project / ".discopop"),
+        "--executor",
+        "slurm",
+        "--print-slurm-job",
+    ]
+    monkeypatch.setattr(sys, "argv", command)
+    with pytest.raises(SystemExit) as ended:
+        parse_args()
+    assert ended.value.code == 0 and capsys.readouterr().out.count("#SBATCH --account=p001\n") == 2
+
+    (project.parent / "other.sh").write_text("#SBATCH --array=1-2\n")
+    monkeypatch.setattr(sys, "argv", [*command, "--slurm-header", str(project.parent / "other.sh")])
+    with pytest.raises(SystemExit) as ended:
+        parse_args()
+    assert ended.value.code == 1 and "--array cannot be used" in capsys.readouterr().out

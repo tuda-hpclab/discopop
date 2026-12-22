@@ -9,19 +9,22 @@
 """Where the autotuner executes its candidates: on this computer or as jobs of a Slurm cluster (``--executor slurm``).
 
 *Slurm cluster* can only be selected once Slurm was found to be accessible, which is checked in the background. The
-selection and the options are remembered between starts, as they belong to the computer and not to a project.
+selection is remembered between starts, as it belongs to the computer and not to a project. The header of the job files
+is in files of its own (``slurm_header.py``), which the command line uses as well.
 """
 
 import os
 from typing import Any, Optional
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QButtonGroup, QCheckBox, QLabel, QLineEdit, QRadioButton, QSpinBox, QWidget
+from PySide6.QtWidgets import QButtonGroup, QCheckBox, QLabel, QRadioButton, QSpinBox, QWidget
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import DEFAULT_MAX_PACKAGES, DEFAULT_MAX_PARALLEL
-from discopop_library.EmpiricalAutotuning.slurm import DEFAULT_BUILD_CPUS, SlurmStatus, slurm_status
+from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus, slurm_status
+from discopop_library.EmpiricalAutotuning.slurm_header import load_header, summary
 from discopop_library.ProjectManager.qt_gui import preferences, widgets
 from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
+from discopop_library.ProjectManager.qt_gui.slurm_header_dialog import SlurmHeaderDialog
 from discopop_library.ProjectManager.services.jobs import WorkEvent, WorkFinished
 from discopop_library.ProjectManager.services.requests import SlurmRequest
 
@@ -38,8 +41,10 @@ class ExecutionSection(widgets.FormSection):
     # another place was selected
     changed = Signal()
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, project_dir: str, parent: Optional[QWidget] = None) -> None:
         super().__init__("Execution", parent)
+        self._project_dir = project_dir
+        self.header_dialog: Optional[SlurmHeaderDialog] = None
         stored = preferences.autotuning_execution()
         # select Slurm again as soon as it is known to be accessible
         self._wanted = bool(stored.get("selected"))
@@ -84,13 +89,15 @@ class ExecutionSection(widgets.FormSection):
         self.candidates_row = widgets.hbox(self.candidates_radio, self.candidates, None)
         self.add_row("", self.candidates_row, "The candidates of a job run one after the other, alone on its node.")
         self.add_row("Running at once:", self.max_parallel)
-        self.options = QLineEdit(str(stored.get("options", "")))
-        self.options.setPlaceholderText("-p partition -t 1:00:00")
+        self.header_label = QLabel()
+        # a long name of a partition must not widen the settings
+        self.header_label.setWordWrap(True)
+        self.header_label.setMinimumWidth(1)
+        self.header_button = widgets.create_button("Edit\u2026", self.edit_header)
+        self.header_row = widgets.hbox(self.header_label, self.header_button, spacing=10)
+        self.header_row.setStretch(0, 1)
         self.add_row(
-            "Options:",
-            self.options,
-            "Passed to sbatch. The time limit is for all candidates of a job.",
-            stretch_field=True,
+            "Job file header:", self.header_row, "What the cluster asks for: account, partition, time limit, modules."
         )
         self.shared_builds = QCheckBox("Build on shared nodes")
         self.shared_builds.setChecked(bool(stored.get("shared_builds", True)))
@@ -100,17 +107,12 @@ class ExecutionSection(widgets.FormSection):
             "In Slurm jobs of their own, so that only the runs reserve whole nodes. Off: right before the run, in a "
             "reused build tree.",
         )
-        self.build_options = QLineEdit(str(stored.get("build_options", "")))
-        self.build_options.setPlaceholderText("--cpus-per-task=" + str(DEFAULT_BUILD_CPUS))
-        self.add_row(
-            "Build options:", self.build_options, "Further options for the jobs that build.", stretch_field=True
-        )
 
         self.slurm_radio.toggled.connect(lambda _checked: self._selection_changed())
         self.slurm_radio.clicked.connect(lambda _checked: self._place_chosen())
         self.local_radio.clicked.connect(lambda _checked: self._place_chosen())
         self.jobs_radio.toggled.connect(lambda _checked: self._update())
-        self.shared_builds.toggled.connect(lambda _checked: self._update())
+        self._show_header()
         self._update()
         start_work(self, lambda _context: slurm_status(), self._on_status)
 
@@ -142,6 +144,22 @@ class ExecutionSection(widgets.FormSection):
         self._independent = independent
         self._update()
 
+    def edit_header(self) -> None:
+        dialog = SlurmHeaderDialog(self._project_dir, self.shared_builds.isChecked(), self)
+        dialog.saved.connect(self._show_header)
+        dialog.finished.connect(lambda _result: dialog.deleteLater())
+        self.header_dialog = dialog
+        dialog.open()
+
+    def _show_header(self) -> None:
+        try:
+            header, source = load_header(self._project_dir)
+            text = summary(header) + " (" + source + ")" if source else "none"
+        except (OSError, ValueError) as error:
+            text = "cannot be read: " + str(error)
+        self.header_label.setText(text)
+        self.header_label.setToolTip(text)
+
     def _selection_changed(self) -> None:
         self._update()
         self.changed.emit()
@@ -157,16 +175,14 @@ class ExecutionSection(widgets.FormSection):
         for row in (
             self.jobs_row,
             self.candidates_row,
-            self.options,
+            self.header_row,
             self.shared_builds,
-            self.build_options,
         ):
             self.set_row_visible(row, self.selected)
         by_jobs = self.jobs_radio.isChecked()
         self.set_row_visible(self.max_parallel, self.selected and not by_jobs)
         self.max_jobs.setEnabled(by_jobs)
         self.candidates.setEnabled(not by_jobs)
-        self.build_options.setEnabled(self.shared_builds.isChecked())
 
         text = ""
         if self.selected:
@@ -189,9 +205,7 @@ class ExecutionSection(widgets.FormSection):
                 "max_packages": self.max_jobs.value(),
                 "jobs_per_package": self.candidates.value(),
                 "max_parallel": self.max_parallel.value(),
-                "options": self.options.text().strip(),
                 "shared_builds": self.shared_builds.isChecked(),
-                "build_options": self.build_options.text().strip(),
             }
         )
 
@@ -209,7 +223,5 @@ class ExecutionSection(widgets.FormSection):
             max_packages=self.max_jobs.value(),
             jobs_per_package=self.candidates.value() if by_candidates else None,
             max_parallel=self.max_parallel.value(),
-            options=self.options.text().strip(),
             shared_builds=self.shared_builds.isChecked(),
-            build_options=self.build_options.text().strip() if self.shared_builds.isChecked() else "",
         )

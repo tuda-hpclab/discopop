@@ -42,9 +42,7 @@ class SlurmRequest:
     jobs_per_package: Optional[int]
     # Slurm jobs running at the same time, if the candidates per Slurm job are given (0: no limit)
     max_parallel: int
-    options: str = ""
     shared_builds: bool = True
-    build_options: str = ""
 
 
 @dataclass(frozen=True)

@@ -28,13 +28,21 @@ from typing import Dict, List
 STATE = Path(os.environ["FAKE_SLURM"])
 
 
+def options_in(script: str) -> List[str]:
+    return [line.partition(" ")[2] for line in Path(script).read_text().splitlines() if line.startswith("#SBATCH ")]
+
+
 def sbatch(arguments: List[str]) -> None:
+    if arguments[0] == "--test-only":
+        if "wrong" in Path(arguments[1]).read_text():
+            sys.exit("sbatch: error: Batch job submission failed: Invalid account")
+        sys.exit(print("sbatch: Job 7 to start at 2026-12-22T17:00:00", file=sys.stderr))
     if (STATE / "refuse").exists():
         sys.exit("sbatch: error: Batch job submission failed: Invalid partition name specified")
     job_id = str(100 + len(list(STATE.glob("job_*"))))
     (STATE / ("job_" + job_id)).mkdir()
     with open(STATE / "calls.jsonl", "a") as f:
-        f.write(json.dumps(arguments) + "\n")
+        f.write(json.dumps(options_in(arguments[-1]) + arguments) + "\n")
     subprocess.Popen(
         [sys.executable, __file__, "schedule", job_id, *arguments],
         stdin=subprocess.DEVNULL,
@@ -49,7 +57,9 @@ def sbatch(arguments: List[str]) -> None:
 
 def schedule(arguments: List[str]) -> None:
     job_id, script = arguments[0], arguments[-1]
-    options = dict(option.split("=", 1) for option in arguments if option.startswith("--") and "=" in option)
+    options = dict(
+        option.split("=", 1) for option in options_in(script) + arguments if option.startswith("--") and "=" in option
+    )
     array = re.fullmatch(r"0-(\d+)(?:%(\d+))?", options["--array"])
     assert array is not None
     waiting = list(range(int(array.group(1)) + 1))
@@ -60,7 +70,7 @@ def schedule(arguments: List[str]) -> None:
         running = {task: process for task, process in running.items() if process.poll() is None}
         while waiting and len(running) < limit and not (STATE / "pending").exists():
             task = waiting.pop(0)
-            with open(options["--output"].replace("%a", str(task)), "w") as log:
+            with open(options["--output"].replace("%a", str(task)).replace("%A", job_id), "w") as log:
                 running[task] = subprocess.Popen(
                     ["bash", script],
                     cwd="/",

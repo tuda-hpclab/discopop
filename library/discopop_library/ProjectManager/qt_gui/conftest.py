@@ -135,11 +135,16 @@ def update_settings_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> P
 
 
 @pytest.fixture(autouse=True)
-def no_slurm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The commands of Slurm are never started; a test shows a status with ``ExecutionSection.show_status``."""
+def no_slurm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The commands of Slurm are never started; a test shows a status with ``ExecutionSection.show_status``. The
+    default header of the job files is in a temporary directory."""
     from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
-    from discopop_library.ProjectManager.qt_gui import execution_section
+    from discopop_library.EmpiricalAutotuning import slurm_header
+    from discopop_library.ProjectManager.qt_gui import execution_section, slurm_header_dialog
 
+    default = str(tmp_path / "default_slurm_header")
+    monkeypatch.setattr(slurm_header, "default_header_directory", lambda: default)
+    monkeypatch.setattr(slurm_header_dialog, "default_header_directory", lambda: default)
     monkeypatch.setattr(execution_section, "slurm_status", lambda: SlurmStatus(False, "Slurm was not found.", False))
 
 
