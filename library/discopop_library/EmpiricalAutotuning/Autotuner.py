@@ -42,6 +42,7 @@ from discopop_library.EmpiricalAutotuning.optimization.measure_only import execu
 from discopop_library.EmpiricalAutotuning.optimization.parallel_region_combination_with_refinement import (  # noqa: F401  used by the commented-out code
     execute_parallel_region_combination_with_refinement,
 )
+from discopop_library.EmpiricalAutotuning.executor import LocalExecutor, Stage, candidate_job, configuration_of
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.output.progress import (
     DebugStatEntry,
@@ -199,12 +200,12 @@ def run(arguments: AutotunerArguments) -> None:
     set_active_reporter(progress_reporter)
 
     # get untuned reference result
-    # compiled and run like a candidate (kept build tree or a copy), never in the project (CodeConfiguration.reference)
-    reference_configuration = CodeConfiguration.reference(arguments, get_unique_configuration_id)
-    reference_configuration.execute(arguments, timeout=None, thread_count=arguments.thread_count, is_initial=True)
-    if not arguments.skip_cleanup:
-        # like a candidate's copy (a kept build tree stays); later copies are made from the project, not from it
-        reference_configuration.deleteFolder()
+    # compiled and run like a candidate (kept build tree or a copy), never in the project: a build there would rewrite
+    # its outputs, which count in the fingerprints of the project's builds in a project without git (every file outside
+    # .discopop does), and the GUI would report the hd and dp builds as stale after every search
+    executor = LocalExecutor(arguments, get_unique_configuration_id)
+    reference = executor.run(Stage("Reference", [candidate_job(arguments, [], None)]))[0]
+    reference_configuration = configuration_of(arguments, reference)
     reference_result = cast(ExecutionResult, reference_configuration.execution_result)
     # In compile-only mode a reference that does not build is reported with the candidates' build results
     # (report_compile_only_results); a search, however, measures nothing meaningful without it.
@@ -237,17 +238,7 @@ def run(arguments: AutotunerArguments) -> None:
     # time would kill every candidate before the part the program does not time
     # (setup, teardown, file I/O) is even done.
     timeout_after = max(3.0, cast(ExecutionResult, reference_configuration.execution_result).wall_clock_runtime * 2)
-    debug_stats.append(
-        (
-            [],
-            cast(ExecutionResult, reference_configuration.execution_result).runtime,
-            cast(ExecutionResult, reference_configuration.execution_result).return_code,
-            cast(ExecutionResult, reference_configuration.execution_result).result_valid,
-            cast(ExecutionResult, reference_configuration.execution_result).thread_sanitizer,
-            reference_configuration.root_path,
-            cast(ExecutionResult, reference_configuration.execution_result).failed_suggestions,
-        )
-    )
+    debug_stats.append(reference.stat_entry())
 
     # load hotspots
     hsl_arguments = HotspotLoaderArguments(
@@ -396,12 +387,10 @@ def run(arguments: AutotunerArguments) -> None:
                 detection_result,
                 hotspot_information,
                 logger,
-                time_limit_s,
-                reference_configuration,
                 arguments,
                 timeout_after,
                 debug_stats,
-                get_unique_configuration_id,
+                executor,
             )
     else:
         check_single_combination(
@@ -435,49 +424,29 @@ def run(arguments: AutotunerArguments) -> None:
         # -A 7: the search timed its accepted set itself (within the budget); that measurement is the result, there
         # is no re-run
         best_suggestion_configuration = (ceiling_outcome.accepted, ceiling_outcome.configuration)
-    elif arguments.algorithm == 1:
-        for stat_entry in sorted(debug_stats, key=lambda x: len(x[0]), reverse=True):
-            if len(stat_entry[0]) != 0 and stat_entry[2] == 0 and stat_entry[3] and stat_entry[4]:
-                sibling_config = reference_configuration.create_copy(
-                    arguments, "par_settings.json", get_unique_configuration_id
-                )
-                application = sibling_config.apply_suggestions(arguments, stat_entry[0])
-                if application is not None and application.failure:
-                    # re-applying the winning combination failed, so this folder holds
-                    # the unmodified code; reporting it as the result would claim a
-                    # parallelization that is not in the code
-                    logger.error(
-                        "Could not re-apply the best combination " + str(stat_entry[0]) + ": " + application.summary()
-                    )
-                    if not arguments.skip_cleanup:
-                        sibling_config.deleteFolder()
-                    continue
-                sibling_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-                best_suggestion_configuration = (stat_entry[0], sibling_config)
-                if not arguments.skip_cleanup:
-                    sibling_config.deleteFolder()
-                break
     else:
-        for stat_entry in sorted(debug_stats, key=lambda x: (x[1])):
+        # the linear combination does not ask for a speedup: its result is the largest valid combination
+        ranked = (
+            sorted(debug_stats, key=lambda x: len(x[0]), reverse=True)
+            if arguments.algorithm == 1
+            else sorted(debug_stats, key=lambda x: x[1])
+        )
+        for stat_entry in ranked:
             if len(stat_entry[0]) != 0 and stat_entry[2] == 0 and stat_entry[3] and stat_entry[4]:
-                sibling_config = reference_configuration.create_copy(
-                    arguments, "par_settings.json", get_unique_configuration_id
-                )
-                application = sibling_config.apply_suggestions(arguments, stat_entry[0])
-                if application is not None and application.failure:
-                    # re-applying the winning combination failed, so this folder holds
-                    # the unmodified code; reporting it as the result would claim a
-                    # parallelization that is not in the code
+                best = executor.run(
+                    Stage("Best combination", [candidate_job(arguments, stat_entry[0], timeout_after)])
+                )[0]
+                if best.execution.application_failed:
+                    # re-applying the winning combination failed, so the code measured would have been the unmodified
+                    # one; reporting it as the result would claim a parallelization that is not in the code
                     logger.error(
-                        "Could not re-apply the best combination " + str(stat_entry[0]) + ": " + application.summary()
+                        "Could not re-apply the best combination "
+                        + str(stat_entry[0])
+                        + ". Not applied: "
+                        + str(best.execution.failed_suggestions)
                     )
-                    if not arguments.skip_cleanup:
-                        sibling_config.deleteFolder()
                     continue
-                sibling_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-                best_suggestion_configuration = (stat_entry[0], sibling_config)
-                if not arguments.skip_cleanup:
-                    sibling_config.deleteFolder()
+                best_suggestion_configuration = (stat_entry[0], configuration_of(arguments, best))
                 break
 
     show_info_stats(debug_stats, logger)

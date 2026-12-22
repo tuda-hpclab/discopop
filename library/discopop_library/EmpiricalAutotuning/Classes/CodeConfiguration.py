@@ -63,6 +63,12 @@ def uses_kept_build_trees(arguments: AutotunerArguments, settings_name: str) -> 
     )
 
 
+def kept_build_key(arguments: AutotunerArguments, settings_name: str) -> BuildKey:
+    """The build of the candidates with ``settings_name`` in the kept build tree of their mode, no suggestions yet."""
+    project_config_dir = os.path.join(arguments.dot_dp_path, "project", "configs")
+    return BuildKey(build_owner_of(project_config_dir, arguments.configuration), _MODE_OF_SETTINGS[settings_name])
+
+
 def _project_manager_arguments(
     arguments: AutotunerArguments, timeout: Optional[float], suggestions: Sequence[str] = ()
 ) -> ProjectManagerArguments:
@@ -122,6 +128,8 @@ class CodeConfiguration(object):
         self.kept_key: Optional[BuildKey] = None
         # recorded with the measurements of a candidate in a kept build tree (build id, build kind)
         self.build_annotations: Dict[str, Any] = {}
+        # told when execute() enters a step: "building", "running", "validating"
+        self.on_state: Callable[[str], None] = lambda _state: None
         logger.debug("Created configuration: " + root_path)
 
     @classmethod
@@ -167,6 +175,7 @@ class CodeConfiguration(object):
         self.stopped_slow = False
         if self.record_failed_application():
             return
+        self.on_state("building")
         # ``timeout`` is derived from the reference configuration's *runtime*, which
         # says nothing about how long a build may take: a program running for a second
         # may well take minutes to compile. Builds are therefore never bounded by it (only by ``deadline``).
@@ -342,6 +351,7 @@ class CodeConfiguration(object):
         slow_cap: Optional[float] = None,
     ) -> None:
         self.stopped_slow = False
+        self.on_state("running")
         cm_args = ProjectManagerArguments(
             log_level=arguments.log_level,
             write_log=arguments.write_log,
@@ -424,6 +434,8 @@ class CodeConfiguration(object):
         # affect the measured runtime.
         result_valid = result_returncode == 0
         if result_valid:
+            if os.path.exists(os.path.join(config_path, "validate.sh")):
+                self.on_state("validating")
             validation = run_validation_phase(
                 cm_args,
                 self.root_path,
@@ -472,10 +484,7 @@ class CodeConfiguration(object):
     ) -> CodeConfiguration:
         if uses_kept_build_trees(arguments, settings_name):
             # nothing is copied: the candidate is compiled in the kept build tree of its mode when it is executed
-            project_config_dir = os.path.join(arguments.dot_dp_path, "project", "configs")
-            key = BuildKey(
-                build_owner_of(project_config_dir, arguments.configuration), _MODE_OF_SETTINGS[settings_name]
-            )
+            key = kept_build_key(arguments, settings_name)
             tree = kept_tree_path_of(arguments.project_path, key)
             configuration = CodeConfiguration(tree, os.path.join(tree, ".discopop"), settings_name)
             configuration.kept_key = key

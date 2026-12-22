@@ -13,7 +13,9 @@
 
 # Stages and jobs: an executor for the autotuner
 
-Status: design sketch, nothing is implemented. Branch `design/autotuner_executor` (off `master` e61985d39).
+Status: step 1 of section 10 is implemented (branch `feat/autotuner/executor`), the rest is a design. Off `master`
+e61985d39. The code holds only what step 1 uses: `JobKind.CHECK`, `JobStatus`, `slow_cap`, `deadline`, `keep_tree`,
+`host`, slots and the configuration of a job follow with the step that needs them.
 
 Goal: the search algorithms say *what* has to be measured and what may be measured independently; an executor decides
 *where and when*. `-A 0` is the first user, but the interface must carry every algorithm without a special case.
@@ -298,7 +300,8 @@ States of a job:
 - waiting: `queued` (its package has not started, or an earlier job of the package is running)
 - active: `preparing` (copy, patches), `building`, `running`, `validating`. `CodeConfiguration` reports these through
   an optional callback; a package writes them to the state file of the job.
-- ended: `valid`, `invalid` (validation), `failed` (build or run, told apart by `reason`), `not_applied`, `slow`,
+- ended: `valid`, `built` (`COMPILE` jobs), `invalid` (validation), `failed` (build or run, told apart by
+  `compilation_failed`), `not_applied`, `slow`,
   `budget`, `lost`, `cancelled`
 
 The existing events stay as they are. `ProgressModel.ingest` skips events it does not know, so the Tk GUI, which is

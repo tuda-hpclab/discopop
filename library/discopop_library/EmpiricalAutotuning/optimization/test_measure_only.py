@@ -10,8 +10,8 @@
 
 ``discopop_patch_repair`` compiles its candidates through ``-A 0 --compile-only
 --search-space``, so a suggestion this algorithm leaves out is never built and never
-reported. The builds themselves are out of scope here; the reference configuration is
-a stub that records what it is asked to apply.
+reported. The builds themselves are out of scope here; the executor is a stub that
+records the stages it is given.
 """
 
 import logging
@@ -22,7 +22,9 @@ import pytest
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, JobResult, ResultCallback, Stage, StateCallback
 from discopop_library.EmpiricalAutotuning.optimization import measure_only
+from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
 from discopop_library.HostpotLoader.HotspotType import HotspotType
 
 
@@ -45,33 +47,32 @@ class _DetectionResult:
         self.patterns = _Patterns(ids, parts)
 
 
-class _Configuration:
-    def __init__(self, applied: List[List[int]]) -> None:
-        self.applied = applied
-        self.execution_result: Optional[ExecutionResult] = None
-        self.root_path = ""
+class _Executor(Executor):
+    """Answers every job with a valid run; the suggestions in ``failing`` do not build."""
 
-    def create_copy(self, *args: Any) -> "_Configuration":
-        return _Configuration(self.applied)
+    def __init__(self, failing: Collection[int] = (), interrupted_after: Optional[int] = None) -> None:
+        super().__init__()
+        self.failing = failing
+        self.interrupted_after = interrupted_after
+        self.stages: List[List[List[int]]] = []
 
-    def apply_suggestions(self, arguments: Any, suggestions: List[int]) -> None:
-        self.applied.append(list(suggestions))
-
-    def execute(self, *args: Any, **kwargs: Any) -> None:
-        result = ExecutionResult.__new__(ExecutionResult)
-        result.runtime = 1.0
-        result.return_code = 0
-        result.result_valid = True
-        result.thread_sanitizer = False
-        result.failed_suggestions = []
-        self.execution_result = result
-
-    def deleteFolder(self) -> None:
-        pass
+    def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
+        self.stages.append([list(job.suggestions) for job in stage.jobs])
+        for index, job in enumerate(stage.jobs):
+            if index == self.interrupted_after:
+                raise KeyboardInterrupt
+            failed = any(s in self.failing for s in job.suggestions)
+            execution = ExecutionResult(1.0, 1 if failed else 0, not failed, True, compilation_failed=failed)
+            on_result(index, JobResult(job, execution, "copy"))
 
 
 def _measured(
-    monkeypatch: pytest.MonkeyPatch, hotspot_types: str, search_space: Optional[str], parts: Collection[int] = ()
+    monkeypatch: pytest.MonkeyPatch,
+    hotspot_types: str,
+    search_space: Optional[str],
+    parts: Collection[int] = (),
+    executor: Optional[_Executor] = None,
+    debug_stats: Optional[List[DebugStatEntry]] = None,
 ) -> List[List[int]]:
     by_type: Dict[HotspotType, List[int]] = {HotspotType.YES: [1], HotspotType.MAYBE: [2], HotspotType.NO: [3]}
     monkeypatch.setattr(measure_only, "get_patterns_by_hotspot_type", lambda *a: by_type)
@@ -79,21 +80,20 @@ def _measured(
     arguments = AutotunerArguments.__new__(AutotunerArguments)
     arguments.hotspot_types = hotspot_types
     arguments.search_space = search_space
-    arguments.skip_cleanup = True
-    arguments.thread_count = 1
-    applied: List[List[int]] = []
+    arguments.compile_only = False
+    executor = executor or _Executor()
     measure_only.execute_measure_only(
         _DetectionResult([1, 2, 3, 4], parts),  # type: ignore[arg-type]
         {},
         logging.getLogger("test_measure_only"),
-        3600,
-        _Configuration(applied),  # type: ignore[arg-type]
         arguments,
         0.0,
-        [],
-        lambda: 0,
+        [] if debug_stats is None else debug_stats,
+        executor,
     )
-    return applied
+    # the suggestions are independent of each other: all of them are jobs of one stage
+    assert len(executor.stages) == 1
+    return executor.stages[0]
 
 
 def test_without_a_search_space_only_the_selected_buckets_are_measured(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,3 +108,15 @@ def test_an_unclassified_suggestion_without_a_patch_of_its_own_is_not_measured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert _measured(monkeypatch, "yes,no,maybe", "1,2,3,4", parts={4}) == [[1], [2], [3]]
+
+
+def test_every_outcome_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    debug_stats: List[DebugStatEntry] = []
+    _measured(monkeypatch, "yes,no,maybe", None, executor=_Executor(failing=[2]), debug_stats=debug_stats)
+    assert [(entry[0], entry[2]) for entry in debug_stats] == [([1], 0), ([2], 1), ([3], 0)]
+
+
+def test_an_interrupt_ends_the_search_and_keeps_what_was_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+    debug_stats: List[DebugStatEntry] = []
+    _measured(monkeypatch, "yes,no,maybe", None, executor=_Executor(interrupted_after=1), debug_stats=debug_stats)
+    assert [entry[0] for entry in debug_stats] == [[1]]

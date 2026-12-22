@@ -95,7 +95,26 @@ The tuner does not modify your sources and, by default, keeps no code copy. Resu
 | `compile_results.json` | With `--compile-only`: whether each configuration compiles |
 | `ceiling_search.json` | With `-A 7`: candidates, exclusions with reasons, accepted set, warnings, budget and stop reason |
 
-Further files are `.discopop/measurements.csv` and `.discopop/dp_autotuner_statistics.dot` / `.svg`. On the console, the tuner prints `@@AT_PROGRESS` event lines and a summary with the selected suggestions, the speedup, the parallel efficiency and the optimization time. The summary names the copy of the project that contains the best configuration; this copy only exists if you pass `--skip-cleanup`, otherwise it is deleted when the tuner exits.
+Further files are `.discopop/measurements.csv` and `.discopop/dp_autotuner_statistics.dot` / `.svg`. On the console, the tuner prints its stages (see below), `@@AT_PROGRESS` event lines and a summary with the selected suggestions, the speedup, the parallel efficiency and the optimization time. The summary names the copy of the project that contains the best configuration; this copy only exists if you pass `--skip-cleanup`, otherwise it is deleted when the tuner exits.
+
+### Stages
+A search consists of *stages*, and a stage of *jobs*. A job is one candidate: its patches are applied, it is built, run and validated. The jobs of a stage do not depend on each other; the next stage starts when all of them have ended. `-A 0` has three stages:
+
+```text
+Stage 1: Reference (1 job)
+  [1/1] no suggestions: valid, 0.5471 s
+Stage 1 finished: 1 valid (0.7 s)
+Stage 2: Measuring suggestions (3 jobs)
+  [1/3] 0: valid, 0.4155 s
+  [2/3] 1: failed to build
+  [3/3] 4: not applied
+Stage 2 finished: 1 valid, 1 failed, 1 not applied (1.1 s)
+Stage 3: Best combination (1 job)
+  [1/1] 0: valid, 0.4131 s
+Stage 3 finished: 1 valid (0.6 s)
+```
+
+In an interactive console, a progress bar replaces the lines of the jobs. `progress.jsonl` records the stages and every state of their jobs (events `stage_started`, `job_state`, `stage_finished`). For the other algorithms, only the reference and the final measurement of the best combination are reported as stages so far.
 
 To use the result, apply the selected suggestions with the [patch applicator](Patch_applicator.md) (`discopop_patch_applicator -a <ids>`), or let the project manager apply them in its project copy (`discopop_project_manager -x <configuration>:par -a auto`).
 

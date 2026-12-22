@@ -25,6 +25,11 @@ Event kinds (field ``event``):
   could not be applied, in which case no runtime was measured at all.
 * ``generation``  -- one evolutionary generation summary (evolutionary only).
 * ``result``      -- the final best configuration + run statistics.
+* ``stage_started`` / ``job_state`` / ``stage_finished`` -- the stages of the search and the states of their jobs, see
+  :mod:`discopop_library.EmpiricalAutotuning.executor`. A job is identified by the number of its ``stage`` and its
+  position ``job`` in the list ``jobs`` of ``stage_started``; it is waiting until its first ``job_state``. States:
+  ``preparing``, ``building``, ``running``, ``validating``, then one of ``valid``, ``built`` (--compile-only),
+  ``invalid``, ``failed``, ``not_applied``. ``t`` is the time in seconds since the start of the tuner.
 
 The ceiling-guided search (``-A 7``) adds ``ceiling_plan``, ``compile_check``, ``correctness_check``, ``ceiling_batch``,
 ``ceiling_suspects`` and ``ceiling_stop`` (see optimization/ceiling_guided_combination.py). Only the timed runs on the
@@ -55,7 +60,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from discopop_library.Amdahl.model import (
     SuggestionRegion,
@@ -65,6 +70,7 @@ from discopop_library.Amdahl.model import (
     set_ceiling,
     set_limit,
 )
+from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
 
 PROGRESS_PREFIX = "@@AT_PROGRESS "
@@ -202,6 +208,42 @@ class ProgressReporter:
         if generation is not None:
             obj["generation"] = int(generation)
         self._emit(obj)
+
+    def _elapsed(self) -> float:
+        return round(time.time() - self._start, 3)
+
+    def stage_started(self, stage: int, name: str, jobs: Sequence[Tuple[str, Sequence[SUGGESTION_ID]]]) -> None:
+        """A stage is entered. ``jobs``: (kind, suggestions) of each job."""
+        self._emit(
+            {
+                "event": "stage_started",
+                "stage": stage,
+                "name": name,
+                "jobs": [{"kind": kind, "suggestions": [int(s) for s in ids]} for kind, ids in jobs],
+                "t": self._elapsed(),
+            }
+        )
+
+    def job_state(self, stage: int, job: int, state: str, execution: Optional[ExecutionResult] = None) -> None:
+        """A job entered ``state``. ``execution``: its result, if it has ended."""
+        obj: Dict[str, Any] = {
+            "event": "job_state",
+            "stage": stage,
+            "job": job,
+            "state": state,
+            "t": self._elapsed(),
+        }
+        if execution is not None:
+            measured = not (execution.application_failed or execution.compilation_failed or execution.compiled_only)
+            obj["return_code"] = int(execution.return_code)
+            obj["compilation_failed"] = execution.compilation_failed
+            obj["runtime"] = round(execution.runtime, 4) if measured else None
+            obj["speedup"] = self._speedup(execution.runtime) if measured else None
+        self._emit(obj)
+
+    def stage_finished(self, stage: int, cancelled: bool) -> None:
+        """All jobs of the stage have ended, or it was ended early (``cancelled``)."""
+        self._emit({"event": "stage_finished", "stage": stage, "cancelled": cancelled, "t": self._elapsed()})
 
     def generation(
         self,
