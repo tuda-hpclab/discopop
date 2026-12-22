@@ -8,6 +8,7 @@
 
 """The collapsing of cold regions: the hotspot classes of the nodes, the selection, the collapse and its log."""
 
+import copy
 import logging
 from typing import Any, List, Tuple
 
@@ -303,6 +304,26 @@ def test_a_collapsed_function_keeps_its_node_with_one_cu(loop_pet: PEGraphX) -> 
     new = loop_pet.node_at(new_id)
     assert isinstance(new, CUNode) and (new.start_line, new.end_line, new.instruction_ids) == (2, 9, [1, 2, 3, 4, 5])
     assert select_next_collapse(loop_pet, HotspotType.MAYBE) is None
+
+
+@pytest.mark.parametrize("keep_unclassified", [False, True])  # type: ignore[misc]
+@pytest.mark.parametrize("fixture", ["pet", "loop_pet"])  # type: ignore[misc]
+def test_the_collapsing_takes_the_steps_of_select_next_collapse(
+    fixture: str, keep_unclassified: bool, request: Any
+) -> None:
+    graph: PEGraphX = request.getfixturevalue(fixture)
+    if fixture == "pet":
+        assign_hotspot_types(graph, HOTSPOTS)
+        graph.node_at(F).hotspot_type = HotspotType.NO  # something to collapse around the MAYBE loop
+    reference = copy.deepcopy(graph)
+    steps: List[NodeID] = []
+    while (parent_id := select_next_collapse(reference, HotspotType.MAYBE, keep_unclassified)) is not None:
+        steps.append(parent_id)
+        apply_collapse(reference, parent_id)
+    assert steps  # the test compares something
+    assert collapse_cold_regions(graph, HotspotType.MAYBE, keep_unclassified=keep_unclassified) == len(steps)
+    assert graph.collapsed_into == reference.collapsed_into
+    assert sorted(graph.g.edges(keys=True)) == sorted(reference.g.edges(keys=True))
 
 
 def test_at_least_follows_the_hotness() -> None:

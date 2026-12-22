@@ -10,13 +10,14 @@
 
 Runs after the construction of the PET, before the plugins and the pattern detection: assign_hotspot_types sets the
 hotspot class of the nodes, then collapse_cold_regions applies one bottom-up collapse step per iteration
-(select_next_collapse, apply_collapse), each logged (shown with --log INFO), until no candidate is left or max_steps
-are done.
+(select_next_collapse, taken from a _Worklist, and apply_collapse), each logged (shown with --log INFO), until no
+candidate is left or max_steps are done.
 """
 
+import heapq
 import logging
 from collections import Counter
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.classes.PEGraph.CUNode import CUNode
@@ -106,6 +107,23 @@ def _depth(pet: PEGraphX, node_id: NodeID) -> int:
     return depth
 
 
+def _too_hot(until: HotspotType, keep_unclassified: bool) -> Callable[[Node], bool]:
+    def too_hot(node: Node) -> bool:
+        return at_least(node.hotspot_type, until) or (keep_unclassified and node.hotspot_type is None)
+
+    return too_hot
+
+
+def _ready(pet: PEGraphX, parent: Node, too_hot: Callable[[Node], bool]) -> bool:
+    """The conditions of a candidate on parent and its children (the enclosing loops and function aside)."""
+    children = _children(pet, parent.id)
+    if not children or too_hot(parent) or any(too_hot(child) for child in children):
+        return False
+    if any(_children(pet, child.id) for child in children):
+        return False
+    return not (isinstance(parent, FunctionNode) and len(children) == 1 and children[0].collapsed)
+
+
 def select_next_collapse(pet: PEGraphX, until: HotspotType, keep_unclassified: bool = False) -> Optional[NodeID]:
     """The function or loop whose children are collapsed next, None if nothing is left to collapse.
 
@@ -116,26 +134,63 @@ def select_next_collapse(pet: PEGraphX, until: HotspotType, keep_unclassified: b
     A loop is a candidate only if every enclosing loop and its function are below until as well: the pattern
     detection of hot code needs the loops in it (loop headers and indices, the scopes of tasks), so hot functions keep
     their structure; cold code is collapsed where everything around it is cold.
+
+    Scans the whole PET; collapse_cold_regions takes the same steps from a _Worklist.
     """
-
-    def too_hot(node: Node) -> bool:
-        return at_least(node.hotspot_type, until) or (keep_unclassified and node.hotspot_type is None)
-
-    candidates: List[Node] = []
-    for parent in all_nodes(pet, (FunctionNode, LoopNode)):
-        children = _children(pet, parent.id)
-        if not children or too_hot(parent) or any(too_hot(child) for child in children):
-            continue
-        if any(_children(pet, child.id) for child in children):
-            continue
-        if isinstance(parent, FunctionNode) and len(children) == 1 and children[0].collapsed:
-            continue
-        if any(too_hot(ancestor) for ancestor in _ancestors(pet, parent.id)):
-            continue
-        candidates.append(parent)
+    too_hot = _too_hot(until, keep_unclassified)
+    candidates = [
+        parent
+        for parent in all_nodes(pet, (FunctionNode, LoopNode))
+        if _ready(pet, parent, too_hot) and not any(too_hot(ancestor) for ancestor in _ancestors(pet, parent.id))
+    ]
     if not candidates:
         return None
     return min(candidates, key=lambda n: (-_depth(pet, n.id), n.file_id, n.start_line, n.node_id)).id
+
+
+class _Worklist:
+    """The candidates of select_next_collapse in its order, without scanning the PET for every step.
+
+    A collapse changes the children of one node only, the node the new CU hangs from: only it can become a candidate.
+    Depth and hot enclosing nodes do not change (the new CU takes the place and class of what it replaces), so they
+    are computed once. A node made ready is never deeper than one taken before (deepest first), so the heap yields the
+    order of select_next_collapse.
+    """
+
+    def __init__(self, pet: PEGraphX, until: HotspotType, keep_unclassified: bool) -> None:
+        self.pet = pet
+        self.too_hot = _too_hot(until, keep_unclassified)
+        # node id -> (depth, whether an enclosing node is too hot), filled from the top
+        self.above: Dict[NodeID, Tuple[int, bool]] = {}
+        self.heap: List[Tuple[int, int, int, int, NodeID]] = []
+        for node in all_nodes(pet, (FunctionNode, LoopNode)):
+            self.update(node.id)
+
+    def _above(self, node_id: NodeID) -> Tuple[int, bool]:
+        chain: List[NodeID] = []
+        current: Optional[NodeID] = node_id
+        while current is not None and current not in self.above:
+            chain.append(current)
+            current = _parent(self.pet, current)
+        depth, hot = (-1, False) if current is None else self.above[current]
+        hot_node = current is not None and self.too_hot(self.pet.node_at(current))
+        for link in reversed(chain):
+            depth, hot = depth + 1, hot or hot_node
+            self.above[link] = (depth, hot)
+            hot_node = self.too_hot(self.pet.node_at(link))
+        return self.above[node_id]
+
+    def update(self, node_id: NodeID) -> None:
+        """Adds node_id if it is a candidate now."""
+        node = self.pet.node_at(node_id)
+        if not isinstance(node, (FunctionNode, LoopNode)) or not _ready(self.pet, node, self.too_hot):
+            return
+        depth, hot_above = self._above(node_id)
+        if not hot_above:
+            heapq.heappush(self.heap, (-depth, node.file_id, node.start_line, node.node_id, node_id))
+
+    def pop(self) -> Optional[NodeID]:
+        return heapq.heappop(self.heap)[-1] if self.heap else None
 
 
 def _fresh_id(pet: PEGraphX, file_id: int) -> NodeID:
@@ -265,14 +320,18 @@ def collapse_cold_regions(
     logger.info(f"collapsing until {until.name}" + (", keeping unclassified code" if keep_unclassified else ""))
     logger.info(_NUMBERS_HEADER)
     logger.info(_numbers(pet, "before"))
+    worklist = _Worklist(pet, until, keep_unclassified)
     steps = 0
     while max_steps is None or steps < max_steps:
-        parent_id = select_next_collapse(pet, until, keep_unclassified)
+        parent_id = worklist.pop()
         if parent_id is None:
             break
         steps += 1
         parent_columns = _node_columns(pet.node_at(parent_id))
         new_id, removed = apply_collapse(pet, parent_id)
+        hung_from = _parent(pet, new_id)
+        if hung_from is not None:
+            worklist.update(hung_from)
         logger.debug(f"{steps:>6} | {parent_columns} -> {_node_columns(pet.node_at(new_id))} | {' '.join(removed)}")
         logger.info(_numbers(pet, str(steps), str(len(removed))))
         if not removed:
