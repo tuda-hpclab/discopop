@@ -199,6 +199,11 @@ N` runs `COMPILE` jobs (and `CHECK` jobs, if asked for) in N processes; `MEASURE
 **`SlurmExecutor`**. Holds no nodes for the whole run. It submits *workers* according to the work of a stage; a worker
 is one Slurm job with one exclusive node, and executes several jobs of the autotuner one after the other.
 
+*Never several nodes at once.* Every worker is submitted on its own and asks for one node, which Slurm can fit into
+gaps much more easily than a request for several nodes. The stage starts with the first worker that runs; the others
+join when Slurm starts them, or are cancelled if the work is done before. `max_workers` is only an upper limit, and
+the search also completes with a single worker.
+
 *How many workers.* When a stage is entered:
 
 ```
@@ -206,12 +211,12 @@ wanted    = min(max_workers, ceil(jobs of the stage / jobs_per_worker))
 submitted = wanted - workers still running or queued
 ```
 
-| Jobs in the stage | Workers with `max_workers` 8, `jobs_per_worker` 4 |
+| Jobs in the stage | Workers with `max_workers` 4, `jobs_per_worker` 4 |
 |---|---|
 | 1 | 1 |
 | 6 | 2 |
-| 20 | 5 |
-| 100 | 8 (12 to 13 jobs each) |
+| 20 | 4 (5 jobs each) |
+| 100 | 4 (25 jobs each) |
 
 `jobs_per_worker` is the number of jobs that justify another worker, not a fixed package: a worker pays for its wait in
 the queue and possibly for a full build. For long runs, 1 is sensible.
@@ -253,7 +258,7 @@ No Slurm library is needed. Other systems (PBS, plain ssh) differ in how workers
 ```
 discopop_auto_tuner -c large -A 0                      # regular PC, as today
 discopop_auto_tuner -c large -A 0 --executor slurm \
-    --max-workers 8 --jobs-per-worker 4 --slurm-options "-p <partition> -t 2:00:00"      # cluster
+    --max-workers 4 --jobs-per-worker 4 --slurm-options "-p <partition> -t 2:00:00"      # cluster
 ```
 
 - The existing options and result files stay as they are. New are `--executor` and, for Slurm only, `--max-workers`,
@@ -380,7 +385,7 @@ Steps 1 to 3 are useful without a cluster and do not depend on the decisions bel
 
 1. **Build trees of the workers:** a slot each (proposed: incremental builds, N trees on disk), or a new copy per
    candidate (`--no-kept-build-trees`: no change of `BuildKey`, but a full build every time).
-2. **Defaults for Slurm:** `max_workers` 8, `jobs_per_worker` 4, `worker_idle` 30 s (proposed).
+2. **Defaults for Slurm:** `max_workers` 4, `jobs_per_worker` 4, `worker_idle` 30 s (proposed).
 3. **`--time-budget`:** wall clock time without the time in which a stage only waits for its first worker (proposed;
    the executor provides this clock, and `Stage.deadline` refers to it), or including it.
 
