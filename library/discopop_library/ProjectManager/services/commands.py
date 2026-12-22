@@ -141,6 +141,8 @@ def blocker_resolution_command(
         request.hotspot_types,
         "--modes",
         ",".join(request.modes),
+        "--agent-jobs",
+        str(request.agent_jobs),
     ]
     if request.connection:
         # the connection decides the backend and the model

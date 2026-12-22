@@ -17,6 +17,9 @@ from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TY
 from discopop_library.BlockerResolution.prompt_store import custom_prompt_dir
 from discopop_library.BlockerResolution.modes import DEFAULT_MODES, MODES, ladder
 
+# agent calls wait for the model almost all the time; more at once mostly run into its rate limits
+DEFAULT_AGENT_JOBS = 4
+
 VERIFY_NONE = "none"
 VERIFY_BUILD = "build"
 VERIFY_RUN = "run"
@@ -40,6 +43,8 @@ class BlockerResolutionArguments(GeneralArguments):
     prompts: int = 2
     retries: int = 2
     agent_error_retries: int = 2
+    # how many suggestions are checked at the same time, each with one agent at a time; 0: all
+    agent_jobs: int = DEFAULT_AGENT_JOBS
     review: bool = True
     # verification of an approval by building / running it; only "none" is implemented so far
     verify: str = VERIFY_NONE
@@ -75,6 +80,8 @@ class BlockerResolutionArguments(GeneralArguments):
             problems.append("--prompts must be at least 1")
         if self.retries < 0 or self.agent_error_retries < 0 or self.max_suggestions < 0:
             problems.append("--retries, --agent-error-retries and --max-suggestions must not be negative")
+        if self.agent_jobs < 0:
+            problems.append("--agent-jobs must not be negative")
         try:
             parse_hotspot_types(self.hotspot_types)
         except ValueError as error:

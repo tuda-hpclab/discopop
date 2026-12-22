@@ -15,6 +15,7 @@ the snapshot to the worker thread; the worker never touches a widget or a Tk var
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
+from discopop_library.BlockerResolution.BlockerResolutionArguments import DEFAULT_AGENT_JOBS
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 
 
@@ -99,5 +100,7 @@ class BlockerResolutionRequest:
     hotspot_types: str = DEFAULT_HOTSPOT_TYPES
     # False: --no-use-approved (the approvals stay unused until "Use approved suggestions"); True: in use when it ends
     use_approved: bool = True
+    # --agent-jobs: how many suggestions are checked at the same time; 0: all
+    agent_jobs: int = DEFAULT_AGENT_JOBS
     # False: --no-escalate-yes (hot loops are checked in the widest selected mode only, not in each selected one)
     escalate_yes: bool = True

@@ -415,6 +415,14 @@ def test_the_progress_summaries() -> None:
     assert view.progress_summary({}, 0) == []
 
 
+def test_the_progress_of_parallel_checks_names_all_of_them() -> None:
+    expected = [("Checking suggestions 7, 9 (3 of 12 done)...", view.TONE_BUSY)]
+    for kind in ("check", "mode", "done"):
+        event = {"event": kind, "pattern_id": 9, "mode": "relaxed"}
+        assert view.progress_summary(event, 12, active=[9, 7], done=3) == expected
+    assert view.progress_summary({"event": "done", "pattern_id": 9}, 12, active=[], done=12) == []
+
+
 def test_choosing_backend_and_model_with_stored_connections() -> None:
     assert view.manual_choice_note([]).startswith("Stored connections are shared with patch repair")
     assert view.manual_choice_note(["a"]) == (

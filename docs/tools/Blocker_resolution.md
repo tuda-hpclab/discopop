@@ -58,13 +58,19 @@ In `.discopop/blocker_resolution/`:
 
 | File | Content |
 |---|---|
-| `results.json` | Every checked suggestion: state (`approved`, `rejected`, `failed`), the agent's verdict and reason, the assumption, the justifications, the declared result differences, the approval's mode (`mode`), the mode of the check that decided (`checked_mode`), every mode tried (`levels`), the review, the verification level, the number of agent calls (of all modes tried) and its hotspot type (`hotspot_type`: `yes`, `maybe`, `no`, `unknown`). The settings of the run are recorded too, among them `run_mode` (`--mode`) and `escalate_yes`. `skipped_by_hotspot` lists the suggestions the last run skipped by the hotspot filter (`pattern_id`, `hotspot_type`). `checked_with` names the suggestion whose check judged this one too (another instance of the same loop; its own `calls` are 0). |
+| `results.json` | Every checked suggestion: state (`approved`, `rejected`, `failed`), the agent's verdict and reason, the assumption, the justifications, the declared result differences, the approval's mode (`mode`), the mode of the check that decided (`checked_mode`), every mode tried (`levels`), the review, the verification level, the number of agent calls (of all modes tried) and its hotspot type (`hotspot_type`: `yes`, `maybe`, `no`, `unknown`). The settings of the run are recorded too, among them `run_mode` (`--mode`), `escalate_yes` and `agent_jobs`. `skipped_by_hotspot` lists the suggestions the last run skipped by the hotspot filter (`pattern_id`, `hotspot_type`). `checked_with` names the suggestion whose check judged this one too (another instance of the same loop; its own `calls` are 0). |
 | `approved.json` | The approved suggestions with their assumptions and declared result differences, the record of the run. The suggestions in use are those published to `patch_generator/` (see below). |
 | `approved/<id>/<file id>.patch` | The approved patches, computed from the agent's changes. |
 | `transcripts/<id>/` | Every prompt and answer (of a loop checked in several modes, in a directory per mode); per agent call also the backend's event stream (`*_events.jsonl`) and the tool calls taken from it (`*_tools.txt`: which files the agent read, what it searched for, what it changed). `results.json` counts them per suggestion (`tool_calls`). |
-| `progress.jsonl` | One line per event: `skipped_by_hotspot` (if any were skipped), `start`, then `check` and `done` per suggestion, `end` or `aborted`. |
+| `progress.jsonl` | One line per event: `skipped_by_hotspot` (if any were skipped), `start`, then `check` and `done` per suggestion, `end` or `aborted`. The events of suggestions checked at the same time are interleaved. |
 
 `failed` means that no usable answer was obtained (agent unreachable, or no answer that could be read within the attempt budget). It is not an approval either.
+
+### Parallel checks
+
+A check waits for the model almost all the time, so several suggestions are checked at the same time (`--agent-jobs`, 4 by default). The steps of one suggestion (modes, follow-up turns, review) stay in order, and each check has its own copy of the project, conversations and transcripts, so the number of agents changes the duration of a run, not what an agent is asked. The number of calls stays the same too, but they are spent in less time: a run reaches the rate limits of the model sooner. A call without an answer is repeated after 5 seconds, the next one after 10. Each agent is a process of its own (a few hundred MB for `claude`). A self-hosted model gains only as far as its server answers requests at the same time.
+
+If the run is stopped, or an agent changed the project, the running agents are stopped and their suggestions get no result; those already checked keep theirs.
 
 The results belong to one run of the explorer. After the explorer has run again, the next check discards them, since the ids may now name other loops.
 
@@ -100,6 +106,7 @@ discopop_blocker_resolution --backend opencode --model <provider/model>
 | `--prompts <n>` | 2 | Independent attempts per suggestion, each with a new conversation and a fresh copy of the project. |
 | `--retries <n>` | 2 | Follow-up turns within one attempt for answers that cannot be used. |
 | `--agent-error-retries <n>` | 2 | Calls without an answer allowed per suggestion; they do not use up the attempts. |
+| `--agent-jobs <n>` | 4 | Check this many suggestions at the same time, each with one agent at a time (see [Parallel checks](#parallel-checks)); 0: all, 1: one after another. |
 | `--no-review` | review on | Do not have approvals reviewed. |
 | `--modes <modes>` | the project's default modes, otherwise `accurate,rounding,relaxed` | The modes to check in, comma separated, of `accurate`, `rounding`, `relaxed` and `optimistic` (see [Modes](#modes)): every loop is checked in the widest one, the hot loops climb through the selected ones. |
 | `--mode <mode>` | | Short for `--modes` with this mode and every stricter one. |

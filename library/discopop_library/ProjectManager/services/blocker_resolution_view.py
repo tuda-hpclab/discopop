@@ -872,10 +872,16 @@ def budget_text(prompts: int, retries: int, review: bool) -> str:
     return text + "."
 
 
-def progress_summary(event: Dict[str, Any], total: int) -> List[Tuple[str, str]]:
+def progress_summary(
+    event: Dict[str, Any], total: int, active: Sequence[int] = (), done: int = 0
+) -> List[Tuple[str, str]]:
     """The outcome texts (text, tone) one progress event sets, in order; the last one wins. ``total`` is the number
-    of suggestions the run announced."""
+    of suggestions the run announced, ``active`` those being checked after the event and ``done`` how many are
+    finished: with several agents at once, one event does not say what the run is doing."""
     kind = str(event.get("event") or "")
+    if kind in ("check", "mode", "done") and len(active) > 1:
+        ids = ", ".join(str(i) for i in sorted(active))
+        return [("Checking suggestions " + ids + " (" + str(done) + " of " + str(total) + " done)...", TONE_BUSY)]
     if kind == "start":
         count = len(event.get("suggestions") or [])
         return [("Checking " + str(count) + " unsure suggestion(s)...", TONE_BUSY)]

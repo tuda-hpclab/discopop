@@ -57,6 +57,14 @@ def _no_server_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(discopop_tools, "supports_binding", lambda command, env=None: True)
 
 
+@pytest.fixture(autouse=True)
+def _no_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """a call without an answer is repeated at once"""
+    from discopop_library.BlockerResolution import run
+
+    monkeypatch.setattr(run, "AGENT_ERROR_DELAY", 0.0)
+
+
 @dataclass
 class Project:
     root: Path

@@ -13,7 +13,11 @@ from typing import Tuple
 from argparse import ArgumentParser, Namespace
 
 from discopop_library.GlobalLogger.setup import setup_logger
-from discopop_library.BlockerResolution.BlockerResolutionArguments import VERIFY_CHOICES, VERIFY_NONE
+from discopop_library.BlockerResolution.BlockerResolutionArguments import (
+    DEFAULT_AGENT_JOBS,
+    VERIFY_CHOICES,
+    VERIFY_NONE,
+)
 from discopop_library.BlockerResolution.BlockerResolutionArguments import BlockerResolutionArguments
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.BlockerResolution.publish import manage_published
@@ -69,6 +73,9 @@ def build_parser() -> ArgumentParser:
                         "cannot be used. Default: 2")
     parser.add_argument("--agent-error-retries", type=int, default=2, help="Calls without an answer (unreachable, "
                         "timeout) allowed per suggestion; they use none of the budget above. Default: 2")
+    parser.add_argument("--agent-jobs", type=int, default=DEFAULT_AGENT_JOBS, help="Check this many suggestions at the "
+                        "same time, each with one agent at a time; 0: all. More finish sooner, but reach the rate "
+                        "limits of the model sooner. Default: " + str(DEFAULT_AGENT_JOBS))
     parser.add_argument("--no-review", dest="review", action="store_false", help="Do not have an approval reviewed "
                         "by a second agent call with a fresh conversation.")
     parser.add_argument("--verify", choices=VERIFY_CHOICES, default=VERIFY_NONE, help="Verify an approval by building "
@@ -135,6 +142,7 @@ def parse_args() -> BlockerResolutionArguments:
             prompts=arguments.prompts,
             retries=arguments.retries,
             agent_error_retries=arguments.agent_error_retries,
+            agent_jobs=arguments.agent_jobs,
             review=arguments.review,
             verify=arguments.verify,
             connection=arguments.connection,
