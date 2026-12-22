@@ -151,6 +151,24 @@ def _communicate_streaming(p: "subprocess.Popen[bytes]", output_callback: Callab
     return b"".join(collected["stdout"]), b"".join(collected["stderr"])
 
 
+def _stop_timed(process: "subprocess.Popen[bytes]") -> None:
+    """End a script started through coreutils' ``timeout`` and the programs it runs. ``timeout`` puts itself and them
+    into a process group of their own, so a Ctrl-C (which a terminal sends to the group of this process) does not reach
+    them; it passes a SIGTERM on to its group."""
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
+        try:
+            # its group has its process id; there is none if the signal came before it was created
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            process.kill()
+        process.wait()
+
+
 def _run_once(
     script_path: PATH,
     project_copy_root_path: PATH,
@@ -200,6 +218,10 @@ def _run_once(
         timeout_expired = True
         os.killpg(os.getpgid(p.pid), signal.SIGTERM)
         print("KILLED PROCESS: ", p.pid)
+    except KeyboardInterrupt:
+        if timeout is not None:
+            _stop_timed(p)
+        raise
 
     # The limit is enforced by coreutils' ``timeout``, which ends the script and exits with 124; the Python side never
     # sees a TimeoutExpired. A script exiting with 124 by itself is indistinguishable from it, which is acceptable: it
