@@ -59,6 +59,7 @@ combination) unchanged -- they already append every measured configuration to
 from __future__ import annotations
 
 import json
+import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -72,6 +73,7 @@ from discopop_library.Amdahl.model import (
 )
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
+from discopop_library.StatusReporting.console import supports_redrawing
 
 PROGRESS_PREFIX = "@@AT_PROGRESS "
 
@@ -115,7 +117,10 @@ class ProgressReporter:
     def _emit(self, obj: Dict[str, Any]) -> None:
         obj.setdefault("config", self.configuration)
         line = json.dumps(obj, sort_keys=True)
-        print(PROGRESS_PREFIX + line, flush=True)
+        # for a program that reads the output (the GUI); on an interactive console the lines would tear the progress
+        # bars apart, and the stages are printed as text
+        if not supports_redrawing(sys.stdout):
+            print(PROGRESS_PREFIX + line, flush=True)
         if self._fh is not None:
             self._fh.write(line + "\n")
             self._fh.flush()

@@ -95,7 +95,7 @@ The tuner does not modify your sources and, by default, keeps no code copy. Resu
 | `compile_results.json` | With `--compile-only`: whether each configuration compiles |
 | `ceiling_search.json` | With `-A 7`: candidates, exclusions with reasons, accepted set, warnings, budget and stop reason |
 
-Further files are `.discopop/measurements.csv` and `.discopop/dp_autotuner_statistics.dot` / `.svg`. On the console, the tuner prints its stages (see below), `@@AT_PROGRESS` event lines and a summary with the selected suggestions, the speedup, the parallel efficiency and the optimization time. The summary names the copy of the project that contains the best configuration; this copy only exists if you pass `--skip-cleanup`, otherwise it is deleted when the tuner exits.
+Further files are `.discopop/measurements.csv` and `.discopop/dp_autotuner_statistics.dot` / `.svg`. On the console, the tuner prints its stages (see below) and a summary with the selected suggestions, the speedup, the parallel efficiency and the optimization time. The summary names the copy of the project that contains the best configuration; this copy only exists if you pass `--skip-cleanup`, otherwise it is deleted when the tuner exits.
 
 ### Stages
 A search consists of *stages*, and a stage of *jobs*. A job is one candidate: its patches are applied, it is built, run and validated. The jobs of a stage do not depend on each other; the next stage starts when all of them have ended. `-A 0` has three stages:
@@ -110,7 +110,7 @@ Stage 2 finished: 1 valid, 1 failed, 1 not applied (1.1 s)
 Stage 3: Best combination: 0: valid, 0.4131 s (0.6 s)
 ```
 
-In an interactive console, a progress bar replaces the lines of the jobs. `progress.jsonl` records the stages and every state of their jobs (events `stage_started`, `job_state`, `stage_finished`).
+In an interactive console, a progress bar replaces the lines of the jobs. If the output goes to a file or a program instead, it also contains the events of `progress.jsonl` as `@@AT_PROGRESS` lines. `progress.jsonl` records the stages and every state of their jobs (events `stage_started`, `job_state`, `stage_finished`).
 
 The stages of the other algorithms:
 

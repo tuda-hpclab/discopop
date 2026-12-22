@@ -107,9 +107,10 @@ The [autotuner](../tools/Autotuner.md) applies suggestions to project copies, me
 ```
 
 ```text
-@@AT_PROGRESS {"config": "tiny", "event": "baseline", "runtime": 0.0036, "thread_count": 2, "valid": true}
-@@AT_PROGRESS {"config": "tiny", "event": "measurement", "index": 2, "speedup": 0.5955, "suggestions": [0], ...}
-@@AT_PROGRESS {"config": "tiny", "event": "measurement", "index": 3, "speedup": 0.6128, "suggestions": [1], ...}
+Stage 1: Reference: no suggestions: valid, 0.0036 s (0.4 s)
+Stage 2: Measuring suggestions (2 jobs)
+Stage 2 finished: 2 valid (0.9 s)
+Stage 3: Best combination: 1: valid, 0.0058 s (0.4 s)
 ##############################
 Applied suggestions: [1]
 Speedup:  0.617

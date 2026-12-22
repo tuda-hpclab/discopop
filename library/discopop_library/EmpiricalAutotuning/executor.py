@@ -245,7 +245,10 @@ class Executor(ABC):
             on_result(result)
 
         cancelled = True
-        bar = search_bar(total=total, desc=stage.name, leave=not single)
+        # the bar of a single job only says what is running
+        bar = search_bar(
+            total=total, desc=stage.name + (" (" + _title(stage.jobs[0]) + ")" if single else ""), leave=not single
+        )
         try:
             self._run_jobs(stage, job_state, job_ended)
             cancelled = False
@@ -315,8 +318,12 @@ def _print(text: str) -> None:
     sys.stdout.flush()
 
 
+def _title(job: Job) -> str:
+    return ", ".join(str(s) for s in job.suggestions) or "no suggestions"
+
+
 def _describe(result: JobResult) -> str:
-    text = ", ".join(str(s) for s in result.job.suggestions) or "no suggestions"
+    text = _title(result.job)
     if result.job.kind == JobKind.CHECK and result.valid:
         return text + ": correct"
     text += ": " + result.state.replace("_", " ")
