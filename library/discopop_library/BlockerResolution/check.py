@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 
@@ -82,6 +83,9 @@ class Budget:
     retries: int = 2
     # calls without an answer allowed per suggestion; they do not use up the budget above
     agent_error_retries: int = 2
+    # seconds before the first call after one without an answer, doubled for each further one: a rate limit or an
+    # overloaded model needs time, not the next call
+    agent_error_delay: float = 0.0
 
 
 @dataclass
@@ -94,6 +98,8 @@ class CheckOptions:
     mode: str = DEFAULT_MODE
     # whether the agents can query DiscoPoP's data (the MCP server, see discopop_tools)
     discopop_tools: bool = False
+    # set when the run ends early: no further agent call starts (CheckCancelled)
+    cancel: threading.Event = field(default_factory=threading.Event)
 
 
 @dataclass
@@ -168,6 +174,10 @@ class _Unreachable(Exception):
     pass
 
 
+class CheckCancelled(Exception):
+    """the run ended while the suggestion was checked: there is no outcome"""
+
+
 class _Conversation:
     """the calls of one role, with the transcripts, the allowance for calls without an answer and the check that the
     project itself did not change"""
@@ -180,6 +190,7 @@ class _Conversation:
         artifacts: Optional[str],
         role: str,
         guard: Optional[Callable[[], None]],
+        cancel: threading.Event,
     ) -> None:
         self.agent = agent
         self.outcome = outcome
@@ -187,13 +198,19 @@ class _Conversation:
         self.artifacts = artifacts
         self.role = role
         self.guard = guard
+        self.cancel = cancel
 
     def ask(self, prompt: str, session: Optional[str], workdir: str, name: str) -> AgentReply:
         while True:
+            if self.cancel.is_set():
+                raise CheckCancelled()
             self.outcome.calls += 1
             self._write(name + "_prompt.txt", prompt)
             logger.debug("Prompt " + name + ":\n" + prompt)
             reply = self.agent(prompt, session, workdir)
+            if self.cancel.is_set():
+                # the agent may have been stopped with the run: what it returned is no answer to judge
+                raise CheckCancelled()
             if self.guard is not None:
                 # raises ProjectChanged, which ends the whole run
                 self.guard()
@@ -215,6 +232,8 @@ class _Conversation:
             self.outcome.unanswered += 1
             if self.outcome.unanswered > self.budget.agent_error_retries:
                 raise _Unreachable(reply.failure)
+            # ends at once if the run does; the loop then raises
+            self.cancel.wait(self.budget.agent_error_delay * 2 ** (self.outcome.unanswered - 1))
 
     def _write(self, name: str, text: str) -> None:
         if self.artifacts is None:
@@ -358,7 +377,7 @@ def check_suggestion(
     complete answer: anything else is a rejection or a failure."""
     options = options or CheckOptions()
     outcome = Outcome(pattern_id=suggestion.pattern_id, state=STATE_FAILED, checked_mode=options.mode)
-    conversation = _Conversation(agent, outcome, budget, artifacts, "check", guard)
+    conversation = _Conversation(agent, outcome, budget, artifacts, "check", guard, options.cancel)
     known_files = [files.display_path(i) for i in sorted(files.file_mapping)]
     required_files, unreadable_files = blocker_files(suggestion, files)
     if unreadable_files:
@@ -515,7 +534,7 @@ def _review(
         outcome.state = STATE_APPROVED
         outcome.verification = VERIFICATION_STATIC
         return outcome
-    conversation = _Conversation(reviewer, outcome, budget, artifacts, "review", guard)
+    conversation = _Conversation(reviewer, outcome, budget, artifacts, "review", guard, options.cancel)
     message = review_prompt(
         suggestion,
         outcome.patch,

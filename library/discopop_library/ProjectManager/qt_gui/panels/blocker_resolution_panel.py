@@ -16,7 +16,7 @@ assumption it rests on. "Withdraw" takes it back.
 """
 
 import queue
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QColor
@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from discopop_library.BlockerResolution.BlockerResolutionArguments import DEFAULT_AGENT_JOBS
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.ProjectManager.plots.data import split_progress_events
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
@@ -186,6 +187,9 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self._used_approvals = True
         # the number of suggestions the running check announced
         self._total = 0
+        # the suggestions being checked right now, and how many are finished
+        self._active: Set[int] = set()
+        self._done = 0
 
         self.console = self.make_console()
         self.run_button = widgets.RunStopButton(RUN_TEXT, self._run, self._stop)
@@ -333,9 +337,18 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self.retries_spin.setValue(2)
         self.prompts_spin.valueChanged.connect(lambda _value: self._update_budget())
         self.retries_spin.valueChanged.connect(lambda _value: self._update_budget())
+        self.jobs_spin = QSpinBox()
+        self.jobs_spin.setRange(0, 64)
+        self.jobs_spin.setSpecialValueText("all")
+        self.jobs_spin.setValue(DEFAULT_AGENT_JOBS)
         self.log_level_combo = widgets.log_level_selector("WARNING")
 
         section = widgets.FormSection()
+        section.add_row(
+            "Parallel agents:",
+            self.jobs_spin,
+            "Suggestions checked at the same time. More finish sooner, but reach the rate limits of the model sooner.",
+        )
         section.add_row("Agent timeout (s):", self.timeout_spin)
         budget_hint = section.add_row(
             "Prompts / retries:",
@@ -356,10 +369,10 @@ class BlockerResolutionPanel(LlmAgentPanel):
         budget_hint.setToolTip(BUDGET_TOOLTIP)
         section.add_row("Log level:", self.log_level_combo)
         self._advanced = widgets.CollapsibleSection(
-            "Advanced", section, summary="agent timeout, prompts, retries, log level"
+            "Advanced", section, summary="parallel agents, agent timeout, prompts, retries, log level"
         )
         self._advanced.set_summary_provider(self._advanced_summary)
-        for spin in (self.timeout_spin, self.prompts_spin, self.retries_spin):
+        for spin in (self.jobs_spin, self.timeout_spin, self.prompts_spin, self.retries_spin):
             spin.valueChanged.connect(lambda _value: self._advanced.refresh_summary())
         self.log_level_combo.currentTextChanged.connect(lambda _text: self._advanced.refresh_summary())
 
@@ -560,6 +573,8 @@ class BlockerResolutionPanel(LlmAgentPanel):
         self._show_skipped()
         self._stale = False
         self._total = 0
+        self._active = set()
+        self._done = 0
         self._refresh_table()
         self.header.chip.set_status(widgets.CHIP_BUSY, "Starting…")
 
@@ -591,6 +606,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
             prompts=self.prompts_spin.value(),
             retries=self.retries_spin.value(),
             agent_timeout=self.timeout_spin.value(),
+            agent_jobs=self.jobs_spin.value(),
             log_level=self.log_level_combo.currentText(),
             backend=self.backend_combo.currentText(),
             model=self.model_combo.currentText().strip(),
@@ -630,6 +646,8 @@ class BlockerResolutionPanel(LlmAgentPanel):
 
     def _advanced_summary(self) -> str:
         parts = []
+        if self.jobs_spin.value() != DEFAULT_AGENT_JOBS:
+            parts.append(f"{self.jobs_spin.text()} parallel agents")
         if self.timeout_spin.value() != 600:
             parts.append(f"timeout {self.timeout_spin.value()} s")
         if self.prompts_spin.value() != 2:
@@ -638,7 +656,7 @@ class BlockerResolutionPanel(LlmAgentPanel):
             parts.append(f"{self.retries_spin.value()} retries")
         if self.log_level_combo.currentText() != "WARNING":
             parts.append("log level " + self.log_level_combo.currentText())
-        return ", ".join(parts) if parts else "agent timeout, prompts, retries, log level (defaults)"
+        return ", ".join(parts) if parts else "parallel agents, agent timeout, prompts, retries, log level (defaults)"
 
     def _update_mode_hint(self) -> None:
         """the run button needs a mode; the caption says which one every loop is checked in"""
@@ -662,6 +680,9 @@ class BlockerResolutionPanel(LlmAgentPanel):
         else:
             self.console.append_text("  Backend: " + request.backend + "\n")
             self.console.append_text("  Model: " + (request.model or "(default)") + "\n")
+        self.console.append_text(
+            "  Parallel agents: " + (str(request.agent_jobs) if request.agent_jobs else "all") + "\n"
+        )
         self.console.append_text("  Review: " + ("on" if request.review else "off") + "\n")
         widest = request.modes[-1]
         self.console.append_text("  Mode: " + widest + " (" + MODE_DESCRIPTIONS[widest] + ")")
@@ -704,10 +725,17 @@ class BlockerResolutionPanel(LlmAgentPanel):
         kind = str(event.get("event") or "")
         if kind == "start":
             self._total = len(event.get("suggestions") or [])
+            self._active = set()
+            self._done = 0
+        elif kind == "check":
+            self._active.add(int(event["pattern_id"]))
         elif kind in ("done", "skipped_by_hotspot"):
             # results.json is written before the event: it holds the whole record
             self._load_results_from_file()
-        for text, tone in view.progress_summary(event, self._total):
+            if kind == "done":
+                self._active.discard(int(event["pattern_id"]))
+                self._done += 1
+        for text, tone in view.progress_summary(event, self._total, sorted(self._active), self._done):
             self._set_summary(text, tone)
 
     def _stop(self) -> None:

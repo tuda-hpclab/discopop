@@ -9,11 +9,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import json
 import logging
 import os
+import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from discopop_library.PatchRepair import llm_backends, llm_config
@@ -27,6 +29,7 @@ from discopop_library.BlockerResolution.check import (
     Agent,
     AgentReply,
     Budget,
+    CheckCancelled,
     CheckOptions,
     Outcome,
     check_suggestion,
@@ -41,6 +44,7 @@ from discopop_library.BlockerResolution.facts import SourceFiles
 from discopop_library.BlockerResolution.publish import publish_approved
 from discopop_library.BlockerResolution.results import Results
 from discopop_library.BlockerResolution.workspace import ProjectChanged, ProjectGuard
+from discopop_library.BlockerResolution.workers import Emit, run_jobs
 from discopop_library.BlockerResolution.unsure import (
     UNSURE_SUGGESTIONS_FILE,
     Fingerprint,
@@ -51,6 +55,9 @@ from discopop_library.BlockerResolution.unsure import (
 )
 
 logger = logging.getLogger("BlockerResolution")
+
+# seconds before a call is repeated that got no answer, doubled each time (Budget.agent_error_delay)
+AGENT_ERROR_DELAY = 5.0
 
 
 # What the agent may do, switched on its command line, not only asked for in the prompt: read and edit files in its
@@ -94,23 +101,34 @@ class BackendAgent:
     """an agent which drives the backend of a profile in the directory it is given"""
 
     def __init__(
-        self, profile: Dict[str, Any], timeout: float, mode: str, tools: Optional[DiscoPoPTools] = None
+        self,
+        profile: Dict[str, Any],
+        timeout: float,
+        mode: str,
+        tools: Optional[DiscoPoPTools] = None,
+        cancel: Optional[threading.Event] = None,
     ) -> None:
         self.profile = restricted(profile, mode, tools)
         self.module = llm_backends.for_profile(self.profile)
         self.timeout = timeout
+        # stops a running call, whose reply is then no answer
+        self.cancel = cancel
 
     def __call__(self, prompt: str, session: Optional[str], workdir: str) -> AgentReply:
         new_session = None if session else self.module.new_session_id()
-        invocation = llm_backends.run_agent(
-            self.module,
-            self.profile,
-            prompt,
-            cwd=workdir,
-            timeout=self.timeout,
-            session=session,
-            new_session=new_session,
-        )
+        try:
+            invocation = llm_backends.run_agent(
+                self.module,
+                self.profile,
+                prompt,
+                cwd=workdir,
+                timeout=self.timeout,
+                session=session,
+                new_session=new_session,
+                cancel=self.cancel,
+            )
+        except llm_backends.Cancelled:
+            raise CheckCancelled()
         return AgentReply(
             text=invocation.text,
             answered=invocation.ok,
@@ -150,7 +168,7 @@ def _check_in_modes(
     modes: List[str],
     check: Callable[[str, str], Outcome],
     transcripts: str,
-    results: Results,
+    emit: Emit,
 ) -> Outcome:
     """Checks the suggestion in each mode in turn until one approves it; the outcome of the last mode tried, with the
     history of all of them in ``levels`` and their calls summed up. A failure (no usable answer, the agent
@@ -160,7 +178,7 @@ def _check_in_modes(
     calls = unanswered = tool_calls = 0
     for mode in modes:
         if len(modes) > 1:
-            results.progress("mode", pattern_id=suggestion.pattern_id, mode=mode)
+            emit("mode", pattern_id=suggestion.pattern_id, mode=mode)
         # one transcript directory per mode, so that the attempts of the modes do not overwrite each other
         outcome = check(mode, os.path.join(transcripts, mode) if len(modes) > 1 else transcripts)
         calls += outcome.calls
@@ -258,11 +276,14 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
     # the selected modes, strictest first; the widest one is the mode of the run (BlockerResolutionArguments)
     selected_modes: Tuple[str, ...] = tuple(arguments.modes or ())
     run_mode = selected_modes[-1]
+    # set when the run ends, also early: the checks still running stop their agents
+    cancel = threading.Event()
     options = CheckOptions(
         ignore=load_fingerprint_ignore(os.path.join(dot, "project")),
         prompt_dir=arguments.effective_prompt_dir,
         mode=run_mode,
         discopop_tools=tools is not None,
+        cancel=cancel,
     )
     # the hot loops are checked in the strictest mode first: an approval with identical results is worth more calls
     # than one that changes them. Without hotspot results every loop counts as hot, so nothing climbs then.
@@ -276,6 +297,7 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
         "run_modes": list(selected_modes),
         "escalate_yes": escalate,
         "discopop_tools": tools_state,
+        "agent_jobs": arguments.agent_jobs,
         # which templates were used: a project can replace them (prompt_store)
         "prompts": prompt_info(options.prompt_dir),
     }
@@ -290,9 +312,9 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
         run_info["model"] = profile.get("model")
 
         def agent_factory(mode: str) -> Agent:
-            return BackendAgent(profile, arguments.agent_timeout, mode, tools)
+            return BackendAgent(profile, arguments.agent_timeout, mode, tools, cancel)
 
-    budget = Budget(arguments.prompts, arguments.retries, arguments.agent_error_retries)
+    budget = Budget(arguments.prompts, arguments.retries, arguments.agent_error_retries, AGENT_ERROR_DELAY)
     results = Results(
         arguments.blocker_resolution_path, Fingerprint.of(os.path.join(dot, UNSURE_SUGGESTIONS_FILE)), run_info
     )
@@ -321,15 +343,17 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
         approved_ids: List[int] = []
         results.progress("start", suggestions=[s.pattern_id for s in suggestions])
         groups = group_duplicates(suggestions)
-        for group in groups:
+
+        def judge(group: List[UnsureSuggestion], emit: Emit) -> Outcome:
+            """checks one group; in a worker thread if several are checked at once, so it only writes transcripts"""
             suggestion = group[0]
-            results.progress("check", pattern_id=suggestion.pattern_id)
+            emit("check", pattern_id=suggestion.pattern_id)
             results.clear_transcripts(suggestion.pattern_id)
             modes = (
                 list(selected_modes) if escalate and classes.get(suggestion.pattern_id) == hotspots.YES else [run_mode]
             )
             try:
-                outcome = _check_in_modes(
+                return _check_in_modes(
                     suggestion,
                     modes,
                     lambda mode, artifacts: check_suggestion(
@@ -344,35 +368,40 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
                         dataclasses.replace(options, mode=mode),
                     ),
                     results.transcripts_dir(suggestion.pattern_id),
-                    results,
+                    emit,
                 )
-            except ProjectChanged:
+            except (ProjectChanged, CheckCancelled):
                 raise
             except Exception as error:  # noqa: BLE001 - one suggestion must not end the run
                 logger.exception("checking suggestion " + str(suggestion.pattern_id) + " failed")
-                outcome = Outcome(suggestion.pattern_id, STATE_FAILED, reason="internal error: " + str(error))
-            if outcome.discopop_tools_failed and run_info["discopop_tools"] == "on":
-                # the backend reported that the server did not start: recorded for this and the following results
-                run_info["discopop_tools"] = "failed"
-                message = "DiscoPoP's MCP server failed to start: the agents worked without DiscoPoP's data."
-                logger.warning(message)
-                print(message)
-            # the other members of the group are shown the same facts: the verdict holds for them, without calls
-            for member in group:
-                if member is not suggestion:
-                    results.progress("check", pattern_id=member.pattern_id, checked_with=suggestion.pattern_id)
-                    results.clear_transcripts(member.pattern_id)
-                member_outcome = outcome if member is suggestion else _shared_outcome(outcome, member.pattern_id)
-                results.record(
-                    member,
-                    member_outcome,
-                    classes.get(member.pattern_id),
-                    checked_with=None if member is suggestion else suggestion.pattern_id,
-                )
-                counts[outcome.state] = counts.get(outcome.state, 0) + 1
-                if outcome.state == STATE_APPROVED:
-                    approved_ids.append(member.pattern_id)
-                results.progress("done", pattern_id=member.pattern_id, state=outcome.state, reason=outcome.reason)
+                return Outcome(suggestion.pattern_id, STATE_FAILED, reason="internal error: " + str(error))
+
+        # closed before the results: no check runs anymore then
+        with contextlib.closing(run_jobs(groups, judge, arguments.agent_jobs, results.progress, cancel)) as finished:
+            for group, outcome in finished:
+                suggestion = group[0]
+                if outcome.discopop_tools_failed and run_info["discopop_tools"] == "on":
+                    # the backend reported that the server did not start: recorded for this and the following results
+                    run_info["discopop_tools"] = "failed"
+                    message = "DiscoPoP's MCP server failed to start: the agents worked without DiscoPoP's data."
+                    logger.warning(message)
+                    print(message)
+                # the other members of the group are shown the same facts: the verdict holds for them, without calls
+                for member in group:
+                    if member is not suggestion:
+                        results.progress("check", pattern_id=member.pattern_id, checked_with=suggestion.pattern_id)
+                        results.clear_transcripts(member.pattern_id)
+                    member_outcome = outcome if member is suggestion else _shared_outcome(outcome, member.pattern_id)
+                    results.record(
+                        member,
+                        member_outcome,
+                        classes.get(member.pattern_id),
+                        checked_with=None if member is suggestion else suggestion.pattern_id,
+                    )
+                    counts[outcome.state] = counts.get(outcome.state, 0) + 1
+                    if outcome.state == STATE_APPROVED:
+                        approved_ids.append(member.pattern_id)
+                    results.progress("done", pattern_id=member.pattern_id, state=outcome.state, reason=outcome.reason)
         results.progress("end", counts=counts)
     except ProjectChanged as error:
         results.progress("aborted", reason=str(error))
@@ -398,7 +427,7 @@ def run(arguments: BlockerResolutionArguments, agent_factory: Optional[AgentFact
     if arguments.use_approved and approved_ids:
         # approvals are used unless the user withdraws them (also those of a run without a review): the assumption
         # each rests on is in the marker file
-        published = publish_approved(dot, approved_ids)
+        published = publish_approved(dot, sorted(approved_ids))
         print(
             "In use: "
             + (", ".join(map(str, published.published)) or "nothing")
