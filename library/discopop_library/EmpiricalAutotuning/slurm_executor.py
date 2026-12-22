@@ -55,7 +55,6 @@ from discopop_library.EmpiricalAutotuning.output.progress import get_active_repo
 from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError, submit_array
 from discopop_library.GlobalLogger.setup import setup_logger
 from discopop_library.ProjectManager.configurations.builds import builds_dir_of
-from discopop_library.ProjectManager.configurations.copying import project_copy_path_of
 from discopop_library.ProjectManager.configurations.execution import merge_execution_records
 
 logger = logging.getLogger("Autotuner")
@@ -150,7 +149,7 @@ class SlurmExecutor(Executor):
             self._run_phase(executed, True, self._arguments, on_state, ended)
         finally:
             for work in open_works.values():
-                self._delete_copy(work)
+                self._delete_copy(work.job, work.copy_id)
 
     def _run_phase(
         self,
@@ -171,11 +170,15 @@ class SlurmExecutor(Executor):
                 + " candidate(s) (a node failure, or the time or memory limit of the Slurm job). They are "
                 "submitted once more. Logs: " + str(self._directory)
             )
-            # the first attempt may have deleted or damaged the copy
+            # built anew: the first attempt may have deleted or damaged the copies
+            for work in missing:
+                self._delete_copy(work.job, work.copy_id)
             again = [replace(work, built_copy=None) for work in missing]
             missing = self._run_array(again, exclusive, arguments, "_again", on_state, on_result)
         if not missing:
             return
+        for work in missing:
+            self._delete_copy(work.job, work.copy_id)
         self._keep_directory = True
         problem = (
             str(len(missing))
@@ -338,15 +341,6 @@ class SlurmExecutor(Executor):
                 cancelled = array.cancel()
             time.sleep(POLL_SECONDS)
         logger.error("The Slurm job may still be there; check with: squeue -j" + array.job_id)
-
-    def _delete_copy(self, work: Work) -> None:
-        """Delete the copy of the project a job without a result may have left behind."""
-        arguments, job = self._arguments, work.job
-        if arguments.skip_cleanup:
-            return
-        configuration = job.configuration or arguments.configuration
-        path = project_copy_path_of(arguments.project_path, configuration, job.settings, work.copy_id)
-        shutil.rmtree(path, ignore_errors=True)
 
     def _check_node(self, outcome: NodeResult, exclusive: bool) -> None:
         if self._cpu is None:

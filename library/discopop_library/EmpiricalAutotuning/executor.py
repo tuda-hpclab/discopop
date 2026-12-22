@@ -45,6 +45,7 @@ from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry, get_active_reporter
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
 from discopop_library.ProjectManager.configurations.builds import BuildInUseError, BuildKey, delete_kept_tree
+from discopop_library.ProjectManager.configurations.copying import project_copy_path_of
 from discopop_library.StatusReporting.console import supports_redrawing
 
 if TYPE_CHECKING:
@@ -339,6 +340,14 @@ class Executor(ABC):
         if build is not None and not self._arguments.skip_cleanup and os.path.isdir(build.root_path):
             delete_tree(build)
 
+    def _delete_copy(self, job: Job, copy_id: int) -> None:
+        """Delete the copy of the project that ``job`` left behind if the process executing it was ended."""
+        arguments = self._arguments
+        if not arguments.skip_cleanup:
+            configuration = job.configuration or arguments.configuration
+            path = project_copy_path_of(arguments.project_path, configuration, job.settings, copy_id)
+            shutil.rmtree(path, ignore_errors=True)
+
     def close(self) -> None:
         """Release what the executor kept for further stages."""
         for key in self._extra_trees:
@@ -398,9 +407,15 @@ class LocalExecutor(Executor):
         packages = [deque(package) for package in packages_of(len(stage.jobs), self._arguments.local_workers)]
         # index of a job -> its slot and the result of its build
         built: Dict[int, Tuple[int, Optional[JobResult]]] = {}
+        unfinished = set(range(len(stage.jobs)))
+
+        def ended(index: int, result: JobResult) -> None:
+            unfinished.remove(index)
+            on_result(index, result)
+
         try:
             while any(packages):
-                self._build(stage, packages, copy_ids, built, on_state, on_result)
+                self._build(stage, packages, copy_ids, built, on_state, ended)
                 for index in sorted(built):
                     slot, build = built[index]
                     # a kept tree is found to be current, a copy is used as it is; without a build (its worker died)
@@ -417,10 +432,10 @@ class LocalExecutor(Executor):
                         None if build is None or build.in_kept_tree else build.root_path,
                     )
                     del built[index]
-                    on_result(index, result)
+                    ended(index, result)
         finally:
-            for _, build in built.values():
-                self._discard(build)
+            for index in unfinished:
+                self._delete_copy(stage.jobs[index], copy_ids[index])
 
     def _build(
         self,
@@ -476,9 +491,6 @@ class LocalExecutor(Executor):
             self._workers = None
             workers.cancel()
             workers.close()
-            for future in pending:
-                if future.done() and future.exception() is None:
-                    self._discard(future.result())
             raise
         if broken:
             self._workers = None

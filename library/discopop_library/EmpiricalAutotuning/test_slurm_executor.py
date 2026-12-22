@@ -165,9 +165,11 @@ def test_a_copy_is_left_to_a_caller_who_asked_for_it(project: Path, shared_build
     assert failed.state == "failed" and Path(failed.root_path).is_dir()
 
 
-@pytest.mark.parametrize("shared_builds", [True, False])
-def test_what_a_killed_package_did_not_do_is_submitted_again(project: Path, cluster: Path, shared_builds: bool) -> None:
-    (cluster / "kill").touch()
+@pytest.mark.parametrize("shared_builds, phase", [(True, "build"), (True, "run"), (False, "run")])
+def test_what_a_killed_package_did_not_do_is_submitted_again(
+    project: Path, cluster: Path, shared_builds: bool, phase: str
+) -> None:
+    (cluster / "kill").write_text("_" + phase + "/")
     results = _run(_executor(project, shared_builds=shared_builds), Stage("s", jobs(JobKind.MEASURE)))
     assert [result.state for result in results] == ["valid", "valid", "failed", "valid", "valid"]
     assert len(_calls(cluster)) == (3 if shared_builds else 2)
@@ -184,6 +186,23 @@ def test_jobs_that_get_lost_twice_have_a_result(
     # a build without a verdict must not look like one that failed
     with pytest.raises(slurm.SlurmError):
         _run(_executor(project, compile_only=True), Stage("s", jobs(JobKind.COMPILE)))
+
+
+def test_the_copies_of_built_candidates_that_never_ran_are_deleted(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executor = _executor(project)
+    submit = slurm.submit_array
+
+    def submit_only_builds(script: str, *arguments: Any) -> slurm.JobArray:
+        if "_run" in script:
+            Path(script).write_text("exit 1")
+        return submit(script, *arguments)
+
+    monkeypatch.setattr(slurm_executor, "submit_array", submit_only_builds)
+    results = _run(executor, Stage("s", jobs(JobKind.MEASURE)))
+    assert [result.state for result in results] == ["lost", "lost", "failed", "lost", "lost"]
+    assert left_over(project) == []
 
 
 def test_an_unanswered_question_is_no_answer(project: Path, cluster: Path) -> None:

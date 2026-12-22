@@ -11,7 +11,8 @@ directory for its state. Jobs are processes of this computer, started with anoth
 in the order of the array and no more at a time than allowed; an ended job is not known any more.
 
 Files in the directory change what it does: ``pending`` (nothing starts), ``refuse`` (sbatch fails), ``mute`` (squeue
-fails), ``kill`` (the first job is killed after its first result, once), ``slow_submit`` (sbatch needs a second).
+fails), ``slow_submit`` (sbatch needs a second to answer), ``kill`` (the first job of the array whose directory contains
+the text of this file is killed after its first result, once).
 """
 
 import json
@@ -68,8 +69,9 @@ def schedule(arguments: List[str]) -> None:
                     env={**os.environ, "SLURM_ARRAY_TASK_ID": str(task)},
                     start_new_session=True,
                 )
-            if (STATE / "kill").exists():
-                (STATE / "kill").unlink()
+            kill = STATE / "kill"
+            if kill.exists() and kill.read_text() in script:
+                kill.unlink()
                 while not list(Path(script).parent.glob("result_*")):
                     time.sleep(0.01)
                 os.killpg(running[task].pid, signal.SIGKILL)

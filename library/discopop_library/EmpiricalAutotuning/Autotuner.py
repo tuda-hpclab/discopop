@@ -44,6 +44,7 @@ from discopop_library.EmpiricalAutotuning.optimization.parallel_region_combinati
 )
 from discopop_library.EmpiricalAutotuning.executor import (
     Executor,
+    JobResult,
     LocalExecutor,
     Stage,
     candidate_job,
@@ -454,9 +455,17 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
         )
         for stat_entry in ranked:
             if len(stat_entry[0]) != 0 and stat_entry[2] == 0 and stat_entry[3] and stat_entry[4]:
-                best = executor.run(
-                    Stage("Best combination", [candidate_job(arguments, stat_entry[0], timeout_after)])
-                )[0]
+                job = candidate_job(arguments, stat_entry[0], timeout_after)
+                in_kept_tree = reference_configuration.kept_key is not None
+                # what the search measured: the result if it is not measured again
+                measured = JobResult(job, ExecutionResult(stat_entry[1], 0, True, True), stat_entry[5], in_kept_tree)
+                try:
+                    best = executor.run(Stage("Best combination", [job]))[0]
+                except KeyboardInterrupt:
+                    print("Interrupted: the result is the measurement of the search.")
+                    best = measured
+                if best.lost:
+                    best = measured
                 if best.execution.application_failed:
                     # re-applying the winning combination failed, so the code measured would have been the unmodified
                     # one; reporting it as the result would claim a parallelization that is not in the code
@@ -522,7 +531,9 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
     else:
         print("##############################")
         if best_suggestion_configuration[1].kept_key is None:
-            print("Best configuration located at: " + best_suggestion_configuration[1].root_path)
+            # a copy is deleted after its run unless --skip-cleanup is given
+            if os.path.isdir(best_suggestion_configuration[1].root_path):
+                print("Best configuration located at: " + best_suggestion_configuration[1].root_path)
         else:
             # the kept build tree held every candidate in turn; it does not keep the best one
             print("Best configuration measured in the build tree: " + best_suggestion_configuration[1].root_path)
