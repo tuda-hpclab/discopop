@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import signal  # noqa: F401  used by the commented-out code
 import logging
+import resource
 import sys
+import time
 from typing import (
     Any,
     Collection,
@@ -4593,6 +4595,9 @@ class TaskGraph(object):  # type: ignore[misc]
         #        lookup_cache[cache_key] = contexts
         return contexts
 
+    # seconds between the progress messages of the insertion of the data dependencies
+    _PROGRESS_INTERVAL = 60.0
+
     def __insert_data_dependencies_from_files(
         self, dynamic_dependency_file: Optional[str], static_dependency_file: Optional[str]
     ) -> None:
@@ -4743,6 +4748,25 @@ class TaskGraph(object):  # type: ignore[misc]
                 iteration_ancestors_cache[ctx] = cached
             return cached
 
+        # progress, logged every _PROGRESS_INTERVAL seconds and at the end: records (one per pair of ends with their
+        # states), the pairs of contexts they are registered between (times their variables) and the record with
+        # the most pairs, which shows where a run spends its time and memory
+        progress_counts = {"records": 0, "pairs": 0, "registrations": 0}
+        largest_record: Tuple[int, str] = (0, "none")
+        next_report = time.monotonic() + self._PROGRESS_INTERVAL
+
+        def report_progress(position: str) -> None:
+            logger.info(
+                "Inserting data dependencies: %s; %d records, %d context pairs, %d registrations at most; "
+                "largest record %s; peak memory %.1f GB",
+                position,
+                progress_counts["records"],
+                progress_counts["pairs"],
+                progress_counts["registrations"],
+                largest_record[1],
+                resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2,
+            )
+
         for dep_type, dep_type_deps in progress(dependencies.items(), desc="Dependency types"):
             is_static_dep_type = dep_type.startswith("STAT_")
             # remove the DYN_ or STAT_ prefix from dep_type to get the actual dependency type
@@ -4754,8 +4778,8 @@ class TaskGraph(object):  # type: ignore[misc]
             if dep_type_enum_obj == DepType.WAW or dep_type_enum_obj == DepType.INIT:
                 continue
 
-            for source_location, source_location_deps in progress(
-                dep_type_deps.items(), desc="Source locations", leave=False
+            for location_index, (source_location, source_location_deps) in enumerate(
+                progress(dep_type_deps.items(), desc="Source locations", leave=False)
             ):
                 # The line of each end, kept on the dependency to explain the decisions based on it
                 # (see PatternDecisions). The first column of a dependency file line is the sink of
@@ -4794,6 +4818,22 @@ class TaskGraph(object):  # type: ignore[misc]
                                 context_fallback,
                             )
                             approximate_context = source_is_approximate or _is_approximate(sink_location, sink_state_id)
+                            pairs = len(source_contexts) * len(target_contexts)
+                            progress_counts["records"] += 1
+                            progress_counts["pairs"] += pairs
+                            progress_counts["registrations"] += pairs * len(var_infos)
+                            if pairs > largest_record[0]:
+                                largest_record = (
+                                    pairs,
+                                    f"{len(source_contexts)} x {len(target_contexts)} contexts, {len(var_infos)} "
+                                    f"variables: {dep_type} {source_location} (state {source_state_id}) <- "
+                                    f"{sink_location} (state {sink_state_id})",
+                                )
+                            if time.monotonic() >= next_report:
+                                next_report = time.monotonic() + self._PROGRESS_INTERVAL
+                                report_progress(
+                                    f"{dep_type}, source location {location_index + 1}/{len(dep_type_deps)}"
+                                )
                             # the variable name and the memory region depend on the entry alone,
                             # but used to be parsed again for every pair of contexts
                             parsed_var_infos: List[Tuple[str, Optional[MemoryRegion]]] = [
@@ -5031,6 +5071,7 @@ class TaskGraph(object):  # type: ignore[misc]
                                                 ),
                                             )
 
+        report_progress("done")
         if self.records_on_deleted_lines > 0:
             logger.warning(
                 "%d dynamic dependency records have an end on a line of code deleted by cutting early exits "
