@@ -4627,9 +4627,27 @@ class TaskGraph(object):  # type: ignore[misc]
                                 for var_info in var_infos:
                                     print("-----> VAR INFO: ", var_info)
 
+        step_start = time.monotonic()
+
+        def step_done(step: str, size: str) -> None:
+            """logs a step of the preparation: its time, what it built and the peak memory so far"""
+            nonlocal step_start
+            logger.info(
+                "Inserting data dependencies: %s in %.1f s (%s); peak memory %.1f GB",
+                step,
+                time.monotonic() - step_start,
+                size,
+                resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2,
+            )
+            step_start = time.monotonic()
+
         # collect data dependencies
         dependencies = self.__read_dependencies_from_files(dynamic_dependency_file, static_dependency_file)
         dependencies = self.__apply_dependency_overwrites(dependencies)
+        step_done(
+            "read the dependency files",
+            f"{sum(len(by_source) for by_source in dependencies.values())} source locations",
+        )
 
         # read instructionID to lineID mapping
         warnings.warn("TODO: update available data to use instructionIDs instead of lineIDs as the default.")
@@ -4656,6 +4674,10 @@ class TaskGraph(object):  # type: ignore[misc]
         if dynamic_dependency_file is None:
             raise ValueError("dynamic_dependency_file may not be None!")
         state_mappings_dict = self.__get_state_mappings_from_file(dynamic_dependency_file)
+        step_done(
+            "read the instruction and state mappings",
+            f"{len(mappings_dict)} instructions, {len(state_mappings_dict)} states",
+        )
 
         # build spatial index: LineID -> Set[WorkContext]
         location_to_work_contexts: Dict[str, Set[WorkContext]] = {}
@@ -4671,6 +4693,11 @@ class TaskGraph(object):  # type: ignore[misc]
                 continue
             for _held_instruction in _ctx.get_instruction_scope(self.pet):
                 location_to_work_contexts.setdefault(str(_held_instruction), set()).add(_ctx)
+        step_done(
+            "indexed the work contexts by location",
+            f"{len(location_to_work_contexts)} locations, {sum(len(c) for c in location_to_work_contexts.values())} "
+            "entries",
+        )
         # instructions of CUs the cuts deleted belong to no context: they must not fall back to a line
         for _deleted_cu in self.cus_deleted_by_early_exits | self.cus_deleted_by_exception_unwinding:
             if _deleted_cu is None:
@@ -4686,6 +4713,7 @@ class TaskGraph(object):  # type: ignore[misc]
         _state_ids_cache: Dict[Context, FrozenSet[int]] = {}
         # ends whose state no context at their location carries are mapped approximately
         context_fallback = _ContextFallback(self.__collect_all_contexts())
+        step_done("collected the contexts per state", f"{len(context_fallback.contexts_by_state)} states")
 
         # insert data dependencies into graph
         # ignores WAW dependencies, as they do not represent data flow and thus are not relevant for the TaskGraph.
@@ -4709,6 +4737,7 @@ class TaskGraph(object):  # type: ignore[misc]
         chain_cache: Dict[Context, List[Context]] = {}
         # the lines each variable is written on, for the records without states (see __blamed_loops)
         write_lines = self.__write_lines_of_variables(dependencies, mappings_dict)
+        step_done("collected the lines written per variable", f"{len(write_lines)} variables")
 
         # lines only covered by code the cuts deleted (early exits, exception unwind paths): the
         # records observed there have no context, which is reported below
