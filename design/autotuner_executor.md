@@ -200,20 +200,29 @@ N` runs `COMPILE` jobs (and `CHECK` jobs, if asked for) in N processes; `MEASURE
 autotuner, which it executes one after the other on one exclusive node:
 
 ```
-packages = ceil(jobs of the stage / jobs_per_package)
-sbatch --parsable --array=0-<packages - 1>%<max_parallel> --nodes=1 --exclusive <slurm options> run_package.sh
+sbatch --parsable --array=0-<packages - 1>[%<max_parallel>] --nodes=1 --exclusive <slurm options> run_package.sh
 ```
 
-| Jobs in the stage | Packages with `jobs_per_package` 4 | Running at a time with `max_parallel` 4 |
+The user decides how a stage is divided, by one of two options that exclude each other:
+
+- `--max-packages M` (default, 4): at most M Slurm jobs per stage, `packages = min(M, jobs)`. The jobs are divided
+  evenly, so the packages grow with the stage. Limits the number of Slurm jobs.
+- `--jobs-per-package N`: N jobs per Slurm job, `packages = ceil(jobs / N)`. The number of Slurm jobs grows with the
+  stage. Limits the length of a Slurm job, and balances different run times better. `--max-parallel P` (default 4,
+  0: no limit; only with this option) limits how many of them run at the same time.
+
+| Jobs in the stage | `--max-packages 4` | `--jobs-per-package 4` |
 |---|---|---|
-| 1 | 1 | 1 |
-| 6 | 2 (3 + 3) | up to 2 |
-| 20 | 5 | up to 4 |
-| 100 | 25 | up to 4 |
+| 1 | 1 package | 1 package |
+| 6 | 4 packages (2 + 2 + 1 + 1) | 2 packages (4 + 2) |
+| 20 | 4 packages of 5 | 5 packages of 4 |
+| 100 | 4 packages of 25 | 25 packages of 4 |
+
+The time limit (`-t`) has to cover a whole package, so with `--max-packages` it depends on the size of the stage. The
+tuner prints the number of packages and their largest size when it submits a stage.
 
 - Slurm does the distribution: it starts a package when a node is free, never needs several nodes at once, and starts
-  the next one when a package ends (`%<max_parallel>`). Small packages therefore also balance late starts and
-  different run times.
+  the next one when a package ends if their number is limited (`%<max_parallel>`).
 - A package ends when its jobs are done, so no node is ever held without work.
 - The barrier of the stage is the end of the array (`squeue`).
 
@@ -252,17 +261,19 @@ No Slurm library is needed.
 # regular PC, as today
 discopop_auto_tuner -c large -A 0
 
-# cluster, independent candidates: packages of 4, at most 4 packages at a time
-discopop_auto_tuner -c large -A 0 --executor slurm --jobs-per-package 4 --max-parallel 4 \
-    --slurm-options "-p <partition> -t 2:00:00"
+# cluster, independent candidates: at most 4 Slurm jobs per stage
+discopop_auto_tuner -c large -A 0 --executor slurm --max-packages 4 --slurm-options "-p <partition> -t 2:00:00"
+
+# cluster, independent candidates: 4 candidates per Slurm job
+discopop_auto_tuner -c large -A 0 --executor slurm --jobs-per-package 4 --slurm-options "-p <partition> -t 0:30:00"
 
 # cluster, one candidate after the other: the whole tuner as one Slurm job
 sbatch --nodes=1 --exclusive -t 8:00:00 --wrap "discopop_auto_tuner -c large -A 7 --time-budget 25000"
 ```
 
-- The existing options and result files stay as they are. New are `--executor` and, for Slurm only,
-  `--jobs-per-package`, `--max-parallel` and `--slurm-options` (passed on to `sbatch`; `--nodes=1 --exclusive` and the
-  array are set by the tuner).
+- The existing options and result files stay as they are. New are `--executor` and, for Slurm only, `--max-packages` or
+  `--jobs-per-package` (both together are an error), `--max-parallel` and `--slurm-options` (passed on to `sbatch`;
+  `--nodes=1 --exclusive` and the array are set by the tuner).
 - The console shows the stages as text: a line when a stage is entered (number, name, number of jobs), the progress
   bar of its jobs as today, and a summary at its end (`5 jobs: 3 valid, 1 invalid, 1 failed, 0:42`). In a log file
   (`sbatch`), where there is no progress bar, every finished job gets a line instead.
@@ -329,8 +340,9 @@ The right side of the Autotuning panel gets two tabs below the tiles: **Speedup*
 
 ### Choosing the execution
 The settings get **Run on**: *This computer* (default) or *Slurm cluster*, which is disabled with an explanation if
-`sbatch` is missing. For Slurm, there are fields for the options above. The GUI starts the same command as a user
-would, and *Stop* sends the same signal as Ctrl-C, on which the tuner cancels its array.
+`sbatch` is missing. For Slurm, there are fields for the options above; the two ways to divide a stage are radio
+buttons. The GUI starts the same command as a user would, and *Stop* sends the same signal as Ctrl-C, on which the
+tuner cancels its array.
 
 ## 8. What has to change below the executor
 
@@ -338,8 +350,9 @@ would, and *Stop* sends the same signal as Ctrl-C, on which the tuner cancels it
    and is kept by `tree_key`, `key_of` and the manifest. Slot 0 is today's tree, so nothing changes locally; package
    `i` of a stage uses slot `i + 1`. The packages of a stage have different slots and stages do not overlap, so no
    two nodes use a tree at the same time and no lock has to work across nodes. The first build of a package is a full
-   one, the others are incremental. The trees of the slots up to `max_parallel` stay for the next stage, the others
-   are deleted at the end of their package, so at most about `2 * max_parallel` trees exist. `close()` deletes all of
+   one, the others are incremental. The trees of the first slots (as many as packages may run at a
+   time) stay for the next stage, the others are deleted at the end of their package, so at most about twice as many
+   trees exist as packages run at a time. `close()` deletes all of
    them. This revisits decision 7 of `incremental_builds.md` (one `par` slot, no slot pool), which assumed one
    machine.
    Places that rebuild a key by hand and would lose the slot: `CodeConfiguration.apply_suggestions`, `tree_key`,
@@ -387,7 +400,8 @@ Steps 1 to 3 are useful without a cluster and do not depend on the decisions bel
 
 1. **Build trees of the packages:** a tree per package that later packages reuse (proposed), or a new copy per
    candidate (`--no-kept-build-trees`: no change of `BuildKey`, but a full build every time).
-2. **Defaults for Slurm:** `jobs_per_package` 4, `max_parallel` 4 (proposed).
+2. **Defaults for Slurm:** `--max-packages 4`; `--max-parallel 4` with `--jobs-per-package` (proposed).
 
 Decided (user, 2026-12-22): no fixed allocation for the whole run; the number of Slurm jobs follows the work of the
-stage; never several nodes at once; fixed packages of jobs instead of workers that ask for work.
+stage; never several nodes at once; fixed packages of jobs instead of workers that ask for work;
+the size or the number of the packages is configurable, one excludes the other.
