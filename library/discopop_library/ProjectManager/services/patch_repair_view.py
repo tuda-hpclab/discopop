@@ -186,6 +186,15 @@ def budget_text(prompts: int, retries: int) -> str:
     )
 
 
+def to_repair(discovery: Dict[str, Any]) -> int:
+    """how many suggestions the agent is asked about, from the "discovery" event: those that do not build"""
+    return len(set(discovery.get("failing") or []) - set(discovery.get("not_applied") or []))
+
+
+def repair_progress(done: int, total: int) -> str:
+    return "Repairing — " + str(done) + " of " + str(total) + " done..."
+
+
 def progress_summary(event: Dict[str, Any]) -> List[Tuple[str, str]]:
     """The outcome texts (text, tone) one progress event sets, in order; the last one wins."""
     kind = str(event.get("event") or "")

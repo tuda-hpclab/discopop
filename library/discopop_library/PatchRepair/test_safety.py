@@ -78,7 +78,7 @@ def _verify(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check: Any, dry_run
 
 
 def _built(built: bool) -> Any:
-    def check(arguments: Any, ids: List[int]) -> CompileReport:
+    def check(arguments: Any, ids: List[int], cancel: Any = None) -> CompileReport:
         # the candidate must be what is on disk while the tuner builds
         assert "private(i)" in (Path(arguments.patch_generator_path) / str(SUGGESTION_ID) / "0.patch").read_text()
         report = CompileReport(reference_built=True)
@@ -106,7 +106,7 @@ def test_a_dry_run_never_keeps_a_candidate(tmp_path: Path, monkeypatch: pytest.M
 def test_a_candidate_is_removed_whatever_interrupts_the_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
-    def check(arguments: Any, ids: List[int]) -> CompileReport:
+    def check(arguments: Any, ids: List[int], cancel: Any = None) -> CompileReport:
         raise error
 
     arguments = _arguments(tmp_path)

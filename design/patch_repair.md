@@ -314,6 +314,17 @@ conversation covers the whole patch set (§3.3), so a five-file suggestion costs
 the same number of agent calls as a one-file suggestion — only its prompts are
 larger. A suggestion stops early the moment a candidate set is accepted.
 
+**Parallel agents** (`workers.py`, shared with the blocker resolution; `--agent-jobs`).
+Worker threads repair one suggestion each and hand events and records to the main
+thread, which alone writes `results.json` and `progress.jsonl` and prints. Gate 6 is
+serialized by a lock held from staging the candidate until the files are put back:
+`patch_generator/`, `auto_tuner/compile_results.json` and
+`project/execution_results.json` are shared. Every build copies the project's
+`.discopop`, so nothing may be deleted there while a worker runs; the transcripts of
+an earlier run are removed before the first one starts. `--max-repairs` is counted
+under the same lock. When the run ends early, an event stops the agents and the build,
+and a repair that had already been accepted is still recorded.
+
 ### 3.6 Validating a candidate patch set
 
 A candidate set goes through six gates, cheapest first, each one against a fresh

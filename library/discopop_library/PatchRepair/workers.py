@@ -5,10 +5,10 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-"""Runs the checks of several suggestions at the same time.
+"""Works on several suggestions at the same time (patch repair, blocker resolution).
 
-A check waits for its agent almost all the time, so threads are enough. The workers only check: every progress event
-and every result is handed to the calling thread, which alone writes the results and prints."""
+The work waits for its agent almost all the time, so threads are enough. Every progress event and every result is
+handed to the calling thread, which alone writes the results and prints."""
 
 from __future__ import annotations
 
@@ -16,6 +16,10 @@ import queue
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Generator, List, Protocol, Sequence, Tuple, TypeVar
+
+# how many suggestions are worked on at the same time by default (--agent-jobs); agent calls wait for the model almost
+# all the time, and more at once mostly run into its rate limits
+DEFAULT_AGENT_JOBS = 4
 
 Item = TypeVar("Item")
 Result = TypeVar("Result")
@@ -71,7 +75,7 @@ def run_jobs(
         else:
             messages.put(lambda: [(item, result)])
 
-    executor = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="blocker_resolution")
+    executor = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="agent_job")
     try:
         for item in items:
             executor.submit(worker, item)

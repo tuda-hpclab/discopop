@@ -26,11 +26,15 @@ from dataclasses import dataclass, field
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
+import threading
+import time
 from typing import Dict, List, Optional, Sequence
 
 from discopop_library.PatchRepair.PatchRepairArguments import PatchRepairArguments
+from discopop_library.PatchRepair.llm_backends import Cancelled
 from discopop_library.ProjectManager.configurations.compile_script import COMPILE_SCRIPT_NAME
 
 logger = logging.getLogger("PatchRepair").getChild("compilation")
@@ -43,6 +47,16 @@ REFERENCE_KEY: List[int] = []
 
 # Passed as -ht when the run is restricted to explicit ids.
 ALL_HOTSPOT_TYPES = "yes,no,maybe"
+
+
+# How often a running check looks whether it was cancelled.
+CANCEL_POLL_SECONDS = 0.1
+
+# How long a cancelled autotuner may take to end by itself. A Ctrl+C in a terminal and the
+# GUI's Stop reach it directly, so it usually does; otherwise it is sent the interrupt and
+# gets INTERRUPT_SECONDS before it is killed.
+GRACE_SECONDS = 1.0
+INTERRUPT_SECONDS = 10.0
 
 
 @dataclass
@@ -88,12 +102,17 @@ def run_compile_check(
     arguments: PatchRepairArguments,
     suggestion_ids: Optional[Sequence[int]] = None,
     timeout: Optional[float] = None,
+    cancel: Optional[threading.Event] = None,
 ) -> CompileReport:
     """Build the given suggestions, each on its own, and report what compiled.
 
     ``suggestion_ids`` of ``None`` means "every suggestion the tuner would consider";
     a list restricts the run via ``--search-space``. Passing a single id is how a
     repair attempt is verified.
+
+    Only one check may run at a time: the autotuner's results, the compiler's output and
+    ``patch_generator/`` are shared. Once ``cancel`` is set, the autotuner is stopped and
+    :class:`Cancelled` is raised.
     """
     # The candidates were already selected by hotspot type (or named via --suggestions,
     # which overrides that filter), so a restricted run must not filter them again: the
@@ -128,14 +147,7 @@ def run_compile_check(
         command.extend(["--search-space", ",".join(str(sid) for sid in suggestion_ids)])
 
     logger.debug("Running compile check: " + " ".join(command))
-    result = subprocess.run(
-        command,
-        cwd=arguments.dot_dp_path,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        universal_newlines=True,
-        timeout=timeout,
-    )
+    result = _run_autotuner(command, arguments.dot_dp_path, timeout, cancel)
     if not os.path.exists(compile_results_path):
         raise CompileCheckError(
             "The compile check did not produce "
@@ -174,6 +186,52 @@ def run_compile_check(
             )
 
     return report
+
+
+def _run_autotuner(
+    command: List[str], cwd: str, timeout: Optional[float], cancel: Optional[threading.Event]
+) -> "subprocess.CompletedProcess[str]":
+    """``subprocess.run`` with the output in one text, which also ends when ``cancel`` is set."""
+    if cancel is None:
+        return subprocess.run(
+            command,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            universal_newlines=True,
+            timeout=timeout,
+        )
+    deadline = None if timeout is None else time.monotonic() + timeout
+    with subprocess.Popen(
+        command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True
+    ) as process:
+        try:
+            while True:
+                if cancel.is_set():
+                    raise Cancelled()
+                try:
+                    stdout, _ = process.communicate(timeout=CANCEL_POLL_SECONDS)
+                    return subprocess.CompletedProcess(command, process.returncode, stdout)
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout or 0.0)
+        except BaseException:
+            _stop(process)
+            raise
+
+
+def _stop(process: "subprocess.Popen[str]") -> None:
+    """End the autotuner, gently first: killed, it would leave the compiler it started running."""
+    for interrupt, seconds in ((False, GRACE_SECONDS), (True, INTERRUPT_SECONDS)):
+        if interrupt:
+            process.send_signal(signal.SIGINT)
+        try:
+            # not wait(): the autotuner may be blocked writing to the pipe
+            process.communicate(timeout=seconds)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+    process.kill()
 
 
 def read_compile_diagnostics(arguments: PatchRepairArguments) -> Dict[int, "tuple[str, str]"]:

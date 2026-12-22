@@ -389,6 +389,9 @@ def test_the_request_is_read_from_the_widgets(panel: PatchRepairPanel) -> None:
     panel.selector.set_selected_ids(["7"])
     request = panel._snapshot_request()
     assert (request.prompts, request.retries, request.agent_timeout) == (3, 1, 60)
+    assert request.agent_jobs == 4
+    panel.jobs_spin.setValue(0)
+    assert panel._snapshot_request().agent_jobs == 0 and "all parallel agents" in panel._advanced_summary()
     assert request.model == "m"
     assert request.log_level == "INFO"
     assert request.configuration == "cfg"
@@ -566,6 +569,12 @@ def test_the_discovery_event_sets_the_summary(panel: PatchRepairPanel) -> None:
     assert panel.header.chip.text().startswith("The project does not build")
     assert panel.header.chip.detail() == "Fix the build first."
     assert panel.header.chip.level == widgets.CHIP_ERROR
+
+
+def test_the_summary_counts_the_repaired_suggestions(panel: PatchRepairPanel) -> None:
+    panel._on_progress({"event": "discovery", "built": [1], "failing": [2, 3, 4], "not_applied": [4]})
+    panel._on_progress({"event": "suggestion", "suggestion_id": 3, "status": "repaired"})
+    assert panel.header.chip.text() == "Repairing — 1 of 2 done..."
 
 
 def test_the_done_event_colors_the_summary(panel: PatchRepairPanel) -> None:

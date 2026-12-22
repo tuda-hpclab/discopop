@@ -19,6 +19,7 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from discopop_library.PatchRepair import llm_backends, llm_config
+from discopop_library.PatchRepair.workers import Emit, run_jobs
 from discopop_library.PathManagement.PathManagement import load_file_mapping
 from discopop_library.ProjectManager.services.fingerprint_ignore import load_fingerprint_ignore
 from discopop_library.BlockerResolution.BlockerResolutionArguments import BlockerResolutionArguments
@@ -44,7 +45,6 @@ from discopop_library.BlockerResolution.facts import SourceFiles
 from discopop_library.BlockerResolution.publish import publish_approved
 from discopop_library.BlockerResolution.results import Results
 from discopop_library.BlockerResolution.workspace import ProjectChanged, ProjectGuard
-from discopop_library.BlockerResolution.workers import Emit, run_jobs
 from discopop_library.BlockerResolution.unsure import (
     UNSURE_SUGGESTIONS_FILE,
     Fingerprint,

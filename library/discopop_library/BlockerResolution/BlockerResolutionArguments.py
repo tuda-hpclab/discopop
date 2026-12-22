@@ -14,11 +14,9 @@ from typing import List, Optional, Tuple
 from discopop_library.ArgumentClasses.GeneralArguments import GeneralArguments
 from discopop_library.HostpotLoader.HotspotType import parse_hotspot_types
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
+from discopop_library.PatchRepair.workers import DEFAULT_AGENT_JOBS
 from discopop_library.BlockerResolution.prompt_store import custom_prompt_dir
 from discopop_library.BlockerResolution.modes import DEFAULT_MODES, MODES, ladder
-
-# agent calls wait for the model almost all the time; more at once mostly run into its rate limits
-DEFAULT_AGENT_JOBS = 4
 
 VERIFY_NONE = "none"
 VERIFY_BUILD = "build"

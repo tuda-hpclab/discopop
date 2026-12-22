@@ -91,11 +91,13 @@ def test_patch_repair_command() -> None:
     command = patch_repair_command(request, "d", "py")
     assert command[:5] == ["py", "-m", "discopop_library.PatchRepair", "--dot-dp-path", "d"]
     assert command[-7:] == ["--backend", "claude", "--model", "m", "--dry-run", "-s", "3"]
+    assert command[command.index("--agent-jobs") + 1] == "4"
     bare = patch_repair_command(PatchRepairRequest("tiny", "yes", 2, 1, 300, "INFO", "", "", False, None), "d", "py")
     assert bare[-2:] == ["--log", "INFO"]
     # a stored connection decides the backend and the model
-    stored = PatchRepairRequest("tiny", "yes", 2, 1, 300, "INFO", "claude", "m", False, None, connection="fast")
+    stored = PatchRepairRequest("tiny", "yes", 2, 1, 300, "INFO", "claude", "m", False, None, "fast", agent_jobs=0)
     command = patch_repair_command(stored, "d", "py")
+    assert command[command.index("--agent-jobs") + 1] == "0"
     assert command[-2:] == ["--connection", "fast"]
     assert "--backend" not in command and "--model" not in command
 

@@ -14,12 +14,12 @@ from argparse import ArgumentParser, Namespace
 
 from discopop_library.GlobalLogger.setup import setup_logger
 from discopop_library.BlockerResolution.BlockerResolutionArguments import (
-    DEFAULT_AGENT_JOBS,
     VERIFY_CHOICES,
     VERIFY_NONE,
 )
 from discopop_library.BlockerResolution.BlockerResolutionArguments import BlockerResolutionArguments
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
+from discopop_library.PatchRepair.workers import DEFAULT_AGENT_JOBS
 from discopop_library.BlockerResolution.publish import manage_published
 from discopop_library.BlockerResolution.mode_settings import default_modes
 from discopop_library.BlockerResolution.modes import ACCURATE, DEFAULT_MODES, MODES, ladder, parse_modes
