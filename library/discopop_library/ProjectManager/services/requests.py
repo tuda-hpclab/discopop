@@ -15,8 +15,8 @@ the snapshot to the worker thread; the worker never touches a widget or a Tk var
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-from discopop_library.BlockerResolution.BlockerResolutionArguments import DEFAULT_AGENT_JOBS
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
+from discopop_library.PatchRepair.workers import DEFAULT_AGENT_JOBS
 
 
 @dataclass(frozen=True)
@@ -73,6 +73,8 @@ class PatchRepairRequest:
     suggestion_ids: Optional[Tuple[str, ...]]
     # a stored connection of the LLM configuration shared with the blocker resolution; None: backend and model
     connection: Optional[str] = None
+    # --agent-jobs: how many suggestions are repaired at the same time; 0: all
+    agent_jobs: int = DEFAULT_AGENT_JOBS
 
 
 @dataclass(frozen=True)

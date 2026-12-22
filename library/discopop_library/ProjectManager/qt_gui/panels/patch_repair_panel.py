@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
 from discopop_library.PatchRepair.results import PROGRESS_PREFIX
+from discopop_library.PatchRepair.workers import DEFAULT_AGENT_JOBS
 from discopop_library.ProjectManager.plots.data import split_progress_events
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
@@ -112,6 +113,8 @@ class PatchRepairPanel(LlmAgentPanel):
         self._job: Optional[JobRunner] = None
         # results.json as it currently stands, keyed by suggestion id (as a string)
         self._records: Dict[str, Dict[str, Any]] = {}
+        # suggestions the running repair asks the agent about
+        self._to_repair = 0
 
         self.console = self.make_console()
         self.run_button = widgets.RunStopButton(RUN_TEXT, self._run, self._stop)
@@ -185,6 +188,10 @@ class PatchRepairPanel(LlmAgentPanel):
         self.timeout_spin.setRange(10, 3600)
         self.timeout_spin.setSingleStep(10)
         self.timeout_spin.setValue(300)
+        self.jobs_spin = QSpinBox()
+        self.jobs_spin.setRange(0, 64)
+        self.jobs_spin.setSpecialValueText("all")
+        self.jobs_spin.setValue(DEFAULT_AGENT_JOBS)
         self.prompts_spin = QSpinBox()
         self.prompts_spin.setRange(1, 10)
         self.prompts_spin.setValue(2)
@@ -202,6 +209,12 @@ class PatchRepairPanel(LlmAgentPanel):
 
     def _build_advanced(self) -> None:
         section = widgets.FormSection()
+        section.add_row(
+            "Parallel agents:",
+            self.jobs_spin,
+            "Suggestions repaired at the same time; their builds still run one after another. More finish sooner, but "
+            "reach the rate limits of the model sooner.",
+        )
         section.add_row("Agent timeout (s):", self.timeout_spin)
         budget_hint = section.add_row(
             "Prompts / retries:",
@@ -224,15 +237,17 @@ class PatchRepairPanel(LlmAgentPanel):
             )
         section.add_row("Log level:", self.log_level_combo)
         self._advanced = widgets.CollapsibleSection(
-            "Advanced", section, summary="agent timeout, prompts, retries, log level"
+            "Advanced", section, summary="parallel agents, agent timeout, prompts, retries, log level"
         )
         self._advanced.set_summary_provider(self._advanced_summary)
-        for spin in (self.timeout_spin, self.prompts_spin, self.retries_spin):
+        for spin in (self.jobs_spin, self.timeout_spin, self.prompts_spin, self.retries_spin):
             spin.valueChanged.connect(lambda _value: self._advanced.refresh_summary())
         self.log_level_combo.currentTextChanged.connect(lambda _text: self._advanced.refresh_summary())
 
     def _advanced_summary(self) -> str:
         parts = []
+        if self.jobs_spin.value() != DEFAULT_AGENT_JOBS:
+            parts.append(f"{self.jobs_spin.text()} parallel agents")
         if self.timeout_spin.value() != 300:
             parts.append(f"timeout {self.timeout_spin.value()} s")
         if self.prompts_spin.value() != 2:
@@ -241,7 +256,8 @@ class PatchRepairPanel(LlmAgentPanel):
             parts.append(f"{self.retries_spin.value()} retries")
         if self.log_level_combo.currentText() != "INFO":
             parts.append("log level " + self.log_level_combo.currentText())
-        return ", ".join(parts) if parts else "agent timeout, prompts, retries, log level (defaults)"
+        defaults = "parallel agents, agent timeout, prompts, retries, log level (defaults)"
+        return ", ".join(parts) if parts else defaults
 
     def _build_results(self) -> QTabWidget:
         notebook = QTabWidget()
@@ -392,6 +408,7 @@ class PatchRepairPanel(LlmAgentPanel):
             model=self.model_combo.currentText().strip(),
             dry_run=self.dry_run_check.isChecked(),
             suggestion_ids=suggestion_ids,
+            agent_jobs=self.jobs_spin.value(),
         )
 
     def _announce_request(self, request: PatchRepairRequest) -> None:
@@ -402,6 +419,9 @@ class PatchRepairPanel(LlmAgentPanel):
         self.console.append_text("Configuration:\n")
         self.console.append_text("  Configuration: " + request.configuration + "\n")
         self.console.append_text("  Hotspot Types: " + request.hotspot_types + "\n")
+        self.console.append_text(
+            "  Parallel agents: " + (str(request.agent_jobs) if request.agent_jobs else "all") + "\n"
+        )
         if request.connection:
             self.console.append_text("  Connection: " + request.connection + "\n\n")
         else:
@@ -437,9 +457,15 @@ class PatchRepairPanel(LlmAgentPanel):
 
     def _on_progress(self, event: Dict[str, Any]) -> None:
         """Update the table and the summary from one structured progress event."""
-        if str(event.get("event") or "") == "suggestion":
+        kind = str(event.get("event") or "")
+        if kind == "discovery":
+            self._to_repair = patch_repair_view.to_repair(event)
+        elif kind == "suggestion":
             self._records[str(event.get("suggestion_id"))] = dict(event)
             self._refresh_table()
+            self._set_summary(
+                patch_repair_view.repair_progress(len(self._records), self._to_repair), patch_repair_view.TONE_BUSY
+            )
         for text, tone in patch_repair_view.progress_summary(event):
             self._set_summary(text, tone)
 

@@ -25,9 +25,9 @@ from discopop_library.BlockerResolution.check import AgentReply, CheckCancelled
 from discopop_library.BlockerResolution.conftest import APPROVED_SOURCE, Project, json_answer
 from discopop_library.BlockerResolution.results import Results
 from discopop_library.BlockerResolution.test_run import _arguments, _dot_discopop
-from discopop_library.BlockerResolution.workers import run_jobs
 from discopop_library.PatchRepair import llm_backends
 from discopop_library.PatchRepair.llm_backends import base
+from discopop_library.PatchRepair.workers import run_jobs
 
 REJECTION = json_answer(verdict="rejected", reason="no")
 WAIT = 20

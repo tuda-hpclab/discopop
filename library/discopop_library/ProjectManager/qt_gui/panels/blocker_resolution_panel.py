@@ -36,8 +36,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from discopop_library.BlockerResolution.BlockerResolutionArguments import DEFAULT_AGENT_JOBS
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
+from discopop_library.PatchRepair.workers import DEFAULT_AGENT_JOBS
 from discopop_library.ProjectManager.plots.data import split_progress_events
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button

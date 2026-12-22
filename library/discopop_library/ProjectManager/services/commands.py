@@ -100,6 +100,8 @@ def patch_repair_command(request: PatchRepairRequest, dot_dp_path: str, python: 
         str(request.retries),
         "--agent-timeout",
         str(request.agent_timeout),
+        "--agent-jobs",
+        str(request.agent_jobs),
         "--log",
         request.log_level,
     ]

@@ -205,7 +205,7 @@ than at writing diffs against the right version of a file.
 * the patch generator's diffing (`get_diffs_from_modified_code`), so an approved
   patch has the same form as a generated one.
 
-**Parallel checks** (`BlockerResolution/workers.py`, `--agent-jobs`). Worker threads
+**Parallel checks** (`PatchRepair/workers.py`, `--agent-jobs`). Worker threads
 only check: they hand progress events and outcomes to the main thread, which alone
 writes `results.json` and `progress.jsonl` and prints. When the run ends early, an
 event stops the running agents (`run_agent(cancel=...)`; a thread does not see the
