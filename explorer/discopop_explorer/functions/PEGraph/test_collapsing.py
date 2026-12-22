@@ -295,6 +295,16 @@ def test_collapsed_cus_keep_the_variables_of_the_same_name_apart(loop_pet: PEGra
     assert sorted((v.name, v.defLine) for v in new.local_vars) == [("i", "1:3"), ("i", "1:9"), ("x", "1:5")]
 
 
+def test_cus_without_a_location_do_not_stretch_the_lines_of_a_collapsed_function(loop_pet: PEGraphX) -> None:
+    d = loop_pet.node_at(D)
+    d.start_line = d.end_line = 262143  # "16383:262143" in Data.xml
+    a = loop_pet.node_at(A)
+    a.start_line = 0  # compiler generated code
+    apply_collapse(loop_pet, L)
+    new = loop_pet.node_at(apply_collapse(loop_pet, H)[0])
+    assert (new.start_line, new.end_line) == (2, 8)
+
+
 def test_a_collapsed_function_keeps_its_node_with_one_cu(loop_pet: PEGraphX) -> None:
     apply_collapse(loop_pet, L)
     assert select_next_collapse(loop_pet, HotspotType.MAYBE) == H
