@@ -201,8 +201,13 @@ def test_closing_the_generator_drops_what_has_not_started() -> None:
     assert len(started) <= 3
 
 
-def test_the_timeout_holds_for_a_call_that_can_be_cancelled(tmp_path: Path) -> None:
-    code = "import sys, time; print('partial', flush=True); time.sleep(600)"
+@pytest.mark.parametrize("helper", [False, True])
+def test_the_timeout_holds_for_a_call_that_can_be_cancelled(tmp_path: Path, helper: bool) -> None:
+    """also if a process the agent started outlives it and holds its output open"""
+    code = "import subprocess, sys, time; print('partial', flush=True); "
+    if helper:
+        code += f"subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({WAIT})']); "
+    code += "time.sleep(600)"
 
     class Module:
         NAME = "x"
@@ -215,7 +220,9 @@ def test_the_timeout_holds_for_a_call_that_can_be_cancelled(tmp_path: Path) -> N
         def parse_events(raw: str) -> Any:
             return {**base.empty_parse(), "text": raw}
 
+    started = time.monotonic()
     reply = llm_backends.run_agent(Module, {}, "p", str(tmp_path), timeout=1.5, cancel=threading.Event())
+    assert time.monotonic() - started < WAIT / 2
     assert reply.timed_out and not reply.ok and reply.raw.strip() == "partial"
 
 
