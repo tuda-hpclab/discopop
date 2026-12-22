@@ -13,12 +13,11 @@
 
 # Stages and jobs: an executor for the autotuner
 
-Status: steps 1 to 4 of section 10 are implemented (branch `feat/autotuner/executor`), the rest is a design. Off
-`master` e61985d39. The code holds only what these steps use: `LOST`, `host`, `duration` and slots follow with the step
-that needs them; `JobStatus` became the flags `budget_exhausted` and `stopped_slow` of `JobResult`. The `Pool` in which
+Status: implemented (branch `feat/autotuner/executor`, off `master` e61985d39); `slurm.py` and `slurm_executor.py` were
+tested with a Slurm 24.11 of one machine with three nodes, not yet on a real cluster. `duration` was not needed;
+`JobStatus` became the flags `budget_exhausted` and `stopped_slow` of `JobResult`. The `Pool` in which
 `-A 3` compiled copies (`--no-kept-build-trees`, `--skip-cleanup`) is replaced by `--local-workers`, which is off by
-default. The records of the packages (section 8, point 2) come with step 5: on one machine the lock of
-`execution_results.json` is enough.
+default.
 
 Goal: the search algorithms say *what* has to be measured and what may be measured independently; an executor decides
 *where and when*. `-A 0` is the first user, but the interface must carry every algorithm without a special case.
@@ -206,12 +205,20 @@ process has to wait for a permission. The processes have process groups of their
 passed on to them and their scripts once, and they end if the tuner is gone. The jobs of a process that died are
 executed by the tuner.
 
-**`SlurmExecutor`**. Every stage is one Slurm **job array**; every task of the array is a **package** of jobs of the
-autotuner, which it executes one after the other on one exclusive node:
+**`SlurmExecutor`**. Only a timed run needs a node for itself; a build can share it. Every stage is therefore up to
+two Slurm **job arrays**, the second submitted when the first has ended:
 
 ```
-sbatch --parsable --array=0-<packages - 1>[%<max_parallel>] --nodes=1 --exclusive <slurm options> run_package.sh
+sbatch <slurm options> <build options> --parsable --array=0-<packages - 1>[%<max_parallel>] --nodes=1 --no-requeue package.sh
+sbatch --mem=0 <slurm options> --parsable --array=... --nodes=1 --exclusive --no-requeue package.sh
 ```
+
+Every task of an array is a **package** of jobs of the autotuner, which it executes one after the other. The second
+array only holds the jobs that were built, so a candidate that does not compile never reserves a node. As a built
+candidate waits for its run, it is built in a copy of the project (one per candidate of the stage at a time) and not in
+the kept tree of the package. `--no-shared-builds` does both in one array of exclusive nodes, with the kept trees: one
+wait in the queue per stage and incremental builds, but nodes reserved during the builds. Jobs of the kind `COMPILE`
+use the kept trees and never an exclusive node. A `CHECK` runs exclusively, as its timeout stems from a timed run.
 
 The user decides how a stage is divided, by one of two options that exclude each other:
 
@@ -236,15 +243,17 @@ tuner prints the number of packages and their largest size when it submits a sta
 - A package ends when its jobs are done, so no node is ever held without work.
 - The barrier of the stage is the end of the array (`squeue`).
 
-*Exchange.* The tuner writes the packages (`<exchange>/<stage>/package_<i>.json`) before it submits the array. A
+*Exchange.* In `.discopop/project/builds/slurm`, which no copy of the project contains. The tuner writes the packages
+(`<run>/stage_<n>_<phase>/package_<i>`, pickled) before it submits the array. A
 package writes the state and the result of each job to a file of its own (temporary file and `os.replace`), which the
 tuner polls for the progress. Nothing is locked, and nothing is sent to a running package.
 
 *Failures.* A job without a result when the array has ended is `LOST` (node failure, time limit of the Slurm job);
 these jobs are submitted once more as a new array. Results a package wrote before it was killed count. As file systems
-may show new files late, the tuner waits a few seconds before it calls a job lost.
+may show new files late, the tuner waits a bit more than a minute (directory listings are cached that long on NFS) before it calls a job lost.
 
-*Cancelling.* Ctrl-C and errors of the tuner cancel the array (`scancel <id>`). If the tuner itself is killed, the
+*Cancelling.* Ctrl-C and errors of the tuner cancel the array (`scancel <id>`); the tuner waits for its end
+and deletes what it left behind. If the tuner itself is killed, the
 packages of the current stage still run to their end; no further stage is submitted.
 
 *Algorithms with one job per stage* (`-A 1`, `4`, `5`, `6`, `7`) would wait in the queue for every candidate. The
@@ -282,8 +291,8 @@ sbatch --nodes=1 --exclusive -t 8:00:00 --wrap "discopop_auto_tuner -c large -A 
 ```
 
 - The existing options and result files stay as they are. New are `--executor` and, for Slurm only, `--max-packages` or
-  `--jobs-per-package` (both together are an error), `--max-parallel` and `--slurm-options` (passed on to `sbatch`;
-  `--nodes=1 --exclusive` and the array are set by the tuner).
+  `--jobs-per-package` (both together are an error), `--max-parallel`, `--slurm-options`, `--slurm-build-options`
+  (passed on to `sbatch`; `--nodes=1 --exclusive` and the array are set by the tuner) and `--no-shared-builds`.
 - The console shows the stages as text: a line when a stage is entered (number, name, number of jobs), the progress
   bar of its jobs as today, and a summary at its end (`5 jobs: 3 valid, 1 invalid, 1 failed, 0:42`). In a log file
   (`sbatch`), where there is no progress bar, every finished job gets a line instead. A stage with one job gets a
@@ -338,7 +347,7 @@ The right side of the Autotuning panel gets two tabs below the tiles: **Speedup*
 - `-A 1`, `4`, `5`, `6` and `7` create long chains of stages with one job. Consecutive ones of the same name share a
   box: a tile per stage, column by column, with an arrow from each tile to the next, so that a chain cannot be confused
   with the independent jobs of a stage. It grows to the right, and its tiles keep their places.
-- With Slurm, the box also says how many packages run and wait (event `packages`), and the jobs of a package are framed.
+- With Slurm, the box also says how many packages run and wait (event `packages`).
 - Clicking a job shows its details: suggestions, configuration, host, times, return code, why it failed. The job with
   the final result is outlined.
 - Only stages that were entered are shown. Later ones do not exist yet, as the algorithm decides on them.
@@ -420,9 +429,10 @@ Steps 1 to 3 are useful without a cluster and do not depend on the decisions bel
 
 ## 11. Decisions needed
 
-1. **Defaults for Slurm:** `--max-packages 4`; `--max-parallel 4` with `--jobs-per-package` (proposed).
+None.
 
-Decided (user, 2026-12-22): a build tree per package that later packages reuse; no fixed allocation for the whole run; the number of Slurm jobs follows the work of the
+Decided (user, 2026-12-22): `--max-packages 4`, `--max-parallel 4` with `--jobs-per-package`; only timed runs reserve
+nodes, builds share them; a build tree per package that later packages reuse; no fixed allocation for the whole run; the number of Slurm jobs follows the work of the
 stage; never several nodes at once; fixed packages of jobs instead of workers that ask for work;
 the size or the number of the packages is configurable, one excludes the other; the GUI hints at a Slurm that was
 found and lets the user choose with a toggle, which is only active if Slurm is set up and accessible.

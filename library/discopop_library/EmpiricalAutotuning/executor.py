@@ -94,6 +94,12 @@ class JobResult:
     # ``execution`` says
     budget_exhausted: bool = False
     stopped_slow: bool = False
+    # the Slurm job that should have executed it ended without a result: no verdict either
+    lost: bool = False
+    # the kept build tree it was built in
+    slot: int = 0
+    # the computer that executed it, if it was another one
+    host: Optional[str] = None
 
     @property
     def valid(self) -> bool:
@@ -103,6 +109,8 @@ class JobResult:
     @property
     def state(self) -> str:
         """The outcome in one word, for the progress events and the console."""
+        if self.lost:
+            return "lost"
         if self.budget_exhausted:
             return "budget"
         if self.stopped_slow:
@@ -199,12 +207,13 @@ def run_job(
         candidate.kept_key is not None,
         candidate.budget_exhausted,
         candidate.stopped_slow,
+        slot=slot,
     )
 
 
 def delete_tree(result: JobResult) -> None:
     """Delete the copy a job with ``keep_tree`` left behind (a kept build tree stays)."""
-    if not result.in_kept_tree:
+    if not (result.in_kept_tree or result.lost):
         shutil.rmtree(result.root_path)
 
 
@@ -215,7 +224,8 @@ def configuration_of(arguments: AutotunerArguments, result: JobResult) -> CodeCo
     configuration.execution_result = result.execution
     if result.in_kept_tree:
         configuration.kept_key = replace(
-            kept_build_key(arguments, SETTINGS_NAME), suggestions=tuple(str(s) for s in result.job.suggestions)
+            kept_build_key(arguments, SETTINGS_NAME, result.slot),
+            suggestions=tuple(str(s) for s in result.job.suggestions),
         )
     return configuration
 
@@ -226,6 +236,8 @@ class Executor(ABC):
     def __init__(self, arguments: AutotunerArguments) -> None:
         self._arguments = arguments
         self._stage_count = 0
+        # the build trees besides the kept one of the project manager
+        self._extra_trees: Set[BuildKey] = set()
 
     def run(self, stage: Stage, on_result: Callable[[JobResult], None] = lambda _result: None) -> List[JobResult]:
         """Run all jobs of ``stage`` and return when the last one has ended; the results are in the order of the jobs.
@@ -249,7 +261,7 @@ class Executor(ABC):
         single = total == 1
 
         if not single:
-            _print("Stage " + str(number) + ": " + stage.name + " (" + str(total) + " jobs)")
+            print_line("Stage " + str(number) + ": " + stage.name + " (" + str(total) + " jobs)")
         if reporter is not None:
             reporter.stage_started(number, stage.name, [self._event_entry(job) for job in stage.jobs])
 
@@ -261,9 +273,11 @@ class Executor(ABC):
             results[index] = result
             outcomes[result.state] += 1
             if reporter is not None:
-                reporter.job_state(number, index, result.state, result.execution, self._comparable(result.job))
+                reporter.job_state(
+                    number, index, result.state, result.execution, self._comparable(result.job), result.host
+                )
             if list_jobs and not single:
-                _print("  [" + str(sum(outcomes.values())) + "/" + str(total) + "] " + _describe(result))
+                print_line("  [" + str(sum(outcomes.values())) + "/" + str(total) + "] " + _describe(result))
             bar.update(1)
             on_result(result)
 
@@ -282,10 +296,10 @@ class Executor(ABC):
             duration = " (" + str(round(time.time() - started, 1)) + " s)"
             if single:
                 ended = "stopped" if results[0] is None else _describe(results[0])
-                _print("Stage " + str(number) + ": " + stage.name + ": " + ended + duration)
+                print_line("Stage " + str(number) + ": " + stage.name + ": " + ended + duration)
             else:
                 summary = ", ".join(str(count) + " " + state.replace("_", " ") for state, count in outcomes.items())
-                _print(
+                print_line(
                     "Stage "
                     + str(number)
                     + (" stopped" if cancelled else " finished")
@@ -315,8 +329,33 @@ class Executor(ABC):
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
         """Run all jobs; report the states they enter and exactly one result for each."""
 
+    def _uses_tree(self, job: Job, slot: int) -> None:
+        """Note that ``job`` may build in the tree ``slot``, to be deleted at the end."""
+        if slot > 0 and uses_kept_build_trees(self._arguments, job.settings):
+            self._extra_trees.add(tree_of(self._arguments, job, slot))
+
+    def _discard(self, build: Optional[JobResult]) -> None:
+        """Delete the copy a build left behind."""
+        if build is not None and not self._arguments.skip_cleanup and os.path.isdir(build.root_path):
+            delete_tree(build)
+
     def close(self) -> None:
         """Release what the executor kept for further stages."""
+        for key in self._extra_trees:
+            delete_extra_tree(self._arguments, key)
+        self._extra_trees.clear()
+
+
+def tree_of(arguments: AutotunerArguments, job: Job, slot: int) -> BuildKey:
+    configuration = job.configuration or arguments.configuration
+    return kept_build_key(replace(arguments, configuration=configuration), job.settings, slot)
+
+
+def delete_extra_tree(arguments: AutotunerArguments, key: BuildKey) -> None:
+    try:
+        delete_kept_tree(project_manager_arguments(arguments, None), key)
+    except BuildInUseError:
+        logger.warning("The build tree " + key.build_id + " is in use and was not deleted.")
 
 
 def packages_of(jobs: int, packages: int) -> List[List[int]]:
@@ -337,8 +376,6 @@ class LocalExecutor(Executor):
         super().__init__(arguments)
         self._get_unique_configuration_id = get_unique_configuration_id
         self._workers: Optional[BuildWorkers] = None
-        # the build trees besides the kept one of the project manager
-        self._extra_trees: Set[BuildKey] = set()
 
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
         if self._arguments.local_workers > 1 and len(stage.jobs) > 1:
@@ -408,9 +445,7 @@ class LocalExecutor(Executor):
                 return
             index = packages[slot].popleft()
             job = stage.jobs[index]
-            if slot > 0 and uses_kept_build_trees(self._arguments, job.settings):
-                arguments = replace(self._arguments, configuration=job.configuration or self._arguments.configuration)
-                self._extra_trees.add(kept_build_key(arguments, job.settings, slot))
+            self._uses_tree(job, slot)
             build = job if job.kind == JobKind.COMPILE else replace(job, kind=JobKind.COMPILE, keep_tree=True)
             pending[workers.submit(index, build, copy_ids[index], slot, stage.deadline)] = (index, slot)
 
@@ -453,23 +488,14 @@ class LocalExecutor(Executor):
                 "the other; consider a smaller --local-workers."
             )
 
-    def _discard(self, build: Optional[JobResult]) -> None:
-        if build is not None and not self._arguments.skip_cleanup and os.path.isdir(build.root_path):
-            delete_tree(build)
-
     def close(self) -> None:
         if self._workers is not None:
             self._workers.close()
             self._workers = None
-        for key in self._extra_trees:
-            try:
-                delete_kept_tree(project_manager_arguments(self._arguments, None), key)
-            except BuildInUseError:
-                logger.warning("The build tree " + key.build_id + " is in use and was not deleted.")
-        self._extra_trees.clear()
+        super().close()
 
 
-def _print(text: str) -> None:
+def print_line(text: str) -> None:
     """Print a line above the progress bars of the searches, if there are any."""
     tqdm.write(text)
     sys.stdout.flush()
@@ -490,6 +516,8 @@ def _describe(result: JobResult) -> str:
         text += ", stopped after " + str(round(result.execution.wall_clock_runtime, 4)) + " s"
     elif result.state == "budget":
         text = text[: -len("budget")] + "stopped by the time budget"
+    elif result.state == "lost":
+        text += ", its Slurm job ended without a result"
     elif result.execution.compilation_failed:
         text += " to build"
     elif result.state == "failed":

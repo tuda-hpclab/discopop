@@ -187,7 +187,13 @@ def reference_failure_reason(result: ExecutionResult) -> Optional[str]:
 
 
 def run(arguments: AutotunerArguments) -> None:
-    executor = LocalExecutor(arguments, get_unique_configuration_id)
+    executor: Executor
+    if arguments.executor == "slurm":
+        from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor
+
+        executor = SlurmExecutor(arguments, get_unique_configuration_id)
+    else:
+        executor = LocalExecutor(arguments, get_unique_configuration_id)
     try:
         _run(arguments, executor)
     finally:
@@ -223,6 +229,8 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
     # In compile-only mode a reference that does not build is reported with the candidates' build results
     # (report_compile_only_results); a search, however, measures nothing meaningful without it.
     failure_reason = None if arguments.compile_only else reference_failure_reason(reference_result)
+    if reference.lost:
+        failure_reason = "its Slurm job ended without a result (see the logs named above)"
     if failure_reason is not None:
         progress_reporter.close()
         set_active_reporter(None)

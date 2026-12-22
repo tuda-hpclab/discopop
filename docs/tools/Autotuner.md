@@ -149,6 +149,13 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `--no-iteration-cap` | cap on | Amdahl ceilings: do not limit a loop's speedup by its iteration count (counts come from the dependence profiling input) |
 | `--skip-removal-pass` | off | `-A 6`: skip the final removal pass; with `-s`: measure exactly the given selection |
 | `--local-workers N` | `1` | Build up to N candidates at the same time; runs are never parallel (see [Parallel builds](#parallel-builds)) |
+| `--executor local\|slurm` | `local` | Where candidates are built and run: on this computer or as jobs of a cluster (see [Slurm](#slurm)) |
+| `--max-packages M` | `4` | `--executor slurm`: at most M Slurm jobs per stage |
+| `--jobs-per-package N` | | `--executor slurm`, instead of `--max-packages`: at most N candidates per Slurm job |
+| `--max-parallel P` | `4` | with `--jobs-per-package`: at most P of the Slurm jobs run at the same time (`0`: no limit) |
+| `--slurm-options OPTIONS` | | `--executor slurm`: options for `sbatch` in one argument, e.g. `--slurm-options="-p partition -t 1:00:00"` |
+| `--slurm-build-options OPTIONS` | `--cpus-per-task=4` | `--executor slurm`: further options for the Slurm jobs that build |
+| `--no-shared-builds` | off | `--executor slurm`: build on the exclusive nodes, right before the runs, instead of on shared nodes |
 | `--compile-only` | off | Build every candidate, execute none |
 | `--skip-cleanup` | off | Keep the created code variants (may need much disk space) |
 | `--sanitize` | off | Run ThreadSanitizer if `DP_COMPILE_SANITIZE.sh` and `DP_EXECUTE_SANITIZE.sh` are provided |
@@ -171,6 +178,24 @@ The `seq` and `par` candidates are compiled one after the other in the **kept bu
 - Every parallel build has a build tree of its own (`<configuration>_par_w1`, ...), which is reused for the next candidates and deleted when the tuner ends. After `kill -9`, they stay in `<project>_discopop_builds/`; the next run with parallel builds uses and deletes them, and `discopop_project_manager --delete-builds all` deletes them with all other builds.
 - N compilations need the memory of N compilations. A compiler that is killed because the memory is used up counts as a candidate that does not build, so choose N such that they fit. If `compile.sh` already uses all cores (`make -j`), there is little to gain.
 - The default is 1. With `--no-kept-build-trees` or `--skip-cleanup`, the evolutionary search used to compile its population in parallel by itself; it needs this option for that now.
+
+## Slurm
+With `--executor slurm`, the candidates of a stage are built and run as jobs of a [Slurm](https://slurm.schedmd.com/) cluster, several at a time on different nodes. The stages, the search and the results are the same as on one computer:
+
+```text
+discopop_auto_tuner -c large -A 0 -t 32 --executor slurm --slurm-options="-p partition -t 1:00:00"
+```
+
+- **Only the runs reserve nodes.** Every stage submits up to two job arrays. The first one builds the candidates and shares its nodes with other jobs (4 CPUs per Slurm job by default; `nproc` reports them, so `make -j $(nproc)` uses them). The second one runs the candidates that were built, each Slurm job alone on a node (`--exclusive`, with all of its memory unless the options contain `--mem`). `--compile-only` never reserves a node.
+- **Packages.** A Slurm job gets a fixed list of candidates and works on them one after the other, so nothing disturbs a timed run. It ends when they are done: no node is held without work, and no job needs several nodes. Either the number of Slurm jobs per stage is limited (`--max-packages`, 4 by default; they get longer with the stage) or the number of candidates per Slurm job (`--jobs-per-package`; there are more of them with a larger stage). The time limit in `--slurm-options` has to suffice for all candidates of a Slurm job.
+- **Which searches profit.** Those with several candidates per stage: `-A 0`, `-A 3` and `--compile-only`. The others wait in the queue for every candidate; it is faster to submit the whole tuner as one Slurm job, `sbatch --nodes=1 --exclusive -t 8:00:00 --wrap "discopop_auto_tuner -c large -A 6"`. The tuner says so. `--time-budget` only works this way.
+- **Builds.** As a built candidate waits for its run, each one is built in a copy of the project of its own, which is deleted after the run. If builds are short, or much faster with [`compile_incremental.sh`](Project_manager.md#builds), `--no-shared-builds` is the better choice: it builds each candidate right before its run on the exclusive node, one after the other in the same build tree, and waits in the queue only once per stage.
+- **Requirements.** `sbatch`, `squeue`, `scancel` and `sinfo` work where the tuner is started, and the directory containing the project, DiscoPoP and its Python environment are on a file system the nodes share. The nodes should be of one type (a partition, or `--constraint`), as the run times are compared; the tuner warns about different CPUs, and if there are fewer CPUs than threads (`-t`, whose default is derived from the computer the tuner is started on).
+- **Failures.** Candidates without a result, because a node failed or a limit was exceeded, are submitted once more. If they have none then either, they count as not measured, and the logs of the Slurm jobs stay in `.discopop/project/builds/slurm/`.
+- **Ctrl-C** cancels the Slurm jobs and ends the search with the best result so far. If the tuner is killed (`kill -9`), the submitted Slurm jobs go on; cancel them with `scancel --name=discopop_autotuner`.
+- The tuner only submits and waits, so it can be started on a login node. `host` in `execution_results.json` names the node of each measurement.
+
+In the GUI, choose *Autotuning* → *Execution* → *Run on: Slurm cluster*, which is available if Slurm was found to be accessible.
 
 ## What the copies contain
 Every candidate is compiled in a copy of the project. Like the builds of the project manager, the copies leave out configured build directories (CMake, meson, autotools out of source) and the paths of `.discopop/project/copy_exclude.json`, see [What a copy leaves out](Project_manager.md#builds); the compile script has to configure its build directory itself. Of the project's `.discopop`, the profiling data (`profiler`) and the pattern detection results (`explorer`) are not copied.

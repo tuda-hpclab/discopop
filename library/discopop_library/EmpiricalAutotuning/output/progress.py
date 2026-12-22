@@ -238,9 +238,11 @@ class ProgressReporter:
         state: str,
         execution: Optional[ExecutionResult] = None,
         comparable: bool = True,
+        host: Optional[str] = None,
     ) -> None:
         """A job entered ``state``. ``execution``: its result, if it has ended. ``comparable``: it ran what the
-        reference ran, so its runtime gives a speedup (not on another configuration or with instrumentation)."""
+        reference ran, so its runtime gives a speedup (not on another configuration or with instrumentation).
+        ``host``: the computer that executed it, if it was another one."""
         obj: Dict[str, Any] = {
             "event": "job_state",
             "stage": stage,
@@ -248,13 +250,22 @@ class ProgressReporter:
             "state": state,
             "t": self._elapsed(),
         }
-        if execution is not None:
+        if host is not None:
+            obj["host"] = host
+        if execution is not None and state != "lost":
             measured = not (execution.application_failed or execution.compilation_failed or execution.compiled_only)
             obj["return_code"] = int(execution.return_code)
             obj["compilation_failed"] = execution.compilation_failed
             obj["runtime"] = round(execution.runtime, 4) if measured else None
             obj["speedup"] = self._speedup(execution.runtime) if measured and comparable else None
         self._emit(obj)
+
+    def packages(self, stage: int, phase: str, running: int, waiting: int, reason: str) -> None:
+        """Slurm runs and queues this many packages of the stage. ``phase``: "build" or "run"."""
+        self._emit(
+            {"event": "packages", "stage": stage, "phase": phase, "running": running, "waiting": waiting}
+            | ({"reason": reason} if reason else {})
+        )
 
     def stage_finished(self, stage: int, cancelled: bool) -> None:
         """All jobs of the stage have ended, or it was ended early (``cancelled``)."""

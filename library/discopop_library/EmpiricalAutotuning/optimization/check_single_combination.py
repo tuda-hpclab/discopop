@@ -79,6 +79,9 @@ def check_single_combination(
     kept: List[JobResult] = []
     try:
         selection, baseline = executor.run(Stage("Hotspot comparison", jobs), on_result=kept.append)
+        if selection.lost or baseline.lost:
+            logger.warning("Nothing to compare: the refinement of the selection is skipped.")
+            return
         slow_suggestions = _compare_hotspots(baseline, selection, arguments, logger)
     finally:
         for result in kept:

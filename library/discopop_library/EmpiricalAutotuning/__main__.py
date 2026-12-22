@@ -6,12 +6,21 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 import os
+import shlex
+import shutil
 import sys
-from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
+from typing import Optional
+
+from discopop_library.EmpiricalAutotuning.ArgumentClasses import (
+    DEFAULT_MAX_PACKAGES,
+    DEFAULT_MAX_PARALLEL,
+    AutotunerArguments,
+)
 from discopop_library.GlobalLogger.setup import setup_logger
 from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, run
+from discopop_library.EmpiricalAutotuning.slurm import SlurmError, slurm_status
 from discopop_library.ProjectManager.configurations.execution_time import (
     DEFAULT_EXECUTION_TIME_REGEX,
     DEFAULT_EXECUTION_TIME_TAG,
@@ -113,6 +122,28 @@ def parse_args() -> AutotunerArguments:
     "same time, for searches that try several independent ones (-A 0, -A 3, --compile-only). Runs are never parallel, "
     "so the measurements are not affected. Needs a build tree per worker (deleted at the end) and the memory of N "
     "compilations: if compile.sh already uses all cores (make -j), a larger N gains little. Default: 1")
+    parser.add_argument("--executor", choices=["local", "slurm"], default="local", help="Where the candidates are "
+    "built and run: on this computer, one after the other, or as jobs of a Slurm cluster, several at a time. Useful "
+    "for searches that try several independent candidates (-A 0, -A 3, --compile-only); for the others, submit the "
+    "whole tuner as one Slurm job instead. The project's parent directory must be on a file system the nodes share. "
+    "Default: local")
+    division = parser.add_mutually_exclusive_group()
+    division.add_argument("--max-packages", type=int, default=None, metavar="M", help="[--executor slurm] Divide the "
+    "candidates of a stage into at most M Slurm jobs. Default: 4")
+    division.add_argument("--jobs-per-package", type=int, default=None, metavar="N", help="[--executor slurm] Divide "
+    "the candidates of a stage into Slurm jobs of at most N candidates.")
+    parser.add_argument("--max-parallel", type=int, default=None, metavar="P", help="[--jobs-per-package] Run at most "
+    "P of the Slurm jobs at the same time; 0: no limit. Default: 4")
+    parser.add_argument("--slurm-options", default="", metavar="OPTIONS", help="[--executor slurm] Options for sbatch "
+    "in one argument, e.g. --slurm-options=\"-p partition -t 1:00:00\". The time limit applies to a Slurm job, i.e. to "
+    "all of its candidates.")
+    parser.add_argument("--slurm-build-options", default="", metavar="OPTIONS", help="[--executor slurm] Further "
+    "options for the Slurm jobs that build candidates, which share their nodes with other jobs. Default: "
+    "--cpus-per-task=4, if --slurm-options does not set it")
+    parser.add_argument("--no-shared-builds", dest="shared_builds", action="store_false", help="[--executor slurm] "
+    "Build the candidates on the exclusive nodes that run them, one after the other in the same build tree, instead of "
+    "in Slurm jobs of their own on shared nodes. Waits only once per stage in the queue and uses "
+    "compile_incremental.sh, but reserves whole nodes for the builds as well.")
     parser.add_argument("--skip-cleanup", action="store_true", help="Disable the deletion of created code variants. "
     "May require a lot of disk space.")
     parser.add_argument("--sanitize", action="store_true", help="Enable the invocation of ThreadSanitizer if "
@@ -157,6 +188,11 @@ def parse_args() -> AutotunerArguments:
         print("ERROR: --local-workers must be at least 1")
         sys.exit(1)
 
+    slurm_error = _check_slurm_options(arguments)
+    if slurm_error is not None:
+        print("ERROR: " + slurm_error)
+        sys.exit(1)
+
     if arguments.time_budget < 0:
         print("ERROR: --time-budget must not be negative")
         sys.exit(1)
@@ -179,6 +215,13 @@ def parse_args() -> AutotunerArguments:
         compile_only=arguments.compile_only,
         kept_build_trees=arguments.kept_build_trees,
         local_workers=arguments.local_workers,
+        executor=arguments.executor,
+        max_packages=DEFAULT_MAX_PACKAGES if arguments.max_packages is None else arguments.max_packages,
+        jobs_per_package=arguments.jobs_per_package,
+        max_parallel=DEFAULT_MAX_PARALLEL if arguments.max_parallel is None else arguments.max_parallel,
+        slurm_options=arguments.slurm_options,
+        shared_builds=arguments.shared_builds,
+        slurm_build_options=arguments.slurm_build_options,
         noise_threshold=arguments.noise_threshold,
         hs_min_share=arguments.hs_min_share,
         max_measurements=arguments.max_measurements,
@@ -192,6 +235,51 @@ def parse_args() -> AutotunerArguments:
     )
 
 
+def _check_slurm_options(arguments: Namespace) -> Optional[str]:
+    """What is wrong with the options for the execution on a cluster, or None."""
+    if arguments.executor != "slurm":
+        given = [arguments.max_packages, arguments.jobs_per_package, arguments.max_parallel]
+        texts = arguments.slurm_options + arguments.slurm_build_options
+        if any(value is not None for value in given) or texts or not arguments.shared_builds:
+            return "the options for Slurm need --executor slurm"
+        return None
+    if arguments.max_packages is not None and arguments.max_packages < 1:
+        return "--max-packages must be at least 1"
+    if arguments.jobs_per_package is not None and arguments.jobs_per_package < 1:
+        return "--jobs-per-package must be at least 1"
+    if arguments.max_parallel is not None and arguments.jobs_per_package is None:
+        return "--max-parallel needs --jobs-per-package"
+    if arguments.max_parallel is not None and arguments.max_parallel < 0:
+        return "--max-parallel must not be negative"
+    if arguments.time_budget > 0:
+        return (
+            "--time-budget does not work with --executor slurm, as the time in the queue would count. Submit the whole "
+            "tuner as one Slurm job instead"
+        )
+    if arguments.local_workers > 1:
+        return "--local-workers does not work with --executor slurm"
+    try:
+        shlex.split(arguments.slurm_options), shlex.split(arguments.slurm_build_options)
+    except ValueError as error:
+        return "--slurm-options / --slurm-build-options: " + str(error)
+    status = slurm_status()
+    return None if status.available else "--executor slurm: " + status.text
+
+
+def _slurm_hint(arguments: AutotunerArguments) -> Optional[str]:
+    """What the user may want to know about the choice of the executor."""
+    independent = arguments.suggestions is None and (arguments.algorithm in (0, 3) or arguments.compile_only)
+    if arguments.executor == "slurm" and not independent:
+        return (
+            "This search tries one candidate after the other, and each waits in the queue of Slurm. It is faster to "
+            'submit the whole tuner as one Slurm job: sbatch --nodes=1 --exclusive --wrap "discopop_auto_tuner ..."'
+        )
+    # inside a Slurm job, the choice was made already
+    if arguments.executor == "local" and independent and shutil.which("sbatch") and "SLURM_JOB_ID" not in os.environ:
+        return "Slurm was found: --executor slurm runs the candidates as jobs of the cluster."
+    return None
+
+
 # the exit status of a process ended by Ctrl+C (128 + SIGINT), as a shell reports it
 INTERRUPTED_EXIT_CODE = 130
 
@@ -200,10 +288,17 @@ def main() -> None:
     arguments = parse_args()
     setup_logger(arguments)
     arguments.log()
+    hint = _slurm_hint(arguments)
+    if hint is not None:
+        print(hint)
     try:
         run(arguments)
     except ReferenceConfigurationFailed as e:
         # the compiler output it refers to is on stdout: make it precede the error in a combined log
+        sys.stdout.flush()
+        print("ERROR: " + str(e), file=sys.stderr)
+        sys.exit(1)
+    except SlurmError as e:
         sys.stdout.flush()
         print("ERROR: " + str(e), file=sys.stderr)
         sys.exit(1)

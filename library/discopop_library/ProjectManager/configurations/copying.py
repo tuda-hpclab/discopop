@@ -131,6 +131,16 @@ def copy_dot_discopop(arguments: ProjectManagerArguments, tree: PATH, leave_out:
     rewrite_file_mapping(os.path.join(destination, "FileMapping.txt"), arguments.project_root, os.path.abspath(tree))
 
 
+def project_copy_path_of(
+    project_root: PATH, config_name: str, settings_name: str, configuration_id: Optional[int]
+) -> PATH:
+    """Where :func:`copy_configuration` puts a copy by default: next to the project root."""
+    folder_name = config_name + "_" + settings_name + "_" + os.path.basename(project_root)
+    if configuration_id is not None:
+        folder_name += "_" + str(configuration_id)
+    return os.path.join(Path(project_root).parent.absolute(), folder_name)
+
+
 def copy_configuration(
     arguments: ProjectManagerArguments,
     config_path: PATH,
@@ -155,10 +165,7 @@ def copy_configuration(
     settings_name = os.path.basename(settings_path)
 
     # create project copy
-    project_copy_folder_name = config_name + "_" + settings_name + "_" + os.path.basename(arguments.project_root)
-    if configuration_id is not None:
-        project_copy_folder_name += "_" + str(configuration_id)
-    project_copy_path = os.path.join(Path(arguments.project_root).parent.absolute(), project_copy_folder_name)
+    project_copy_path = project_copy_path_of(arguments.project_root, config_name, settings_name, configuration_id)
     if destination is not None:
         project_copy_path = os.path.abspath(destination)
         os.makedirs(os.path.dirname(project_copy_path), exist_ok=True)

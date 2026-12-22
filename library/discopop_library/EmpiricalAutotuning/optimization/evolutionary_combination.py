@@ -40,6 +40,7 @@ return_code_cache: Dict[CHROMOSOME, int] = dict()
 # validation and the thread sanitizer check. Only valid chromosomes may earn a
 # non-zero fitness -- a fast but incorrect parallelization must never win.
 validity_cache: Dict[CHROMOSOME, bool] = dict()
+lost_evaluations: Set[CHROMOSOME] = set()
 
 
 def canonical_chromosome(genes: Iterable[int]) -> CHROMOSOME:
@@ -619,6 +620,8 @@ def __calculate_fitness(
         # A configuration whose patches did not apply, or that does not build, is a failed evaluation, not a
         # non-event: it scores 0.0 (validity_cache) and shows up in the search plot.
         entry: CHROMOSOME = tuple(result.job.suggestions)
+        # no verdict: evaluated again if a later generation contains it
+        (lost_evaluations.add if result.lost else lost_evaluations.discard)(entry)
         execution = result.execution
         return_code_cache[entry] = execution.return_code
         validity_cache[entry] = result.valid
@@ -639,7 +642,9 @@ def __calculate_fitness(
             )
 
     # neighbours in the order share most of their suggestions, so that the kept build tree is compiled incrementally
-    unknown = nearest_neighbour_order([entry for entry in population_wo_duplicates if entry not in fitness_cache])
+    unknown = nearest_neighbour_order(
+        [entry for entry in population_wo_duplicates if entry not in fitness_cache or entry in lost_evaluations]
+    )
     jobs = [candidate_job(arguments, entry, timeout_after) for entry in unknown]
     executor.run(Stage("Generation " + str(generation), jobs), on_result=record)
 
