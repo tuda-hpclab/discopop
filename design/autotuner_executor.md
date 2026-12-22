@@ -342,10 +342,21 @@ The right side of the Autotuning panel gets two tabs below the tiles: **Speedup*
 - `AutotuningPanel._on_progress` and `_load_progress_from_file` give the events to both models.
 
 ### Choosing the execution
-The settings get **Run on**: *This computer* (default) or *Slurm cluster*, which is disabled with an explanation if
-`sbatch` is missing. For Slurm, there are fields for the options above; the two ways to divide a stage are radio
-buttons. The GUI starts the same command as a user would, and *Stop* sends the same signal as Ctrl-C, on which the
-tuner cancels its array.
+The settings get a toggle **Run on**: *This computer* (default) or *Slurm cluster*. It applies to all stages of a run.
+
+- *Slurm cluster* can only be selected if Slurm is set up and accessible: `sbatch`, `squeue` and `scancel` are found
+  and `sinfo` (short timeout, on a background thread) reports at least one partition. Otherwise it is disabled and its
+  tooltip names what is missing. An installed `sbatch` without a reachable controller therefore does not count.
+- If Slurm was found, a hint tells the user so and points to the toggle; the selection itself is never changed
+  automatically. The hint disappears once *Slurm cluster* is selected.
+- For Slurm, there are fields for the options above; the two ways to divide a stage are radio buttons.
+- A stored selection of Slurm falls back to *This computer*, with a notice, on a machine without it.
+
+The check is a function without a GUI import (`slurm_status()`, next to the executor), so the command line uses the
+same one: `--executor slurm` ends with its reason, and a local run on a machine with Slurm prints the hint as one line.
+
+The GUI starts the same command as a user would, and *Stop* sends the same signal as Ctrl-C, on which the tuner cancels
+its array. The toggle comes with the Slurm executor (step 5), so that it never offers something that does not work.
 
 ## 8. What has to change below the executor
 
@@ -407,4 +418,5 @@ Steps 1 to 3 are useful without a cluster and do not depend on the decisions bel
 
 Decided (user, 2026-12-22): no fixed allocation for the whole run; the number of Slurm jobs follows the work of the
 stage; never several nodes at once; fixed packages of jobs instead of workers that ask for work;
-the size or the number of the packages is configurable, one excludes the other.
+the size or the number of the packages is configurable, one excludes the other; the GUI hints at a Slurm that was
+found and lets the user choose with a toggle, which is only active if Slurm is set up and accessible.
