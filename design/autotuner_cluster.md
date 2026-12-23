@@ -1,0 +1,288 @@
+<!--
+ /*
+ * This file is part of the DiscoPoP software (http://www.discopop.tu-darmstadt.de)
+ *
+ * Copyright (c) 2020, Technische Universitaet Darmstadt, Germany
+ *
+ * This software may be modified and distributed under the terms of
+ * the 3-Clause BSD License. See the LICENSE file in the package base
+ * directory for details.
+ *
+ */
+ -->
+
+# Running the autotuner on a cluster from the local machine
+
+Status: draft, nothing is implemented (branch `design/autotuner_cluster`, on top of `feat/autotuner/executor`, PR
+#988).
+
+Problem: `--executor slurm` expects the tuner on a machine that can call `sbatch`, usually the login node of a
+cluster. Patch repair and the blocker resolution need an LLM, and access to one is typically forbidden there. The
+project would have to be moved back and forth by hand between the two steps.
+
+Goal: project, GUI, search and LLM stay on the local machine. The cluster, reached via SSH, only compiles and runs.
+This is a **third execution mode** besides the present two:
+
+| | `local` (default) | `slurm` | `cluster` (new) |
+|---|---|---|---|
+| tuner runs on | this computer | this computer | this computer |
+| candidates are built and run | here | in Slurm jobs submitted here | in Slurm jobs submitted via SSH |
+| project | here | shared file system | here, with a working copy on the cluster |
+| needs | nothing | `sbatch`, shared file system | `ssh`, `rsync`; on the cluster Python >= 3.11 and Slurm |
+
+Stages, algorithms, events, stage graph, packages and job file headers are those of `autotuner_executor.md`.
+
+## 1. Overview
+
+```
+local machine                                      cluster
+  project, .discopop, GUI                            login node: ssh, rsync, sbatch, squeue
+  LLM: patch repair, blocker resolution              <base>/<project>/   working copy, build trees
+  tuner: search, results   -- one SSH connection -->   exchange directory
+                                                     nodes: packages build and run candidates
+```
+
+1. **Connect**: the user logs in once; everything uses this connection.
+2. **Prepare**: DiscoPoP and the project are synchronized to the cluster.
+3. **Per stage**: send the packages, submit the array, fetch states and results until it has ended.
+4. **Collect**: results, records and the logs of failed packages are stored locally.
+5. **Clean up**: as configured for the cluster.
+
+No DiscoPoP process stays on the login node between requests.
+
+## 2. Connection
+
+The `ssh` of the system is used, with the user's `~/.ssh/config` (host names, keys, jump hosts). There is exactly one
+connection per cluster, shared by all requests (OpenSSH's `ControlMaster`):
+
+- A cluster with a second factor asks for it once and not per request.
+- Clusters limit or block addresses with many logins; here, they see one.
+
+Rules:
+
+- **Only the login opens a connection.** `ssh` opens a new one by itself if the shared one is gone. Requests therefore
+  carry `BatchMode=yes` and `ProxyCommand=false`: without the shared connection they fail at once and reach no server.
+- **One request at a time.** A server may allow a single session per connection (`MaxSessions 1`).
+- **DiscoPoP never sees a stored secret.** On the command line, `ssh` asks in the terminal. In the GUI, it asks
+  through a small window (`SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force`, OpenSSH >= 8.4) that shows the question of
+  `ssh`, including the one about an unknown host key, and hands over the answer without storing it.
+- **Keep-alive** (`ServerAliveInterval`) keeps firewalls from closing an idle connection and shows a lost one.
+- The connection outlives a search, so that the next one needs no login, until it is idle for a configurable time (30
+  min) or the user disconnects.
+
+Checked with OpenSSH in a container (`MaxSessions 1`, password as the only login): 20 requests and an `rsync` over one
+login given through `SSH_ASKPASS`; a second request at the same time is refused; a server that stops answering is
+noticed after 14 s (keep-alive 2 x 5 s); a request without the shared connection fails without reaching the server.
+
+Separate connections per request are deliberately left out: with a second factor, each would ask for it. All use of
+`ssh` is in one module, so they can be added.
+
+### Lost connection
+
+After sleep or a change of the network, the connection is usually gone. The search **pauses**: submitted Slurm jobs go
+on and write their results on the cluster. The tuner reports `Connection lost`, waits for a new login, and then
+collects what is there. No further stage is submitted meanwhile, so a search over night needs a computer that stays
+awake and online.
+
+A submission whose answer was lost must not be repeated blindly. The program on the login node therefore writes the id
+of the Slurm job into the exchange directory, and refuses to submit the same phase twice; after the next login, the
+tuner reads the id.
+
+Not covered: a restart of the tuner. The ids of submitted Slurm jobs are noted locally before the tuner waits for
+them, so that jobs left behind can be listed and cancelled. Resuming a search is a possible extension.
+
+## 3. Cluster settings
+
+A cluster is described once per user, in `~/.discopop_config/clusters/<name>/cluster.json`:
+
+| Setting | Default | |
+|---|---|---|
+| host | | as for `ssh`: `user@host` or a name of `~/.ssh/config` |
+| directory | `~/discopop` | base directory on the cluster; has to be visible on the nodes |
+| python | `python3` | interpreter for DiscoPoP, with the commands that make it available (`module load python`) |
+| clean-up | keep all | see section 7 |
+
+What depends on project and cluster is in `.discopop/project/clusters/<name>/`:
+
+- `header.sh`, `header_build.sh`: the job file header. Like today, one of the project replaces the user's default for
+  this cluster completely (next to `cluster.json`). The headers for `--executor slurm` are not used: they belong to
+  another machine.
+- `seq_settings.json`, `par_settings.json`: replace the settings of the project if the compiler or flags differ.
+
+Different paths of libraries are set with modules or `export` in the header. Scripts can tell where they run by a new
+variable `DP_CLUSTER` (name of the cluster, unset locally).
+
+## 4. Preparation
+
+Below the base directory:
+
+```
+<base>/runtime/<version>/        DiscoPoP's Python code and its environment
+<base>/<project>-<id>/project/   working copy (the copies of candidates and the build trees are next to it, as today)
+<base>/<project>-<id>/exchange/  packages, states, results, logs
+<base>/<project>-<id>/owner.json marks the directory as DiscoPoP's; nothing without it is ever deleted
+```
+
+`<id>` is a hash of the local machine and path, so that equally named projects do not share a directory.
+
+**DiscoPoP.** Both sides have to be the same version, so the code is always copied from the local machine, also for
+released versions; `<version>` is a hash of it. No profiler is needed. A package imports only four other packages
+(`filelock`, `networkx`, `termcolor`, `tqdm`), which are installed from PyPI into a virtual environment. Installing
+`discopop-library` as a whole would also bring the GUI (PySide6, about 250 MB).
+
+**Project.** `rsync` transfers what a copy of the project holds today (`copy_exclusions.py`), including files git
+ignores, as these may be inputs. Modification times are kept, so builds on the cluster stay current. What was deleted
+locally is deleted in the working copy.
+
+- Of `.discopop`, only what a build needs is sent (a list of allowed paths): `FileMapping.txt`, `patch_generator/`,
+  and of `project/` the configurations and settings. The data of the profiler, transcripts of agents and the LLM
+  configuration stay local.
+- `FileMapping.txt` holds absolute paths and is sent with those of the cluster (`rewrite_file_mapping`). The patches
+  hold absolute paths as well, which already do not matter for the copies made today.
+- Before the first transfer, the tuner shows the destination, the number of files and their size, and asks. It names
+  the largest directories, which often belong into `copy_exclude.json`.
+- Large inputs can stay on the cluster: excluded with `copy_exclude.json`, and their place exported in the header. The
+  scripts of the project have to use that variable.
+- Project directories outside the root (`included_directories.json`) are not transferred. The tuner refuses
+  suggestions that change files in them.
+
+One search at a time may use a working copy; a second one is refused with the name of the first.
+
+## 5. Execution
+
+Today `SlurmExecutor` reads and writes the exchange directory and calls Slurm directly. Both move behind an interface
+with two implementations; dividing stages, repeating lost candidates and judging results remain shared.
+
+```python
+class Site(ABC):
+    """Where the Slurm jobs are submitted: this computer (--executor slurm) or a cluster (--executor cluster)."""
+
+    def prepare(self) -> None: ...
+    def submit(self, phase: Phase) -> JobArray: ...
+    # the state of the queue and what is new since the last call
+    def poll(self, array: JobArray) -> Update: ...
+    def cancel(self, array: JobArray) -> None: ...
+    # copies and build trees the executor no longer needs
+    def discard(self, copies: Sequence[Copy]) -> None: ...
+    def close(self) -> None: ...
+```
+
+- On the login node, a small program of the copied DiscoPoP answers each request (`submit`, `poll`, `cancel`,
+  `discard`) and ends. It returns the queue, states and new results in one answer.
+- `poll` is sent every 10 s while something runs, and up to every 60 s while everything waits in the queue. Results
+  are written by the nodes to files, so nothing depends on being asked in time.
+- **Paths of the cluster are never used locally.** The tuner deletes copies by local paths today (`_delete_copy`,
+  `_discard`, `delete_extra_tree`); these calls move into `discard`.
+- **JSON instead of pickle.** Packages and results are pickled today. Loading a pickle can execute code, and a file
+  from a cluster must not be able to do that on the local machine. Both modes change to JSON, with a check of the
+  version.
+- The number of threads has to be given (`-t`): the default comes from the CPUs of the local machine.
+- The restrictions of `--executor slurm` apply (no `--time-budget`, `--local-workers`). In addition, `-s` measures the
+  selection without its refinement at first (as with `--skip-removal-pass`, and says so): the refinement compares
+  instrumented runs, which need the hotspot detection on the cluster.
+- For the searches with one candidate per stage (`-A 1`, `4` to `7`), the way out of `--executor slurm` (the whole
+  tuner in one Slurm job) does not exist here. They work, but wait in the queue for every candidate; the tuner warns
+  and names `-A 0` and `-A 3`. See section 10.
+
+*Ctrl-C* cancels the array, as today. Without a connection that is impossible: the tuner says so, names the Slurm job,
+and offers to cancel it at the next login.
+
+## 6. Results
+
+Times of different machines must not be compared. Every entry of `execution_results.json` and the result of the tuner
+get the field `machine` (name of the cluster; missing: this computer).
+
+- Within a search nothing changes: reference and candidates run on the same cluster.
+- Reports and plots compare entries of one machine only and let the user choose which.
+- An entry replaces an equivalent one of the same machine only.
+- *Execute* and other local runs keep working with the selection the tuner found; the GUI names the machine it was
+  measured on.
+
+The hotspots stem from the local machine and still decide which suggestions are tried first. As the shares of loops
+may differ on a cluster, `--hotspot-types yes,maybe,no` searches all suggestions.
+
+## 7. Clean-up
+
+Copies of candidates and the exchange directory of a finished search are always deleted, after the results and logs
+were fetched. For the rest, each cluster has a setting (`--cluster-cleanup` for one run):
+
+| Value | Working copy | Build trees | |
+|---|---|---|---|
+| `keep` (default) | kept | kept | the next search sends only changes and builds incrementally |
+| `keep-project` | kept | deleted | less space |
+| `all` | deleted | deleted | nothing of the project remains |
+
+DiscoPoP's own environment is kept in all cases. `--cluster-clean` and a button in the GUI delete everything of a
+project. If the connection is lost during the clean-up, it is made up for at the next login.
+
+## 8. Use
+
+```
+discopop_cluster add lab --host user@login.example.org     # describe it
+discopop_cluster login lab                                 # asks for password / second factor
+discopop_cluster check lab                                 # see below
+discopop_auto_tuner -c large -A 0 -t 32 --executor cluster --cluster lab
+```
+
+`check` tests in this order and names the first problem: login; second request without a new login; `rsync`; Python;
+base directory; Slurm; DiscoPoP's environment (created if missing); and, with `--submit`, a small Slurm job that shows
+whether the nodes see the base directory and the environment.
+
+**GUI.** In the card *Execution*:
+
+- *Run on*: **This computer**, **Slurm (this computer)**, **Cluster**, with a list of clusters and a chip for the
+  state (*connected* / *log in*). Unlike Slurm, the cluster is always selectable; without one, the choice leads to
+  *Settings > Clusters*.
+- *Settings > Clusters* edits the settings and runs the check.
+- The rows for Slurm (packages, job file header, shared nodes) are the same for both; the header belongs to the
+  cluster.
+- During a pause, the stage graph shows *Connection lost* with a button **Log in**; the states shown are the last
+  known.
+
+As before, the GUI only starts the tuner and shows its events. The connection belongs to `ssh`, so the login of the
+GUI serves the command line as well.
+
+## 9. Security
+
+- No password, code or key is stored or logged; the LLM configuration is never transferred.
+- The code of the project is transferred. The first transfer to a cluster is therefore confirmed, naming what is sent.
+- Answers of the cluster are data: JSON, checked, and names of files in them are never used as local paths.
+- Deletion on the cluster is limited to directories with `owner.json` below the base directory.
+
+## 10. Later
+
+- **Searches with one candidate per stage**: a package that asks for the next candidate, or the tuner in one Slurm job
+  on the synchronized copy, as `--executor slurm` recommends. Both keep the LLM off the cluster, as the tuner itself
+  needs none.
+- **Remote builds for patch repair**, for code that only compiles on the cluster. Every answer of the LLM is followed
+  by a build, i.e. possibly by a wait in the queue.
+- **Profiling, hotspots and Execute on the cluster**; needs the profiler there.
+- Resuming a search after a restart.
+
+## 11. Steps
+
+1. `Site` with today's behaviour, JSON instead of pickle. No visible change; the tests of `--executor slurm` have to
+   pass.
+2. Connection, settings of a cluster, `discopop_cluster add / login / check`. **To be tried on the real cluster before
+   going on.**
+3. Preparation: DiscoPoP and the project, clean-up.
+4. `--executor cluster`: stages, pause and new login, cancelling, field `machine`.
+5. GUI: clusters, login window, *Run on*, machine in the reports.
+
+Tests: a fake `ssh` and `rsync` that use a second local directory (like today's fake Slurm), so that they run in the
+CI; and two containers by hand, a login node with a second factor and `MaxSessions 1`, and the Slurm of the present
+tests. The same search has to give the same stages and jobs in all three modes. To be tested in particular: loss of
+the connection before and after the submission, during the transfer and during the clean-up.
+
+## 12. Decisions
+
+Decided (user, 2026-12-23): the local machine controls everything, the cluster only builds and runs; a mode of its own
+besides `local` and `slurm`; one shared connection, no separate ones; a second factor has to be supported; the login
+node can reach PyPI; drops of the connection and sleep have to be survived, a restart not yet; working copy and build
+trees are kept by default, configurable; projects are built and profiled locally.
+
+Open:
+
+1. Name of the mode: `cluster` is proposed.
+2. Is `-s` without the refinement acceptable for the first version?
+3. Does the shared connection work on the user's cluster, and is there a limit to its duration (step 2)?
