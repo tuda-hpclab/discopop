@@ -1,0 +1,59 @@
+# This file is part of the DiscoPoP software (http://www.discopop.tu-darmstadt.de)
+#
+# Copyright (c) 2020, Technische Universitaet Darmstadt, Germany
+#
+# This software may be modified and distributed under the terms of
+# the 3-Clause BSD License.  See the LICENSE file in the package base
+# directory for details.
+
+"""A login node without a network: ``ssh`` and ``rsync`` are scripts that work on this computer (``fake_ssh``)."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+# state/connected: there is a shared connection; state/log: one line per login
+_SSH = """#!/bin/bash
+state={state}
+case " $* " in
+  *" -O check "*) [ -e $state/connected ]; exit ;;
+  *" -O exit "*) rm $state/connected 2>/dev/null || exit 255; exit 0 ;;
+  *" ControlMaster=yes "*)
+    echo login >> $state/log; [ -e $state/wrong_code ] && exit 255; touch $state/connected; exit 0 ;;
+esac
+# a request that could log in
+case " $* " in *" BatchMode=yes "*" ProxyCommand=false "*) ;; *) exit 99 ;; esac
+[ -e $state/connected ] || exit 255
+if [ -e $state/drop ]; then rm $state/drop $state/connected; exit 255; fi
+echo "Welcome to the cluster"
+exec bash -c "${{@: -1}}"
+"""
+_RSYNC = """#!/bin/bash
+target="${{@: -1}}"
+cp "${{@: -2:1}}" "${{target#*:}}"
+"""
+_SLURM = """#!/bin/bash
+case $(basename $0) in
+  sinfo) echo main ;;
+  sbatch) cat > {state}/job.sh; output=$(sed -n 's/^#SBATCH --output=//p' {state}/job.sh | tail -1)
+          [ -e {state}/blind ] || bash {state}/job.sh > "$output" 2>&1; echo 7 ;;
+esac
+"""
+
+
+@pytest.fixture
+def fake_ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The directory of its state."""
+    state = tmp_path / "state"
+    commands = tmp_path / "bin"
+    for directory in (state, commands, tmp_path / "home", tmp_path / "run"):
+        directory.mkdir(mode=0o700)
+    scripts = {"ssh": _SSH, "rsync": _RSYNC, **dict.fromkeys(("sinfo", "sbatch", "squeue", "scancel"), _SLURM)}
+    for name, text in scripts.items():
+        (commands / name).write_text(text.format(state=state))
+        (commands / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(commands) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    return state

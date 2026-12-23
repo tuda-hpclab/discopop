@@ -13,7 +13,7 @@
 
 # Running the autotuner on a cluster from the local machine
 
-Status: draft, nothing is implemented (branch `design/autotuner_cluster`, on top of `feat/autotuner/executor`, PR
+Status: in work, steps 1 and 2 are implemented (branch `feat/autotuner/cluster`, on top of `feat/autotuner/executor`, PR
 #988).
 
 Problem: `--executor slurm` expects the tuner on a machine that can call `sbatch`, usually the login node of a
@@ -99,7 +99,8 @@ A cluster is described once per user, in `~/.discopop_config/clusters/<name>/clu
 |---|---|---|
 | host | | as for `ssh`: `user@host` or a name of `~/.ssh/config` |
 | directory | none, has to be given | base directory on the cluster; has to be visible on the nodes, which the home directory not always is |
-| python | `python3` | interpreter for the helper, with the commands that make it available (`module load python`) |
+| python, setup | `python3` | interpreter for the helper, and the commands that make it available (`module load python`) |
+| ssh options | | further arguments of `ssh`, e.g. `-p 2222` |
 | clean-up | keep all | see section 7 |
 
 What depends on project and cluster is in `.discopop/project/clusters/<name>/`:
@@ -229,14 +230,14 @@ everything of a project. If the connection is lost during the clean-up, it is ma
 ## 8. Use
 
 ```
-discopop_cluster add lab --host user@login.example.org     # describe it
+discopop_cluster add lab --host user@login.example.org --directory /work/user/discopop
 discopop_cluster login lab                                 # asks for password / second factor
-discopop_cluster check lab                                 # see below
+discopop_cluster check lab --submit                        # see below
 discopop_auto_tuner -c large -A 0 -t 32 --executor cluster --cluster lab
 ```
 
 `check` tests in this order and names the first problem: login; second request without a new login; `rsync`; Python;
-base directory; Slurm; the helper (created if missing); and, with `--submit`, a small Slurm job that shows
+base directory; Slurm; the helper (created if missing, with step 3); and, with `--submit`, a small Slurm job that shows
 whether the nodes see the base directory and the environment.
 
 **GUI.** In the card *Execution*:
@@ -274,7 +275,7 @@ GUI serves the command line as well.
 
 1. `Site` with today's behaviour, JSON instead of pickle (**done**: `slurm_site.py`, `package.py`). No visible change;
    the tests of `--executor slurm` have to pass.
-2. Connection, settings of a cluster, `discopop_cluster add / login / check`. **To be tried on the real cluster before
+2. Connection, settings of a cluster, `discopop_cluster add / login / check` (**done**: `discopop_library/Cluster`). **To be tried on the real cluster before
    going on.**
 3. Preparation: helper and project, clean-up.
 4. `--executor cluster`: stages, pause and new login, cancelling, field `machine`.
