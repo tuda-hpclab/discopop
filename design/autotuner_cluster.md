@@ -13,7 +13,7 @@
 
 # Running the autotuner on a cluster from the local machine
 
-Status: in work, steps 1 to 3 are implemented (branch `feat/autotuner/cluster`, on top of `feat/autotuner/executor`, PR
+Status: in work, steps 1 to 4 are implemented (branch `feat/autotuner/cluster`, on top of `feat/autotuner/executor`, PR
 #988).
 
 Problem: `--executor slurm` expects the tuner on a machine that can call `sbatch`, usually the login node of a
@@ -88,8 +88,9 @@ A submission whose answer was lost must not be repeated blindly. The program on 
 of the Slurm job into the exchange directory, and refuses to submit the same phase twice; after the next login, the
 tuner reads the id.
 
-Not covered: a restart of the tuner. The ids of submitted Slurm jobs are noted locally before the tuner waits for
-them, so that jobs left behind can be listed and cancelled. Resuming a search is a possible extension.
+Not covered: a restart of the tuner. The ids of submitted Slurm jobs are in the exchange directory: the next search,
+`sync` or `clean` cancels jobs left behind and deletes their copies. A lock on the local machine makes sure that no
+other search is alive. Resuming a search is a possible extension.
 
 ## 3. Cluster settings
 
@@ -186,8 +187,9 @@ class Site(ABC):
 
 - On the login node, a small program of the helper answers each request (submission, question, cancelling,
   deletion) and ends. It returns the queue, states and new results in one answer.
-- `poll` is sent every 10 s while something runs, and up to every 60 s while everything waits in the queue. Results
-  are written by the nodes to files, so nothing depends on being asked in time.
+- `poll` is sent after 2 s if something new arrived, then less often: every 10 s while something runs, and every 60
+  s while everything waits in the queue. Results are written by the nodes to files, so nothing depends on being
+  asked in time.
 - **Paths of the cluster are never used locally.** Copies and build trees are therefore only deleted through
   the `Site`.
 - **JSON instead of pickle.** Loading a pickle can execute code, and a file from a cluster must not be able to do that
@@ -201,17 +203,18 @@ class Site(ABC):
   tuner in one Slurm job) does not exist here. They work, but wait in the queue for every candidate; the tuner warns
   and names `-A 0` and `-A 3`. See section 10.
 
-*Ctrl-C* cancels the array, as today. Without a connection that is impossible: the tuner says so, names the Slurm job,
-and offers to cancel it at the next login.
+*Ctrl-C* cancels the array, as today. Without a connection that is impossible: the tuner says so and ends, and the next
+search cancels the job.
 
 ## 6. Results
 
-Times of different machines must not be compared. Every entry of `execution_results.json` and the result of the tuner
-get the field `machine` (name of the cluster; missing: this computer).
+Times of different machines must not be compared. Those of a cluster are therefore stored in a file of their own,
+`.discopop/project/clusters/<cluster>/execution_results.json`: many reports and plots read the file of the project, and
+none of them can mix the two by accident (a field `machine` in every entry was considered first). The result of the
+tuner (`auto_tuner/results.json`) names the cluster as `machine`.
 
 - Within a search nothing changes: reference and candidates run on the same cluster.
-- Reports and plots compare entries of one machine only and let the user choose which.
-- An entry replaces an equivalent one of the same machine only.
+- Reports and plots let the user choose the machine (step 5).
 - *Execute* and other local runs keep working with the selection the tuner found; the GUI names the machine it was
   measured on.
 
@@ -230,7 +233,8 @@ were fetched. For the rest, each cluster has a setting (`--cluster-cleanup` for 
 | `all` | deleted | deleted | nothing of the project remains |
 
 The helper is kept in all cases. `discopop_cluster clean` and a button in the GUI delete everything of a project
-(`--keep-project`: only the build trees). If the connection is lost during the clean-up, it is made up for at the next login.
+(`--keep-project`: only the build trees). If the connection is lost during the clean-up, it is made up for at the
+next login.
 
 ## 8. Use
 
@@ -287,7 +291,8 @@ GUI serves the command line as well.
 2. Connection, settings of a cluster, `discopop_cluster add / login / check` (**done**: `discopop_library/Cluster`).
    To be tried on the real cluster.
 3. Preparation: helper and project, clean-up (**done**).
-4. `--executor cluster`: stages, pause and new login, cancelling, field `machine`.
+4. `--executor cluster`: stages, pause and new login, cancelling, times per machine (**done**: `cluster_site.py`,
+   `cluster_remote.py`).
 5. GUI: clusters, login window, *Run on*, machine in the reports.
 
 Tests: a fake `ssh` and `rsync` that use a second local directory (like today's fake Slurm), so that they run in the
@@ -295,9 +300,9 @@ CI; and two containers by hand, a login node with a second factor and `MaxSessio
 tests. The same search has to give the same stages and jobs in all three modes. To be tested in particular: loss of
 the connection before and after the submission, during the transfer and during the clean-up.
 
-Test cluster (user, 2026-12-23): Slurm 23.11 in containers, two nodes with 2 CPUs, in `~/Software/slurm-ubuntu-cluster`;
-its `ssh/` adds a login with key and one-time code. Confirmed there: one login serves all requests, `rsync` and `sbatch`;
-the home directory is not visible on the nodes, `/work` is.
+Test cluster (user, 2026-12-23): Slurm 23.11 in containers, two nodes with 2 CPUs, in
+`~/Software/slurm-ubuntu-cluster`; its `ssh/` adds a login with key and one-time code. Confirmed there: one login
+serves all requests, `rsync` and `sbatch`; the home directory is not visible on the nodes, `/work` is.
 
 ## 12. Decisions
 

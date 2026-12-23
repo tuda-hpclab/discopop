@@ -761,9 +761,11 @@ def _store_execution_result(
     return result_dict
 
 
-def merge_execution_records(arguments: ProjectManagerArguments, records: Sequence[PATH]) -> None:
+def merge_execution_records(
+    arguments: ProjectManagerArguments, records: Sequence[PATH], directory: Optional[PATH] = None
+) -> None:
     """Add the entries of the files ``records``, written by processes on other machines (ProjectManagerArguments.
-    execution_records), to ``execution_results.json``."""
+    execution_records), to ``execution_results.json`` of the project or, for another machine, in ``directory``."""
     entries: List[Tuple[str, str, str, Dict[str, Any]]] = []
     for path in records:
         with open(path, "r") as f:
@@ -774,16 +776,18 @@ def merge_execution_records(arguments: ProjectManagerArguments, records: Sequenc
                     continue  # its writer was killed
                 entries.append((config_name, script_name, settings_name, entry))
     if entries:
-        _merge_execution_results(arguments, entries)
+        _merge_execution_results(arguments, entries, directory)
 
 
 def _merge_execution_results(
-    arguments: ProjectManagerArguments, entries: Sequence[Tuple[str, str, str, Dict[str, Any]]]
+    arguments: ProjectManagerArguments,
+    entries: Sequence[Tuple[str, str, str, Dict[str, Any]]],
+    directory: Optional[PATH] = None,
 ) -> None:
     """Append ``entries`` (configuration, script, settings, entry) to ``execution_results.json``; each replaces an
     equivalent one."""
-    with FileLock(os.path.join(arguments.project_dir, "execution_results.json.lock")):
-        execution_results_path = os.path.join(arguments.project_dir, "execution_results.json")
+    execution_results_path = os.path.join(directory or arguments.project_dir, "execution_results.json")
+    with FileLock(execution_results_path + ".lock"):
         execution_results: Dict[str, Any] = dict()
         if os.path.exists(execution_results_path):
             with open(execution_results_path, "r") as f:

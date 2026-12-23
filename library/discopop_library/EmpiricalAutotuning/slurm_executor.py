@@ -56,10 +56,12 @@ def division_of(arguments: AutotunerArguments, jobs: int) -> Tuple[List[List[int
 
 
 class SlurmExecutor(Executor):
-    def __init__(self, arguments: AutotunerArguments, get_unique_configuration_id: Callable[[], int]) -> None:
+    def __init__(
+        self, arguments: AutotunerArguments, get_unique_configuration_id: Callable[[], int], site: Optional[Site] = None
+    ) -> None:
         super().__init__(arguments)
         self._get_unique_configuration_id = get_unique_configuration_id
-        self._site: Site = LocalSite(arguments, lambda text: self._warn_once(text, text))
+        self._site: Site = site or LocalSite(arguments, lambda text: self._warn_once(text, text))
         self._keep_logs = False
         # the CPU model of the first result (the reference) and the warnings given
         self._cpu: Optional[str] = None

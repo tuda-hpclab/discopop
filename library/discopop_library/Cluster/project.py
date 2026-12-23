@@ -27,7 +27,9 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, List, Set, Tuple
 
-from discopop_library.Cluster.connection import Connection
+from filelock import BaseFileLock, FileLock, Timeout
+
+from discopop_library.Cluster.connection import Connection, socket_directory
 from discopop_library.Cluster.settings import DELETE_ALL, KEEP, ClusterError
 from discopop_library.ProjectManager.configurations.copy_exclusions import CopyExclusions
 from discopop_library.ProjectManager.configurations.copying import rewrite_file_mapping
@@ -74,6 +76,7 @@ class RemoteProject:
         identity = platform.node() + "\0" + self._local
         self.root = connection.cluster.directory + "/" + name + "-" + hashlib.sha256(identity.encode()).hexdigest()[:8]
         self.project = self.root + "/project"
+        self.cluster = connection.cluster
         self.exchange = self.root + "/exchange"
 
     def exists(self) -> bool:
@@ -87,6 +90,16 @@ class RemoteProject:
         if answer not in ("none", "own"):
             raise ClusterError(self.root + " on the cluster was not created by DiscoPoP and is not touched.")
         return answer == "own"
+
+    def lock(self) -> BaseFileLock:
+        """For everything that changes the working copy. It is only used from this computer."""
+        lock = FileLock(os.path.join(socket_directory(), os.path.basename(self.root) + ".project.lock"))
+        try:
+            lock.acquire(blocking=False)
+        except Timeout:
+            name = self._connection.cluster.name
+            raise ClusterError("Another search or transfer uses this project on " + name + " at the moment.")
+        return lock
 
     # ── transfer ─────────────────────────────────────────────────────────────
 
@@ -193,3 +206,31 @@ def _link(source: str, target: str) -> None:
     if os.path.exists(source):
         os.makedirs(os.path.dirname(target), exist_ok=True)
         os.symlink(source, target)
+
+
+def _size(size: float) -> str:
+    for unit in ("B", "KB", "MB"):
+        if size < 1000:
+            return str(round(size)) + " " + unit
+        size /= 1000
+    return str(round(size, 1)) + " GB"
+
+
+def confirm_transfer(remote: RemoteProject, yes: bool) -> None:
+    """Say what is transferred, and ask before the first transfer unless ``yes``."""
+    first = not remote.exists()
+    extent = remote.extent()
+    name = remote.cluster.name
+    print(str(extent.files) + " files, " + _size(extent.size) + " -> " + name + ":" + remote.project)
+    if extent.local_paths:
+        print("These name a path of this computer: " + ", ".join(extent.local_paths) + " (use $DP_PROJECT_ROOT_DIR)")
+    if not first or yes:
+        return
+    print("Largest: " + ", ".join(entry + " (" + _size(size) + ")" for entry, size in extent.largest))
+    print("Files git ignores are included. What is not needed can be listed in copy_exclude.json.")
+    try:
+        answer = input("Transfer the project to this cluster? [y/N] ")
+    except EOFError:
+        raise ClusterError("The first transfer has to be confirmed: discopop_cluster sync " + name)
+    if answer.strip().lower() not in ("y", "yes"):
+        raise ClusterError("Nothing was transferred.")

@@ -6,10 +6,11 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
+import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, List, Sequence, Set
+from typing import Any, Dict, List, Sequence, Set
 
 import pytest
 
@@ -106,6 +107,23 @@ def test_a_request_never_logs_in(tmp_path: Path, fake_ssh: Path) -> None:
     with pytest.raises(ConnectionLost):
         connection.rsync(["a", "b"])
     assert _logins(fake_ssh) == 1
+
+
+def test_the_login_does_not_take_input_meant_for_others(tmp_path: Path, fake_ssh: Path) -> None:
+    script = tmp_path / "bin" / "ssh"
+    script.write_text(script.read_text().replace("echo login", "cat; echo login"))
+    program = "import sys; from discopop_library.Cluster.connection import Connection; "
+    program += "from discopop_library.Cluster.settings import load_cluster; "
+    program += "Connection(load_cluster('lab')).login(); print('left: ' + sys.stdin.read())"
+    save_cluster(_cluster(tmp_path))
+    done = subprocess.run(
+        [sys.executable, "-c", program], input="y", capture_output=True, text=True, env={**os.environ, **_import_path()}
+    )
+    assert "left: y" in done.stdout
+
+
+def _import_path() -> Dict[str, str]:
+    return {"PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
 
 
 def test_a_failed_login_is_an_error(tmp_path: Path, fake_ssh: Path) -> None:

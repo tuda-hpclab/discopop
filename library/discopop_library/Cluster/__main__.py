@@ -11,10 +11,12 @@
 import sys
 from argparse import ArgumentParser, Namespace
 from dataclasses import replace
+from typing import Callable, List
 
 from discopop_library.Cluster.check import check
 from discopop_library.Cluster.connection import Connection
-from discopop_library.Cluster.project import RemoteProject
+from discopop_library.Cluster.helper import prepare_helper
+from discopop_library.Cluster.project import RemoteProject, confirm_transfer
 from discopop_library.Cluster.settings import (
     CLEANUPS,
     DELETE_ALL,
@@ -26,6 +28,7 @@ from discopop_library.Cluster.settings import (
     load_cluster,
     save_cluster,
 )
+from discopop_library.EmpiricalAutotuning.slurm import SlurmError
 
 _SETTINGS = ("host", "directory", "python", "setup", "ssh_options", "cleanup", "idle_minutes")
 
@@ -68,29 +71,17 @@ def build_parser() -> ArgumentParser:
     return parser
 
 
-def _size(size: float) -> str:
-    for unit in ("B", "KB", "MB"):
-        if size < 1000:
-            return str(round(size)) + " " + unit
-        size /= 1000
-    return str(round(size, 1)) + " GB"
+def _change(remote: RemoteProject, connection: Connection, action: Callable[[], None]) -> None:
+    """Do ``action`` when no search uses the project any more, not even one that was killed."""
+    from discopop_library.EmpiricalAutotuning.cluster_site import tidy
 
-
-def _sync(remote: RemoteProject, cluster: Cluster, yes: bool) -> int:
-    first = not remote.exists()
-    extent = remote.extent()
-    print(str(extent.files) + " files, " + _size(extent.size) + " -> " + cluster.name + ":" + remote.project)
-    if extent.local_paths:
-        print("These name a path of this computer: " + ", ".join(extent.local_paths) + " (use $DP_PROJECT_ROOT_DIR)")
-    if first and not yes:
-        print("Largest: " + ", ".join(name + " (" + _size(size) + ")" for name, size in extent.largest))
-        print("Files git ignores are included. What is not needed can be listed in copy_exclude.json.")
-        if input("Transfer the project to this cluster? [y/N] ").strip().lower() not in ("y", "yes"):
-            print("Nothing was transferred.")
-            return 1
-    remote.sync()
-    print("The working copy is up to date.")
-    return 0
+    lock = remote.lock()
+    try:
+        if remote.exists():
+            tidy(connection, prepare_helper(connection), remote)
+        action()
+    finally:
+        lock.release()
 
 
 def _report(step: str, succeeded: bool, text: str) -> None:
@@ -137,11 +128,16 @@ def _run(arguments: Namespace) -> int:
         delete_cluster(cluster.name)
         print("Removed. What is in " + cluster.directory + " on the cluster was not deleted.")
     elif command == "sync":
-        return _sync(RemoteProject(connection, arguments.project), cluster, arguments.yes)
+        remote = RemoteProject(connection, arguments.project)
+        confirm_transfer(remote, arguments.yes)
+        _change(remote, connection, remote.sync)
+        print("The working copy is up to date.")
     elif command == "clean":
         remote = RemoteProject(connection, arguments.project)
-        deleted = remote.clean(KEEP_PROJECT if arguments.keep_project else DELETE_ALL)
-        print("Deleted." if deleted else "There is nothing of this project on the cluster.")
+        cleanup = KEEP_PROJECT if arguments.keep_project else DELETE_ALL
+        deleted: List[bool] = []
+        _change(remote, connection, lambda: deleted.append(remote.clean(cleanup)))
+        print("Deleted." if deleted[0] else "There is nothing of this project on the cluster.")
     elif command == "check":
         return 0 if check(connection, arguments.submit, arguments.wait, _report) else 1
     return 0
@@ -150,7 +146,7 @@ def _run(arguments: Namespace) -> int:
 def main() -> None:
     try:
         sys.exit(_run(build_parser().parse_args()))
-    except ClusterError as error:
+    except (ClusterError, SlurmError) as error:
         print("ERROR: " + str(error), file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:

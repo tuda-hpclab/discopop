@@ -66,7 +66,7 @@ class Package:
     def from_json(text: str) -> "Package":
         data = json.loads(text)
         data["arguments"] = AutotunerArguments(**data["arguments"])
-        data["works"] = [Work(**{**work, "job": _job(work["job"])}) for work in data["works"]]
+        data["works"] = [Work(**{**work, "job": job_of(work["job"])}) for work in data["works"]]
         return Package(**data)
 
 
@@ -86,12 +86,12 @@ class NodeResult:
     def from_json(text: str) -> "NodeResult":
         data = json.loads(text)
         result = data["result"]
-        result["job"] = _job(result["job"])
+        result["job"] = job_of(result["job"])
         result["execution"] = ExecutionResult(**result["execution"])
         return NodeResult(**{**data, "result": JobResult(**result)})
 
 
-def _job(data: Dict[str, Any]) -> Job:
+def job_of(data: Dict[str, Any]) -> Job:
     return Job(**{**data, "suggestions": tuple(data["suggestions"]), "kind": JobKind(data["kind"])})
 
 

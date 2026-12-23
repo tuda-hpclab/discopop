@@ -14,6 +14,15 @@ import sys
 from dataclasses import replace
 from typing import Optional
 
+from discopop_library.Cluster.connection import Connection
+from discopop_library.Cluster.project import RemoteProject
+from discopop_library.Cluster.settings import (
+    CLEANUPS,
+    ClusterError,
+    cluster_names,
+    clusters_directory,
+    load_cluster,
+)
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import (
     DEFAULT_MAX_PACKAGES,
     DEFAULT_MAX_PARALLEL,
@@ -27,6 +36,7 @@ from discopop_library.EmpiricalAutotuning.slurm_header import (
     header_problems,
     load_header,
     parse_options,
+    read_header,
     read_text,
     required_options,
 )
@@ -71,8 +81,9 @@ def parse_args() -> AutotunerArguments:
     "optimization algorithm's search space to this comma separated list of suggestion ids (and ranges are NOT expanded "
     "here; pass explicit ids). With -A 0, a listed id the hotspot loader could not classify is measured as well. "
     "Ignored when -s/--suggestions is given.")
-    parser.add_argument("-t", "--threads", type=int, default=non_null_default_core_count, help="Value of "
-    "OMP_NUM_THREADS used during execution. Default: os.cpu_count()/2 = " + str(non_null_default_core_count))
+    parser.add_argument("-t", "--threads", type=int, default=None, help="Value of "
+    "OMP_NUM_THREADS used during execution. Default: os.cpu_count()/2 = " + str(non_null_default_core_count) + "; has "
+    "to be given with --executor cluster")
     parser.add_argument("-ht", "--hotspot-types", type=str, default="yes,no,maybe", help="Hotspot types to be "
     "considered. If no hotspot information exists, all suggestions will be classified as 'yes'. Options: yes,no,maybe. "
     "Default: yes,no,maybe")
@@ -131,32 +142,38 @@ def parse_args() -> AutotunerArguments:
     "same time, for searches that try several independent ones (-A 0, -A 3, --compile-only). Runs are never parallel, "
     "so the measurements are not affected. Needs a build tree per worker (deleted at the end) and the memory of N "
     "compilations: if compile.sh already uses all cores (make -j), a larger N gains little. Default: 1")
-    parser.add_argument("--executor", choices=["local", "slurm"], default="local", help="Where the candidates are "
-    "built and run: on this computer, one after the other, or as jobs of a Slurm cluster, several at a time. Useful "
+    parser.add_argument("--executor", choices=["local", "slurm", "cluster"], default="local", help="Where the "
+    "candidates are built and run: on this computer, one after the other, or as jobs of a Slurm cluster, several at "
+    "a time. Useful "
     "for searches that try several independent candidates (-A 0, -A 3, --compile-only); for the others, submit the "
     "whole tuner as one Slurm job instead. The project's parent directory must be on a file system the nodes share. "
-    "Default: local")
+    "cluster: the same on a cluster this computer reaches via SSH (discopop_cluster add); the project is copied there, "
+    "while the search itself stays here. Default: local")
+    parser.add_argument("--cluster", default=None, metavar="NAME", help="[cluster] The cluster, as described "
+    "with discopop_cluster add. Default: the only one")
+    parser.add_argument("--cluster-cleanup", choices=CLEANUPS, default=None, help="[cluster] What is kept of "
+    "the project on the cluster, instead of what its settings say")
     division = parser.add_mutually_exclusive_group()
-    division.add_argument("--max-packages", type=int, default=None, metavar="M", help="[--executor slurm] Divide the "
+    division.add_argument("--max-packages", type=int, default=None, metavar="M", help="[slurm, cluster] Divide the "
     "candidates of a stage into at most M Slurm jobs. Default: 4")
-    division.add_argument("--jobs-per-package", type=int, default=None, metavar="N", help="[--executor slurm] Divide "
+    division.add_argument("--jobs-per-package", type=int, default=None, metavar="N", help="[slurm, cluster] Divide "
     "the candidates of a stage into Slurm jobs of at most N candidates.")
     parser.add_argument("--max-parallel", type=int, default=None, metavar="P", help="[--jobs-per-package] Run at most "
     "P of the Slurm jobs at the same time; 0: no limit. Default: 4")
-    parser.add_argument("--slurm-options", default="", metavar="OPTIONS", help="[--executor slurm] Options for sbatch "
+    parser.add_argument("--slurm-options", default="", metavar="OPTIONS", help="[slurm, cluster] Options for sbatch "
     "in one argument, e.g. --slurm-options=\"-p partition -t 1:00:00\". The time limit applies to a Slurm job, i.e. to "
     "all of its candidates.")
-    parser.add_argument("--slurm-build-options", default="", metavar="OPTIONS", help="[--executor slurm] Further "
+    parser.add_argument("--slurm-build-options", default="", metavar="OPTIONS", help="[slurm, cluster] Further "
     "options for the Slurm jobs that build candidates, which share their nodes with other jobs, e.g. "
     "--slurm-build-options=\"-c 4\" for builds with make -j")
-    parser.add_argument("--slurm-header", default=None, metavar="FILE", help="[--executor slurm] Use the #SBATCH lines "
+    parser.add_argument("--slurm-header", default=None, metavar="FILE", help="[slurm, cluster] Use the #SBATCH lines "
     "and commands (module load) of FILE as the header of the job files instead of the stored header, which is that of "
     "the project (.discopop/project/slurm/header.sh, header_build.sh) or else the default in ~/.discopop_config/slurm")
-    parser.add_argument("--slurm-build-header", default=None, metavar="FILE", help="[--executor slurm] Lines to add to "
+    parser.add_argument("--slurm-build-header", default=None, metavar="FILE", help="[slurm, cluster] Lines to add to "
     "the header for the Slurm jobs that build candidates; the same option replaces the one in the header")
-    parser.add_argument("--print-slurm-job", action="store_true", help="[--executor slurm] Print the job files and "
+    parser.add_argument("--print-slurm-job", action="store_true", help="[slurm, cluster] Print the job files and "
     "exit. Nothing is submitted.")
-    parser.add_argument("--no-shared-builds", dest="shared_builds", action="store_false", help="[--executor slurm] "
+    parser.add_argument("--no-shared-builds", dest="shared_builds", action="store_false", help="[slurm, cluster] "
     "Build the candidates on the exclusive nodes that run them, one after the other in the same build tree, instead of "
     "in Slurm jobs of their own on shared nodes. Waits only once per stage in the queue and uses "
     "compile_incremental.sh, but reserves whole nodes for the builds as well.")
@@ -204,10 +221,12 @@ def parse_args() -> AutotunerArguments:
         print("ERROR: --local-workers must be at least 1")
         sys.exit(1)
 
-    slurm_error = _check_slurm_options(arguments)
+    slurm_error = _check_slurm_options(arguments) or _check_cluster_options(arguments)
     if slurm_error is not None:
         print("ERROR: " + slurm_error)
         sys.exit(1)
+    if arguments.threads is None:
+        arguments.threads = non_null_default_core_count
     try:
         header = _slurm_header(arguments)
     except (OSError, ValueError) as error:
@@ -245,10 +264,14 @@ def parse_args() -> AutotunerArguments:
         slurm_build_options=arguments.slurm_build_options,
         slurm_header=header.measurement,
         slurm_build_header=header.build,
+        cluster=arguments.cluster or "",
+        cluster_cleanup=arguments.cluster_cleanup,
         noise_threshold=arguments.noise_threshold,
         hs_min_share=arguments.hs_min_share,
         max_measurements=arguments.max_measurements,
-        skip_removal_pass=arguments.skip_removal_pass,
+        # the refinement of a selection (-s) needs the hotspot detection, which the cluster does not have
+        skip_removal_pass=arguments.skip_removal_pass
+        or (arguments.executor == "cluster" and arguments.suggestions is not None),
         execution_time_regex=arguments.execution_time_regex,
         execution_repetitions=arguments.execution_repetitions,
         time_budget=arguments.time_budget,
@@ -264,10 +287,12 @@ def parse_args() -> AutotunerArguments:
 
 def _slurm_header(arguments: Namespace) -> SlurmHeader:
     """The header for this run; raises OSError or ValueError if it cannot be used."""
-    if arguments.executor != "slurm":
+    if arguments.executor == "local":
         return SlurmHeader()
     if arguments.slurm_header is not None:
         header = SlurmHeader(read_text(arguments.slurm_header))
+    elif arguments.executor == "cluster":
+        header = read_header(os.path.join(clusters_directory(), arguments.cluster)) or SlurmHeader()
     else:
         header = load_header(os.path.join(arguments.dot_dp_path, "project"))[0]
     if arguments.slurm_build_header is not None:
@@ -275,14 +300,20 @@ def _slurm_header(arguments: Namespace) -> SlurmHeader:
     problems = header_problems(header)
     if problems:
         raise ValueError(os.linesep.join(["", *problems]))
+    if arguments.executor == "cluster" and (setup := load_cluster(arguments.cluster).setup):
+        # the jobs start the interpreter of the helper
+        header = replace(header, measurement=header.measurement.rstrip("\n") + "\n" + setup + "\n")
     return header
 
 
 def _print_slurm_jobs(arguments: AutotunerArguments) -> None:
     from discopop_library.EmpiricalAutotuning.slurm_site import job_file_of
 
+    root = ""
+    if arguments.executor == "cluster":
+        root = RemoteProject(Connection(load_cluster(arguments.cluster)), arguments.project_path).project
     for title, exclusive in (("Build jobs", False), ("Measurement jobs", True)):
-        file = job_file_of(arguments, exclusive, required_options(exclusive, 4, 4), "<directory>", "<program>")
+        file = job_file_of(arguments, exclusive, required_options(exclusive, 4, 4), "<directory>", "<program>", root)
         print("# ---- " + title + " (as for a stage with 4 Slurm jobs) ----")
         for note in file.notes + file.warnings:
             print("# NOTE: " + note)
@@ -291,13 +322,13 @@ def _print_slurm_jobs(arguments: AutotunerArguments) -> None:
 
 def _check_slurm_options(arguments: Namespace) -> Optional[str]:
     """What is wrong with the options for the execution on a cluster, or None."""
-    if arguments.executor != "slurm":
+    if arguments.executor == "local":
         given = [arguments.max_packages, arguments.jobs_per_package, arguments.max_parallel]
         texts = arguments.slurm_options + arguments.slurm_build_options
         given += [arguments.slurm_header, arguments.slurm_build_header]
         others = texts or not arguments.shared_builds or arguments.print_slurm_job
         if any(value is not None for value in given) or others:
-            return "the options for Slurm need --executor slurm"
+            return "the options for Slurm need --executor slurm or cluster"
         return None
     if arguments.max_packages is not None and arguments.max_packages < 1:
         return "--max-packages must be at least 1"
@@ -308,20 +339,39 @@ def _check_slurm_options(arguments: Namespace) -> Optional[str]:
     if arguments.max_parallel is not None and arguments.max_parallel < 0:
         return "--max-parallel must not be negative"
     if arguments.time_budget > 0:
-        return (
-            "--time-budget does not work with --executor slurm, as the time in the queue would count. Submit the whole "
-            "tuner as one Slurm job instead"
-        )
+        text = " does not work with --executor " + str(arguments.executor) + ", as the time in the queue would count."
+        whole = " Submit the whole tuner as one Slurm job instead" if arguments.executor == "slurm" else ""
+        return "--time-budget" + text + whole
     if arguments.local_workers > 1:
-        return "--local-workers does not work with --executor slurm"
+        return "--local-workers does not work with --executor " + str(arguments.executor)
     try:
         parse_options(shlex.split(arguments.slurm_options) + shlex.split(arguments.slurm_build_options))
     except ValueError as error:
         return "--slurm-options / --slurm-build-options: " + str(error)
-    if arguments.print_slurm_job:
+    if arguments.print_slurm_job or arguments.executor == "cluster":
         return None
     status = slurm_status()
     return None if status.available else "--executor slurm: " + status.text
+
+
+def _check_cluster_options(arguments: Namespace) -> Optional[str]:
+    if arguments.executor != "cluster":
+        if arguments.cluster is not None or arguments.cluster_cleanup is not None:
+            return "--cluster and --cluster-cleanup need --executor cluster"
+        return None
+    if arguments.cluster is None:
+        if len(cluster_names()) != 1:
+            return "--executor cluster needs --cluster NAME (known: " + (", ".join(cluster_names()) or "none") + ")"
+        arguments.cluster = cluster_names()[0]
+    if arguments.threads is None:
+        return "--executor cluster needs the number of threads (-t), as the nodes differ from this computer"
+    if arguments.skip_cleanup:
+        return "--skip-cleanup does not work with --executor cluster"
+    try:
+        load_cluster(arguments.cluster)
+    except ClusterError as error:
+        return str(error)
+    return None
 
 
 def _slurm_hint(arguments: AutotunerArguments) -> Optional[str]:
@@ -331,6 +381,13 @@ def _slurm_hint(arguments: AutotunerArguments) -> Optional[str]:
         return (
             "This search tries one candidate after the other, and each waits in the queue of Slurm. It is faster to "
             'submit the whole tuner as one Slurm job: sbatch --nodes=1 --exclusive --wrap "discopop_auto_tuner ..."'
+        )
+    if arguments.executor == "cluster" and arguments.suggestions is not None:
+        return "The selection is measured without its refinement, which needs the hotspot detection on the cluster."
+    if arguments.executor == "cluster" and not independent:
+        return (
+            "This search tries one candidate after the other, and each waits in the queue of Slurm. -A 0 and -A 3 try "
+            "several at a time."
         )
     # inside a Slurm job, the choice was made already
     if arguments.executor == "local" and independent and shutil.which("sbatch") and "SLURM_JOB_ID" not in os.environ:
@@ -356,7 +413,7 @@ def main() -> None:
         sys.stdout.flush()
         print("ERROR: " + str(e), file=sys.stderr)
         sys.exit(1)
-    except SlurmError as e:
+    except (ClusterError, SlurmError) as e:
         sys.stdout.flush()
         print("ERROR: " + str(e), file=sys.stderr)
         sys.exit(1)

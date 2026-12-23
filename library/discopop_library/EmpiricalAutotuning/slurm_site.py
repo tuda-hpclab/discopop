@@ -96,13 +96,15 @@ class Site(ABC):
 class LocalSite(Site):
     """This computer can submit Slurm jobs and shares its files with the nodes."""
 
-    def __init__(self, arguments: AutotunerArguments, warn: Callable[[str], None]) -> None:
+    def __init__(
+        self, arguments: AutotunerArguments, warn: Callable[[str], None], directory: Optional[Path] = None
+    ) -> None:
+        """``directory`` is where files are exchanged with the nodes, by default a new one in the project."""
         self._arguments = arguments
         self._warn = warn
         run = time.strftime("%Y-%m-%d_%H-%M-%S_") + str(os.getpid())
-        self._directory = Path(
-            builds_dir_of(os.path.abspath(arguments.project_path) + "/.discopop/project"), "slurm", run
-        )
+        builds = builds_dir_of(os.path.abspath(arguments.project_path) + "/.discopop/project")
+        self._directory = directory or Path(builds, "slurm", run)
         self.poll_seconds = POLL_SECONDS
         self.logs = str(self._directory)
         self._array: Optional[JobArray] = None
@@ -140,9 +142,15 @@ class LocalSite(Site):
         for path in file.logs:
             _create_folder(log_folder(path))
         self.logs = ", ".join(file.logs)
-        with _deferred_interrupt():
+        with deferred_interrupt():
             self._array = submit_array(str(script), required, options_of(self._arguments, exclusive))
         return self._array
+
+    def resume(self, phase: Path, array: Optional[JobArray], packages: int, known: Sequence[int], query: bool) -> None:
+        """Go on with an array submitted by another process, whose files are in ``phase``. The results ``known`` are not
+        reported again; ``query``: whether the next poll() asks Slurm."""
+        self._array, self._phase, self._packages, self._reported = array, phase, packages, set(known)
+        self._next_query = 0.0 if query else float("inf")
 
     def poll(self) -> Update:
         # looked at before the results, which are written earlier
@@ -165,7 +173,7 @@ class LocalSite(Site):
     def cancel(self) -> bool:
         if self._array is None:
             return False
-        with _deferred_interrupt():
+        with deferred_interrupt():
             self._cancel(self._array)
         return True
 
@@ -199,17 +207,23 @@ class LocalSite(Site):
 
 
 def job_file_of(
-    arguments: AutotunerArguments, exclusive: bool, required: Sequence[Option], directory: str, command: str
+    arguments: AutotunerArguments,
+    exclusive: bool,
+    required: Sequence[Option],
+    directory: str,
+    command: str,
+    root: str = "",
 ) -> JobFile:
-    """The job file of an array whose files are in ``directory``."""
+    """The job file of an array whose files are in ``directory``. ``root`` is the project if it is on a cluster."""
     return job_file(
         SlurmHeader(arguments.slurm_header, arguments.slurm_build_header),
         exclusive,
         parse_options(shlex.split(options_of(arguments, exclusive))),
         required,
-        os.path.abspath(arguments.project_path),
+        root or os.path.abspath(arguments.project_path),
         os.path.join(directory, "log_%a.txt"),
         command,
+        expand_home=not root,
     )
 
 
@@ -219,7 +233,7 @@ def options_of(arguments: AutotunerArguments, exclusive: bool) -> str:
 
 
 @contextmanager
-def _deferred_interrupt() -> Iterator[None]:
+def deferred_interrupt() -> Iterator[None]:
     """Hold back a Ctrl-C until the block has ended: it must not separate a submitted job from its id."""
     received: List[int] = []
     previous = signal.signal(signal.SIGINT, lambda number, _frame: received.append(number))

@@ -28,6 +28,11 @@ case " $* " in *" BatchMode=yes "*" ProxyCommand=false "*) ;; *) exit 99 ;; esac
 [ -e $state/connected ] || exit 255
 if [ -e $state/drop ]; then rm $state/drop $state/connected; exit 255; fi
 echo "Welcome to the cluster"
+# /etc/profile may set another one
+export KEPT_PATH="$PATH"
+if [ -e $state/lose_answer ] && [[ "${{@: -1}}" == *base64* ]]; then
+  rm $state/lose_answer; bash -c "${{@: -1}}" > /dev/null 2>&1; rm $state/connected; exit 255
+fi
 exec bash -c "${{@: -1}}"
 """
 _RSYNC = """#!/bin/bash
@@ -71,6 +76,7 @@ def fake_ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name, text in scripts.items():
         (commands / name).write_text(text.format(state=state, python=sys.executable))
         (commands / name).chmod(0o755)
+    (tmp_path / "home" / ".bash_profile").write_text('export PATH="$KEPT_PATH"\n')
     monkeypatch.setenv("PATH", str(commands) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))

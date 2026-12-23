@@ -59,11 +59,11 @@ class AutotunerArguments(GeneralArguments):
     kept_build_trees: bool = True
     # How many candidates of a stage are built at the same time (executor.LocalExecutor); they are run one by one
     local_workers: int = 1
-    # Where the stages are executed: "local" or "slurm" (slurm_executor.py). A stage is divided into at most
-    # ``max_packages`` Slurm jobs or, if it is set, into Slurm jobs of at most ``jobs_per_package`` candidates, of
-    # which ``max_parallel`` run at the same time (0: no limit). Candidates are built on shared nodes first, each in a
-    # copy of the project, and exclusive nodes only run them; without ``shared_builds`` they are built there as well,
-    # one after the other in the same build tree.
+    # Where the stages are executed: "local", "slurm" (slurm_executor.py) or "cluster" (cluster_site.py). A stage is
+    # divided into at most ``max_packages`` Slurm jobs or, if it is set, into Slurm jobs of at most
+    # ``jobs_per_package`` candidates, of which ``max_parallel`` run at the same time (0: no limit). Candidates are
+    # built on shared nodes first, each in a copy of the project, and exclusive nodes only run them; without
+    # ``shared_builds`` they are built there as well, one after the other in the same build tree.
     executor: str = "local"
     max_packages: int = DEFAULT_MAX_PACKAGES
     jobs_per_package: Optional[int] = None
@@ -74,6 +74,9 @@ class AutotunerArguments(GeneralArguments):
     # the header of the Slurm jobs (slurm_header.SlurmHeader)
     slurm_header: str = ""
     slurm_build_header: Optional[str] = None
+    # the name of the cluster, and what is kept there instead of what its settings say (Cluster/settings.py)
+    cluster: str = ""
+    cluster_cleanup: Optional[str] = None
     # ProjectManagerArguments.execution_records, set for a package
     execution_records: Optional[str] = None
     # Tuning knobs of the hotspot-guided region descent (-A 6). Defaults are chosen so

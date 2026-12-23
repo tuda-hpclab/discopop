@@ -19,7 +19,7 @@ import pytest
 from discopop_library.Cluster import helper as helper_module
 from discopop_library.Cluster.__main__ import main
 from discopop_library.Cluster.connection import Connection
-from discopop_library.Cluster.helper import ENTRY, helper_files, prepare_helper
+from discopop_library.Cluster.helper import IMPORT, helper_files, prepare_helper
 from discopop_library.Cluster.project import RemoteProject
 from discopop_library.Cluster.settings import DELETE_ALL, KEEP, KEEP_PROJECT, Cluster, ClusterError, save_cluster
 
@@ -86,7 +86,7 @@ def test_the_helper_works_without_anything_else(tmp_path: Path) -> None:
         (tmp_path / "helper" / name).symlink_to(path)
     modules = [name[: -len(".py")].replace("/", ".").removesuffix(".__init__") for name in sorted(files)]
     code = f"import sys, importlib; sys.path[:0] = {[str(tmp_path / 'helper'), str(tmp_path / 'others')]}\n"
-    code += f"for name in {[ENTRY, *modules]}: importlib.import_module(name)"
+    code += f"for name in {modules}: importlib.import_module(name)"
     # without the packages installed here
     done = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -99,7 +99,7 @@ def test_the_helper_is_copied_once_per_version(
     assert prepare_helper(connection) == first
     assert (fake_ssh / "log").read_text().count("venv") == 1 and len((fake_ssh / "rsync").read_text().splitlines()) == 1
     assert PACKAGES <= set((fake_ssh / "pip").read_text().split())
-    assert connection.run(first.command("import " + ENTRY + "; print(sys.argv[1:])", "a b")).stdout == "['a b']\n"
+    assert connection.run(first.command(IMPORT + "; print(sys.argv[1:])", "a b")).stdout == "['a b']\n"
 
     # another version; the first one was not used for a long time
     long_ago = time.time() - 40 * 86400
@@ -183,6 +183,8 @@ def test_the_clean_up_deletes_what_is_not_kept(
 
 
 def test_an_interrupted_clean_up_can_be_repeated(connection: Connection, project: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can delete everything")
     remote = RemoteProject(connection, str(project))
     remote.sync()
     locked = Path(remote.project, "input")

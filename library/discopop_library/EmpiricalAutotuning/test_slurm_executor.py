@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List
 
 import pytest
 
-from discopop_library.EmpiricalAutotuning import slurm, slurm_executor, slurm_site
+from discopop_library.EmpiricalAutotuning import slurm, slurm_site
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.executor import Job, JobKind, JobResult, Stage, configuration_of
 from discopop_library.EmpiricalAutotuning.__main__ import parse_args
@@ -32,22 +32,8 @@ from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS, intervals,
 
 
 @pytest.fixture(autouse=True)
-def cluster(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
-    state = tmp_path_factory.mktemp("slurm")
-    commands = tmp_path_factory.mktemp("commands")
-    for name in slurm.COMMANDS:
-        # not a link: the commands go by their name
-        (commands / name).write_text(
-            "#!" + sys.executable + "\n" + Path(__file__).with_name("fake_slurm.py").read_text()
-        )
-        (commands / name).chmod(0o755)
-    monkeypatch.setenv("PATH", str(commands) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("FAKE_SLURM", str(state))
-    monkeypatch.setattr(slurm_site, "POLL_SECONDS", 0.05)
-    monkeypatch.setattr(slurm_site, "QUERY_SECONDS", 0.2)
-    monkeypatch.setattr(slurm_executor, "GRACE_SECONDS", 0.5)
-    monkeypatch.setattr(slurm, "_SUBMIT_PAUSE_SECONDS", 0)
-    return state
+def cluster(fake_slurm: Path) -> Path:
+    return fake_slurm
 
 
 def _executor(project: Path, **overrides: Any) -> SlurmExecutor:

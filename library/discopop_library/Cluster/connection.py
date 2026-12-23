@@ -43,7 +43,7 @@ class ConnectionLost(ClusterError):
         super().__init__("Not connected to " + cluster.name + ". Log in with: discopop_cluster login " + cluster.name)
 
 
-def _socket_directory() -> str:
+def socket_directory() -> str:
     """A directory only the user can access. Not in the home directory: network file systems have no sockets."""
     directory = os.environ.get("XDG_RUNTIME_DIR") or ""
     if os.path.isdir(directory):
@@ -62,7 +62,7 @@ class Connection:
         self.cluster = cluster
         # another host or other options are another connection; short, as the path of a socket is limited
         identity = "\0".join([cluster.name, cluster.host, cluster.ssh_options])
-        self._socket = os.path.join(_socket_directory(), hashlib.sha256(identity.encode()).hexdigest()[:16])
+        self._socket = os.path.join(socket_directory(), hashlib.sha256(identity.encode()).hexdigest()[:16])
         shared = [*_PLAIN, "-o", "ControlPath=" + self._socket]
         self._login = ["ssh", *shlex.split(cluster.ssh_options), *shared]
         # without the options of the user: the first one counts, so a ProxyCommand (or -J) of theirs could log in
@@ -84,7 +84,8 @@ class Connection:
         options = ["-o", "ControlMaster=yes", "-o", "ControlPersist=" + str(60 * self.cluster.idle_minutes)]
         command = [*self._login, *options, *_KEEP_ALIVE, "-o", "ConnectTimeout=30", self.cluster.host, "true"]
         try:
-            answer = subprocess.run(command)
+            # it asks in the terminal, and would take away what is meant for this program
+            answer = subprocess.run(command, stdin=subprocess.DEVNULL)
         except OSError as error:
             raise ClusterError("ssh cannot be started: " + str(error))
         if not self.connected():

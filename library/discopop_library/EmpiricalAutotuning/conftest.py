@@ -7,12 +7,15 @@
 # directory for details.
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Iterator
 
 import pytest
 
+from discopop_library.EmpiricalAutotuning import slurm, slurm_executor, slurm_site
 from discopop_library.EmpiricalAutotuning.output.progress import ProgressReporter, set_active_reporter
 from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS
 
@@ -59,3 +62,23 @@ def events(tmp_path: Path) -> Iterator[Path]:
     yield path
     set_active_reporter(None)
     reporter.close()
+
+
+@pytest.fixture
+def fake_slurm(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The commands of ``fake_slurm.py``; the directory of their state."""
+    state = tmp_path_factory.mktemp("slurm")
+    commands = tmp_path_factory.mktemp("commands")
+    for name in slurm.COMMANDS:
+        # not a link: the commands go by their name
+        (commands / name).write_text(
+            "#!" + sys.executable + "\n" + Path(__file__).with_name("fake_slurm.py").read_text()
+        )
+        (commands / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(commands) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("FAKE_SLURM", str(state))
+    monkeypatch.setattr(slurm_site, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr(slurm_site, "QUERY_SECONDS", 0.2)
+    monkeypatch.setattr(slurm_executor, "GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(slurm, "_SUBMIT_PAUSE_SECONDS", 0)
+    return state

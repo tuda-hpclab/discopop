@@ -6,8 +6,9 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""The part of DiscoPoP that runs on a cluster: what a package of the autotuner (``EmpiricalAutotuning/package.py``)
-imports, copied from this installation, so that both sides always are the same version.
+"""The part of DiscoPoP that runs on a cluster: what the jobs of the autotuner (``EmpiricalAutotuning/package.py``) and
+its program for the login node (``cluster_remote.py``) import, copied from this installation, so that both sides always
+are the same version.
 
 ``<directory of the cluster>/helper`` holds one directory per version (a hash of the files) and a virtual environment
 with the few other packages the files import. What was not used for a month is deleted.
@@ -26,7 +27,12 @@ from typing import Dict, Iterator, Set, Tuple
 from discopop_library.Cluster.connection import Connection
 from discopop_library.Cluster.settings import ClusterError
 
-ENTRY = "discopop_library.EmpiricalAutotuning.package"
+# what the nodes and the login node start
+ENTRIES = (
+    "discopop_library.EmpiricalAutotuning.package",
+    "discopop_library.EmpiricalAutotuning.cluster_remote",
+)
+IMPORT = "import " + ", ".join(ENTRIES)
 _OWN = ("discopop_library", "discopop_explorer", "discopop_hotspot_analyzer")
 _INSTALL_SECONDS = 900
 
@@ -36,12 +42,15 @@ class Helper:
     # on the cluster: the files, and the interpreter that can import them
     directory: str
     python: str
+    # the commands that make the interpreter available
+    setup: str = ""
 
     def command(self, code: str, *arguments: str) -> str:
         """Execute ``code`` with the modules of the helper, for a shell. Not with PYTHONPATH, which would also affect
         the programs of the project."""
         start = "import sys; sys.path[:0] = " + repr([self.directory]) + "; " + code
-        return shlex.join([self.python, "-c", start, *arguments])
+        setup = self.setup + "\n" if self.setup else ""
+        return setup + shlex.join([self.python, "-c", start, *arguments])
 
 
 def _imports(tree: ast.AST) -> Iterator[str]:
@@ -63,7 +72,7 @@ def helper_files() -> Tuple[Dict[str, str], Set[str]]:
     files: Dict[str, str] = {}
     packages: Set[str] = set()
     roots: Dict[str, str] = {}
-    modules, seen = [ENTRY], set()
+    modules, seen = list(ENTRIES), set()
     while modules:
         parts = modules.pop().split(".")
         if parts[0] not in _OWN:
@@ -112,7 +121,7 @@ def prepare_helper(connection: Connection) -> Helper:
     environment = (
         base + "/venv-" + hashlib.sha256("\0".join([cluster.python, cluster.setup, needed]).encode()).hexdigest()[:8]
     )
-    helper = Helper(directory, environment + "/bin/python")
+    helper = Helper(directory, environment + "/bin/python", cluster.setup)
 
     state = (
         "cd "
@@ -153,7 +162,7 @@ def prepare_helper(connection: Connection) -> Helper:
             + "/.complete"
         )
         _succeed(connection, install, "The Python environment of the helper cannot be created.", _INSTALL_SECONDS)
-    _succeed(connection, helper.command("import " + ENTRY), "The helper does not work on the cluster.")
+    _succeed(connection, helper.command(IMPORT), "The helper does not work on the cluster.")
     _succeed(
         connection,
         "find "
