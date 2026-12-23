@@ -147,14 +147,14 @@ def _check(connection: Connection, submit: bool = False) -> List[str]:
 def test_a_usable_cluster_passes_the_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    save_cluster(_cluster(tmp_path, python=sys.executable, setup="export FROM_SETUP=1"))
+    save_cluster(_cluster(tmp_path, python="cluster_python", setup="export FROM_SETUP=1"))
     assert _command(monkeypatch, "check", "lab") == 1
     assert _command(monkeypatch, "login", "lab") == 0
     assert _command(monkeypatch, "check", "lab", "--submit") == 0
     printed = capsys.readouterr().out
     assert "partitions: main" in printed and "a test job ran on" in printed
     # nothing is left behind
-    assert list((tmp_path / "base").iterdir()) == []
+    assert [path.name for path in (tmp_path / "base").iterdir()] == ["helper"]
 
 
 def test_the_check_names_the_first_problem(tmp_path: Path, fake_ssh: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -164,12 +164,12 @@ def test_the_check_names_the_first_problem(tmp_path: Path, fake_ssh: Path, monke
 
     monkeypatch.setattr(check_module.time, "sleep", lambda _seconds: None)  # type: ignore[attr-defined]
     (fake_ssh / "blind").touch()
-    steps = _check(Connection(_cluster(tmp_path, python=sys.executable)), submit=True)
+    steps = _check(Connection(_cluster(tmp_path, python="cluster_python")), submit=True)
     assert "is not visible on the nodes" in steps[-1]
 
 
 def test_the_header_of_the_cluster_is_used(tmp_path: Path, fake_ssh: Path) -> None:
-    cluster = _cluster(tmp_path, python=sys.executable)
+    cluster = _cluster(tmp_path, python="cluster_python")
     save_cluster(cluster)
     (Path(clusters_directory()) / "lab" / "header.sh").write_text("#SBATCH -A p001\n#SBATCH -o elsewhere.txt\n")
     connection = Connection(cluster)

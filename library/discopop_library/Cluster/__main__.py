@@ -14,8 +14,11 @@ from dataclasses import replace
 
 from discopop_library.Cluster.check import check
 from discopop_library.Cluster.connection import Connection
+from discopop_library.Cluster.project import RemoteProject
 from discopop_library.Cluster.settings import (
     CLEANUPS,
+    DELETE_ALL,
+    KEEP_PROJECT,
     Cluster,
     ClusterError,
     cluster_names,
@@ -56,7 +59,38 @@ def build_parser() -> ArgumentParser:
     checking = commands.add_parser("check", parents=[named], help="Check whether the cluster can be used.")
     checking.add_argument("--submit", action="store_true", help="Also submit a small job to check the nodes.")
     checking.add_argument("--wait", type=float, default=300, help="Seconds to wait for this job. Default: 300")
+    project = ArgumentParser(add_help=False)
+    project.add_argument("--project", default=".", help="The project (it holds .discopop). Default: current directory")
+    syncing = commands.add_parser("sync", parents=[named, project], help="Transfer a project to the cluster.")
+    syncing.add_argument("--yes", action="store_true", help="Do not ask before the first transfer.")
+    cleaning = commands.add_parser("clean", parents=[named, project], help="Delete a project on the cluster.")
+    cleaning.add_argument("--keep-project", action="store_true", help="Only delete its build trees.")
     return parser
+
+
+def _size(size: float) -> str:
+    for unit in ("B", "KB", "MB"):
+        if size < 1000:
+            return str(round(size)) + " " + unit
+        size /= 1000
+    return str(round(size, 1)) + " GB"
+
+
+def _sync(remote: RemoteProject, cluster: Cluster, yes: bool) -> int:
+    first = not remote.exists()
+    extent = remote.extent()
+    print(str(extent.files) + " files, " + _size(extent.size) + " -> " + cluster.name + ":" + remote.project)
+    if extent.local_paths:
+        print("These name a path of this computer: " + ", ".join(extent.local_paths) + " (use $DP_PROJECT_ROOT_DIR)")
+    if first and not yes:
+        print("Largest: " + ", ".join(name + " (" + _size(size) + ")" for name, size in extent.largest))
+        print("Files git ignores are included. What is not needed can be listed in copy_exclude.json.")
+        if input("Transfer the project to this cluster? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing was transferred.")
+            return 1
+    remote.sync()
+    print("The working copy is up to date.")
+    return 0
 
 
 def _report(step: str, succeeded: bool, text: str) -> None:
@@ -102,6 +136,12 @@ def _run(arguments: Namespace) -> int:
         connection.logout()
         delete_cluster(cluster.name)
         print("Removed. What is in " + cluster.directory + " on the cluster was not deleted.")
+    elif command == "sync":
+        return _sync(RemoteProject(connection, arguments.project), cluster, arguments.yes)
+    elif command == "clean":
+        remote = RemoteProject(connection, arguments.project)
+        deleted = remote.clean(KEEP_PROJECT if arguments.keep_project else DELETE_ALL)
+        print("Deleted." if deleted else "There is nothing of this project on the cluster.")
     elif command == "check":
         return 0 if check(connection, arguments.submit, arguments.wait, _report) else 1
     return 0

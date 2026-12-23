@@ -16,6 +16,7 @@ import uuid
 from typing import Callable, List, Tuple
 
 from discopop_library.Cluster.connection import Connection
+from discopop_library.Cluster.helper import ENTRY, prepare_helper
 from discopop_library.Cluster.settings import Cluster, ClusterError, clusters_directory
 from discopop_library.EmpiricalAutotuning.slurm_header import (
     Option,
@@ -70,6 +71,10 @@ def _python(connection: Connection) -> str:
     return "Python " + _answer(connection, python_command(connection.cluster, "-c " + shlex.quote(_VERSION)), problem)
 
 
+def _helper(connection: Connection) -> str:
+    return prepare_helper(connection).directory
+
+
 def _slurm(connection: Connection) -> str:
     problem = "Slurm is not usable on this node."
     partitions = _answer(connection, "command -v sbatch squeue scancel >&2 && sinfo -h -o %R", problem).split()
@@ -84,7 +89,7 @@ def _job(connection: Connection, wait_seconds: float) -> str:
     output = cluster.directory + "/.check_job_" + uuid.uuid4().hex
     header = read_header(os.path.join(clusters_directory(), cluster.name)) or SlurmHeader()
     required = [*required_options(False, 1, 1), Option("output", output), Option("error", output)]
-    command = "echo NODE $(hostname)\n" + python_command(cluster, "-c " + shlex.quote(_VERSION)) + " && echo OK"
+    command = "echo NODE $(hostname)\n" + prepare_helper(connection).command("import " + ENTRY) + " && echo OK"
     script = job_file(header, False, [], required, cluster.directory, output, command).text
     answer = connection.run("sbatch --parsable", script)
     if answer.returncode != 0:
@@ -103,7 +108,7 @@ def _job(connection: Connection, wait_seconds: float) -> str:
             # the output may appear a little later than the end of the job
             if ended:
                 if "NODE" in lines:
-                    raise ClusterError("Python 3.11 or newer is not usable on the nodes:\n" + text.strip())
+                    raise ClusterError("The helper does not work on the node:\n" + text.strip())
                 raise ClusterError(
                     "The test job ended without output. Probably, "
                     + cluster.directory
@@ -124,6 +129,7 @@ def check(connection: Connection, submit: bool, wait_seconds: float, report: Cal
         ("Directory", lambda: _directory(connection)),
         ("Transfer", lambda: _rsync(connection)),
         ("Python", lambda: _python(connection)),
+        ("Helper", lambda: _helper(connection)),
         ("Slurm", lambda: _slurm(connection)),
     ]
     if submit:

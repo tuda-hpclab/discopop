@@ -13,7 +13,7 @@
 
 # Running the autotuner on a cluster from the local machine
 
-Status: in work, steps 1 and 2 are implemented (branch `feat/autotuner/cluster`, on top of `feat/autotuner/executor`, PR
+Status: in work, steps 1 to 3 are implemented (branch `feat/autotuner/cluster`, on top of `feat/autotuner/executor`, PR
 #988).
 
 Problem: `--executor slurm` expects the tuner on a machine that can call `sbatch`, usually the login node of a
@@ -118,7 +118,8 @@ variable `DP_CLUSTER` (name of the cluster, unset locally).
 Below the base directory:
 
 ```
-<base>/helper/<version>/         the helper and its Python environment
+<base>/helper/<version>/         the helper
+<base>/helper/venv-<hash>/       its Python environment, shared by the versions
 <base>/<project>-<id>/project/   working copy (the copies of candidates and the build trees are next to it, as today)
 <base>/<project>-<id>/exchange/  packages, states, results, logs
 <base>/<project>-<id>/owner.json marks the directory as DiscoPoP's; nothing without it is ever deleted
@@ -140,14 +141,17 @@ virtual environment.
 - A small package of its own on PyPI could replace the copy for released versions later.
 
 The helper must not grow unnoticed: a test imports it with nothing but the copied files and these four packages. The
-one file it needs of the hotspot detection (`region_keys`) is copied, or its import is made lazy.
+one file it needs of the hotspot detection (`region_keys`) is copied. The files are found by following the imports, so no
+list has to be maintained. Versions that were not used for 30 days are deleted.
 
 **Project.** `rsync` transfers what a copy of the project holds today (`copy_exclusions.py`), including files git
 ignores, as these may be inputs. Modification times are kept, so builds on the cluster stay current. What was deleted
 locally is deleted in the working copy.
 
 - Of `.discopop`, only what a build needs is sent (a list of allowed paths): `FileMapping.txt`, `patch_generator/`,
-  and of `project/` the configurations and settings. The data of the profiler, transcripts of agents and the LLM
+  and of `project/` the configurations and settings. A file
+  `project/clusters/<cluster>/par_settings.json` (or `seq_settings.json`) replaces the one of the project there, as the
+  compiler and its flags may differ. The data of the profiler, transcripts of agents and the LLM
   configuration stay local.
 - `FileMapping.txt` holds absolute paths and is sent with those of the cluster (`rewrite_file_mapping`). The patches
   hold absolute paths as well, which already do not matter for the copies made today.
@@ -224,8 +228,8 @@ were fetched. For the rest, each cluster has a setting (`--cluster-cleanup` for 
 | `keep-project` | kept | deleted | less space |
 | `all` | deleted | deleted | nothing of the project remains |
 
-The helper is kept in all cases, but only its latest versions. `--cluster-clean` and a button in the GUI delete
-everything of a project. If the connection is lost during the clean-up, it is made up for at the next login.
+The helper is kept in all cases. `discopop_cluster clean` and a button in the GUI delete everything of a project
+(`--keep-project`: only the build trees). If the connection is lost during the clean-up, it is made up for at the next login.
 
 ## 8. Use
 
@@ -233,11 +237,13 @@ everything of a project. If the connection is lost during the clean-up, it is ma
 discopop_cluster add lab --host user@login.example.org --directory /work/user/discopop
 discopop_cluster login lab                                 # asks for password / second factor
 discopop_cluster check lab --submit                        # see below
+discopop_cluster sync lab --project .                      # transfer without a search, asks the first time
+discopop_cluster clean lab --project .                     # delete the project on the cluster
 discopop_auto_tuner -c large -A 0 -t 32 --executor cluster --cluster lab
 ```
 
 `check` tests in this order and names the first problem: login; second request without a new login; `rsync`; Python;
-base directory; Slurm; the helper (created if missing, with step 3); and, with `--submit`, a small Slurm job that shows
+base directory; the helper (created if missing); Slurm; and, with `--submit`, a small Slurm job that shows
 whether the nodes see the base directory and the environment.
 
 **GUI.** In the card *Execution*:
@@ -277,7 +283,7 @@ GUI serves the command line as well.
    the tests of `--executor slurm` have to pass.
 2. Connection, settings of a cluster, `discopop_cluster add / login / check` (**done**: `discopop_library/Cluster`). **To be tried on the real cluster before
    going on.**
-3. Preparation: helper and project, clean-up.
+3. Preparation: helper and project, clean-up (**done**).
 4. `--executor cluster`: stages, pause and new login, cancelling, field `machine`.
 5. GUI: clusters, login window, *Run on*, machine in the reports.
 

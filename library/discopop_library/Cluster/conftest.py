@@ -9,6 +9,7 @@
 """A login node without a network: ``ssh`` and ``rsync`` are scripts that work on this computer (``fake_ssh``)."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,8 +31,20 @@ echo "Welcome to the cluster"
 exec bash -c "${{@: -1}}"
 """
 _RSYNC = """#!/bin/bash
-target="${{@: -1}}"
-cp "${{@: -2:1}}" "${{target#*:}}"
+echo "$*" >> {state}/rsync
+source="${{@: -2:1}}"; target="${{@: -1}}"; target="${{target#*:}}"
+[ -d "$source" ] || exec cp "$source" "$target"
+mkdir -p "$target"
+find "$target" -type f -not -path "*/.discopop/project/builds/*" -delete
+cp -rLp "$source/." "$target"
+"""
+# creates environments without installing anything: the packages are those of the tests
+_PYTHON = """#!/bin/bash
+case "$1 $2" in
+  "-m venv") mkdir -p "$3/bin" && cp "$0" "$3/bin/python"; echo venv >> {state}/log ;;
+  "-m pip") shift 2; echo "$*" >> {state}/pip ;;
+  *) exec {python} "$@" ;;
+esac
 """
 _SLURM = """#!/bin/bash
 case $(basename $0) in
@@ -49,9 +62,14 @@ def fake_ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     commands = tmp_path / "bin"
     for directory in (state, commands, tmp_path / "home", tmp_path / "run"):
         directory.mkdir(mode=0o700)
-    scripts = {"ssh": _SSH, "rsync": _RSYNC, **dict.fromkeys(("sinfo", "sbatch", "squeue", "scancel"), _SLURM)}
+    scripts = {
+        "ssh": _SSH,
+        "rsync": _RSYNC,
+        "cluster_python": _PYTHON,
+        **dict.fromkeys(("sinfo", "sbatch", "squeue", "scancel"), _SLURM),
+    }
     for name, text in scripts.items():
-        (commands / name).write_text(text.format(state=state))
+        (commands / name).write_text(text.format(state=state, python=sys.executable))
         (commands / name).chmod(0o755)
     monkeypatch.setenv("PATH", str(commands) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
