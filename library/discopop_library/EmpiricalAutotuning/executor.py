@@ -513,6 +513,17 @@ def print_line(text: str) -> None:
     sys.stdout.flush()
 
 
+def print_at_end(text: str) -> None:
+    """Like :func:`print_line`, but without an error if nobody reads the output any more, e.g. as the GUI was closed:
+    a search that ends then still has to tidy up."""
+    try:
+        print_line(text)
+    except BrokenPipeError:
+        with open(os.devnull, "w") as nowhere:
+            os.dup2(nowhere.fileno(), 1)
+            os.dup2(nowhere.fileno(), 2)
+
+
 def _title(job: Job) -> str:
     return ", ".join(str(s) for s in job.suggestions) or "no suggestions"
 

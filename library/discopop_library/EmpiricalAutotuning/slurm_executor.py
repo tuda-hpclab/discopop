@@ -47,6 +47,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
     StateCallback,
     delete_extra_tree,
     packages_of,
+    print_at_end,
     print_line,
     run_job,
     tree_of,
@@ -358,7 +359,7 @@ class SlurmExecutor(Executor):
 
     def _cancel(self, array: JobArray) -> None:
         """Cancel the array and wait until its programs have ended, so that their files can be deleted."""
-        print_line("  Cancelling the Slurm job " + array.job_id + "...")
+        print_at_end("  Cancelling the Slurm job " + array.job_id + "...")
         cancelled = array.cancel()
         deadline = time.time() + 90  # Slurm kills what does not end by itself, after 30 s by default
         while time.time() < deadline:
