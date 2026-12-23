@@ -117,7 +117,7 @@ def prepare_helper(connection: Connection) -> Helper:
     state = (
         "cd "
         + shlex.quote(cluster.directory)
-        + " 2>/dev/null; for d in {0} {1}; do [ -e $d/.complete ] && touch $d && echo yes || echo no; done"
+        + ' 2>/dev/null; for d in {0} {1}; do [ -e "$d/.complete" ] && touch "$d" && echo yes || echo no; done'
     )
     present = _succeed(
         connection, state.format(shlex.quote(directory), shlex.quote(environment)), "The helper cannot be looked for."

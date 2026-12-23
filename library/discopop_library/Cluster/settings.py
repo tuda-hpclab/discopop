@@ -11,6 +11,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 from dataclasses import asdict, dataclass, fields
 from typing import List
@@ -53,6 +54,10 @@ class Cluster:
             or "\n" in self.directory
         ):
             found.append("The directory has to be an absolute path on the cluster, e.g. /work/user/discopop.")
+        try:
+            shlex.split(self.ssh_options)
+        except ValueError as error:
+            found.append("The options of ssh cannot be read: " + str(error))
         if self.cleanup not in CLEANUPS:
             found.append("The clean-up has to be one of: " + ", ".join(CLEANUPS))
         if self.idle_minutes < 1:

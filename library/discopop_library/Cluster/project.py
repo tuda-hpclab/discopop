@@ -20,7 +20,9 @@ import platform
 import re
 import shlex
 import shutil
+import subprocess
 import tempfile
+import uuid
 from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, List, Set, Tuple
@@ -76,8 +78,12 @@ class RemoteProject:
 
     def exists(self) -> bool:
         """Whether there is a working copy; an error if something else is in its place."""
-        test = "cd {0} 2>/dev/null || {{ echo none; exit; }}; [ -f {1} ] && echo own || echo other"
+        # with a link, files elsewhere would be replaced or deleted
+        test = "[ -L {0} ] || [ -L {0}/project ] && {{ echo link; exit; }}; [ -e {0} ] || {{ echo none; exit; }}; "
+        test += "[ -f {0}/{1} ] && echo own || echo other"
         answer = self._connection.run(test.format(shlex.quote(self.root), _OWNER)).stdout.strip()
+        if answer == "link":
+            raise ClusterError(self.root + " or project in it is a link on the cluster, which is not supported.")
         if answer not in ("none", "own"):
             raise ClusterError(self.root + " on the cluster was not created by DiscoPoP and is not touched.")
         return answer == "own"
@@ -86,7 +92,10 @@ class RemoteProject:
 
     def _files(self, directories: Set[str]) -> Dict[str, str]:
         listed = load_copy_exclude(os.path.join(self._dot, "project"))
-        return copy_set(CopyExclusions(self._local, listed=listed), directories)
+        files = copy_set(CopyExclusions(self._local, listed=listed), directories)
+        # the data of projects in subdirectories stays here as well
+        directories.difference_update([name for name in directories if ".discopop" in name.split("/")])
+        return {name: path for name, path in files.items() if ".discopop" not in name.split("/")}
 
     def extent(self) -> Extent:
         sizes: Dict[str, int] = Counter()
@@ -112,16 +121,20 @@ class RemoteProject:
             answer = self._connection.run(create, owner)
             if answer.returncode != 0:
                 raise ClusterError("The working copy cannot be created.\n" + answer.stderr.strip())
+        # 23, 24: also if a file was deleted here meanwhile
+        if (answer := self._transfer()).returncode in (23, 24):
+            answer = self._transfer()
+        if answer.returncode != 0:
+            raise ClusterError("The project cannot be transferred.\n" + answer.stderr.strip()[-2000:])
+
+    def _transfer(self) -> "subprocess.CompletedProcess[str]":
         with tempfile.TemporaryDirectory(prefix="discopop_transfer_") as staging:
             self._arrange(staging)
             # the times of files tell builds what changed; the records of the builds on the cluster belong to it
-            answer = self._connection.rsync(
-                ["-rLptzO", "--delete", "--exclude=/.discopop/project/builds"]
+            return self._connection.rsync(
+                ["-rLptzO", "--partial", "--delete", "--exclude=/.discopop/project/builds"]
                 + [staging + "/", self._connection.remote(self.project + "/")]
             )
-        # 24: a file was deleted here meanwhile
-        if answer.returncode not in (0, 24):
-            raise ClusterError("The project cannot be transferred.\n" + answer.stderr.strip()[-2000:])
 
     def _arrange(self, staging: str) -> None:
         directories: Set[str] = set()
@@ -154,19 +167,26 @@ class RemoteProject:
 
     def clean(self, cleanup: str) -> bool:
         """Delete what ``cleanup`` (``settings.CLEANUPS``) does not keep; False if there was no working copy."""
-        if not self.exists():
-            return False
+        existed = self.exists()
         if cleanup == KEEP:
-            return True
+            return existed
         paths = [self.root]
+        trash = self.root + ".deleted-"
         if cleanup != DELETE_ALL:
             paths = [self.project + "_discopop_builds", self.project + "/.discopop/project/builds"]
-        # checked again together with the deletion
-        command = "[ -f " + shlex.quote(self.root + "/" + _OWNER) + " ] && rm -rf -- " + shlex.join(paths)
-        answer = self._connection.run(command, timeout=600)
+            trash = self.root + "/deleted-"
+        # renamed first: a deletion that is interrupted can be repeated, and one that still runs on the cluster after a
+        # timeout does not touch what is transferred next
+        commands = [
+            "{{ [ ! -e {0} ] || mv {0} {1}; }}".format(shlex.quote(path), shlex.quote(trash + uuid.uuid4().hex))
+            for path in (paths if existed else [])
+        ]
+        commands.append('for d in {0}*; do [ ! -e "$d" ] || {{ echo deleted; rm -rf -- "$d" || exit 1; }}; done')
+        commands[-1] = commands[-1].format(shlex.quote(trash))
+        answer = self._connection.run(" && ".join(commands), timeout=600)
         if answer.returncode != 0:
             raise ClusterError("The clean-up on the cluster failed.\n" + answer.stderr.strip()[-2000:])
-        return True
+        return existed or "deleted" in answer.stdout
 
 
 def _link(source: str, target: str) -> None:

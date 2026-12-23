@@ -9,7 +9,7 @@
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Sequence, Set
 
 import pytest
 
@@ -66,6 +66,7 @@ def test_settings_are_stored_and_changed(monkeypatch: pytest.MonkeyPatch, capsys
         {"directory": "~/x"},
         {"directory": "//"},
         {"directory": "/x/.."},
+        {"ssh_options": "'"},
     ],
 )
 def test_settings_that_cannot_work_are_refused(tmp_path: Path, settings: Any) -> None:
@@ -132,10 +133,15 @@ def test_the_options_ssh_gets_are_valid(tmp_path: Path) -> None:
     real = "/usr/bin/ssh"
     if not Path(real).exists():
         pytest.skip("no ssh")
-    connection = Connection(_cluster(tmp_path, ssh_options="-p 2222"))
-    command = [real, "-F", "/dev/null", "-G", *connection._request[1:], "me@login"]
-    printed = subprocess.run(command, capture_output=True, text=True, check=True).stdout.splitlines()
-    assert {"port 2222", "proxycommand false", "batchmode yes", "controlmaster false"} <= set(printed)
+    connection = Connection(_cluster(tmp_path, ssh_options="-p 2222 -J jump"))
+
+    def configuration(command: Sequence[str]) -> Set[str]:
+        command = [real, "-F", "/dev/null", "-G", *command[1:], "me@login"]
+        return set(subprocess.run(command, capture_output=True, text=True, check=True).stdout.splitlines())
+
+    assert {"port 2222", "proxyjump jump"} <= configuration(connection._login)
+    # no option of the user can make a request log in
+    assert {"proxycommand false", "batchmode yes", "controlmaster false"} <= configuration(connection._request)
 
 
 def _check(connection: Connection, submit: bool = False) -> List[str]:
@@ -164,7 +170,11 @@ def test_the_check_names_the_first_problem(tmp_path: Path, fake_ssh: Path, monke
 
     monkeypatch.setattr(check_module.time, "sleep", lambda _seconds: None)  # type: ignore[attr-defined]
     (fake_ssh / "blind").touch()
+    mine = [tmp_path / "base" / ".check", tmp_path / "base" / ".check_rsync"]
+    for path in mine:
+        path.write_text("precious")
     steps = _check(Connection(_cluster(tmp_path, python="cluster_python")), submit=True)
+    assert [path.read_text() for path in mine] == ["precious", "precious"]
     assert "is not visible on the nodes" in steps[-1]
 
 

@@ -147,7 +147,11 @@ def copy_set(exclusions: CopyExclusions, directories: Optional[Set[str]] = None)
         left_out = set(ignore(directory, sorted(subdirectories + names)))
         if directory == root:
             left_out.add(".discopop")
-        subdirectories[:] = [name for name in subdirectories if name not in left_out]
+        subdirectories[:] = [
+            name
+            for name in subdirectories
+            if name not in left_out and not _is_cycle(root, os.path.join(directory, name))
+        ]
         relative_dir = os.path.relpath(directory, root)
         prefix = "" if relative_dir == "." else relative_dir.replace(os.sep, "/") + "/"
         if directories is not None:
@@ -158,6 +162,18 @@ def copy_set(exclusions: CopyExclusions, directories: Optional[Set[str]] = None)
                 continue
             files[prefix + name] = path
     return files
+
+
+def _is_cycle(root: PATH, directory: PATH) -> bool:
+    """Whether ``directory`` is a link to one of the directories it was reached through."""
+    if not os.path.islink(directory):
+        return False
+    target = os.path.realpath(directory)
+    while directory != root:
+        directory = os.path.dirname(directory)
+        if os.path.realpath(directory) == target:
+            return True
+    return False
 
 
 def signature_of(path: PATH, patched: bool = False) -> str:

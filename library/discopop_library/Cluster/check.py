@@ -49,12 +49,13 @@ def _connection(connection: Connection) -> str:
 def _directory(connection: Connection) -> str:
     directory = shlex.quote(connection.cluster.directory)
     problem = "The directory " + connection.cluster.directory + " cannot be created or written."
-    test = "mkdir -p {0} && touch {0}/.check && rm {0}/.check && df -Ph {0} | awk 'NR==2 {{print $4}}'"
-    return connection.cluster.directory + ", " + _answer(connection, test.format(directory), problem) + " free"
+    file = shlex.quote(connection.cluster.directory + "/.check_" + uuid.uuid4().hex)
+    test = "mkdir -p {0} && touch {1} && rm {1} && df -Ph {0} | awk 'NR==2 {{print $4}}'"
+    return connection.cluster.directory + ", " + _answer(connection, test.format(directory, file), problem) + " free"
 
 
 def _rsync(connection: Connection) -> str:
-    target = connection.cluster.directory + "/.check_rsync"
+    target = connection.cluster.directory + "/.check_rsync_" + uuid.uuid4().hex
     with tempfile.NamedTemporaryFile() as file:
         answer = connection.rsync(["-a", file.name, connection.remote(target)], timeout=60)
     connection.run("rm -f " + shlex.quote(target))

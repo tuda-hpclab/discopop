@@ -15,6 +15,7 @@ allow a single session per connection. Questions (password, code, host key) are 
 terminal, or through the program in ``SSH_ASKPASS``. This is the only module that starts ``ssh``.
 """
 
+import base64
 import hashlib
 import os
 import shlex
@@ -62,8 +63,10 @@ class Connection:
         # another host or other options are another connection; short, as the path of a socket is limited
         identity = "\0".join([cluster.name, cluster.host, cluster.ssh_options])
         self._socket = os.path.join(_socket_directory(), hashlib.sha256(identity.encode()).hexdigest()[:16])
-        self._ssh = ["ssh", *shlex.split(cluster.ssh_options), *_PLAIN, "-o", "ControlPath=" + self._socket]
-        self._request = [*self._ssh, "-o", "ControlMaster=no", "-o", "BatchMode=yes", "-o", "ProxyCommand=false"]
+        shared = [*_PLAIN, "-o", "ControlPath=" + self._socket]
+        self._login = ["ssh", *shlex.split(cluster.ssh_options), *shared]
+        # without the options of the user: the first one counts, so a ProxyCommand (or -J) of theirs could log in
+        self._request = ["ssh", *shared, "-o", "ControlMaster=no", "-o", "BatchMode=yes", "-o", "ProxyCommand=false"]
         self._lock = FileLock(self._socket + ".lock")
 
     # ── the connection ───────────────────────────────────────────────────────
@@ -79,7 +82,7 @@ class Connection:
         if os.path.lexists(self._socket):
             os.unlink(self._socket)
         options = ["-o", "ControlMaster=yes", "-o", "ControlPersist=" + str(60 * self.cluster.idle_minutes)]
-        command = [*self._ssh, *options, *_KEEP_ALIVE, "-o", "ConnectTimeout=30", self.cluster.host, "true"]
+        command = [*self._login, *options, *_KEEP_ALIVE, "-o", "ConnectTimeout=30", self.cluster.host, "true"]
         try:
             answer = subprocess.run(command)
         except OSError as error:
@@ -107,7 +110,9 @@ class Connection:
     def run(self, command: str, text: Optional[str] = None, timeout: float = 60) -> "subprocess.CompletedProcess[str]":
         """Execute ``command`` on the login node in a login shell (for ``module`` and the commands of Slurm), with
         ``text`` as its input. The caller judges the return code."""
-        remote = "bash -lc " + shlex.quote("echo '" + _BEGIN + "'; " + command)
+        # encoded, as the shell of the user may be another one (csh accepts no line breaks in quotes)
+        encoded = base64.b64encode(("echo '" + _BEGIN + "'; " + command).encode()).decode()
+        remote = "bash -lc 'eval \"$(echo " + encoded + " | base64 -d)\"'"
         answer = self._execute([*self._request, self.cluster.host, remote], text, timeout)
         answer.stdout = answer.stdout.partition(_BEGIN + "\n")[2]
         return answer

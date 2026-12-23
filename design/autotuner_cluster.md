@@ -141,8 +141,8 @@ virtual environment.
 - A small package of its own on PyPI could replace the copy for released versions later.
 
 The helper must not grow unnoticed: a test imports it with nothing but the copied files and these four packages. The
-one file it needs of the hotspot detection (`region_keys`) is copied. The files are found by following the imports, so no
-list has to be maintained. Versions that were not used for 30 days are deleted.
+one file it needs of the hotspot detection (`region_keys`) is copied. The files are found by following the imports,
+so no list has to be maintained. Versions that were not used for 30 days are deleted.
 
 **Project.** `rsync` transfers what a copy of the project holds today (`copy_exclusions.py`), including files git
 ignores, as these may be inputs. Modification times are kept, so builds on the cluster stay current. What was deleted
@@ -162,7 +162,8 @@ locally is deleted in the working copy.
 - Project directories outside the root (`included_directories.json`) are not transferred. The tuner refuses
   suggestions that change files in them.
 
-One search at a time may use a working copy; a second one is refused with the name of the first.
+One search at a time may use a working copy; a second one is refused with the name of the first. `discopop_cluster sync`
+and `clean` have to respect the same lock (step 4).
 
 ## 5. Execution
 
@@ -265,7 +266,9 @@ GUI serves the command line as well.
 - No password, code or key is stored or logged; the LLM configuration is never transferred.
 - The code of the project is transferred. The first transfer to a cluster is therefore confirmed, naming what is sent.
 - Answers of the cluster are data: JSON, checked, and names of files in them are never used as local paths.
-- Deletion on the cluster is limited to directories with `owner.json` below the base directory.
+- Deletion on the cluster is limited to directories with `owner.json` below the base directory. They are renamed first,
+  so that an interrupted deletion can be repeated. Links in the place of these directories are refused.
+- Requests do not use the user's options of `ssh`: with a `ProxyCommand` or `-J` among them, they could log in.
 
 ## 10. Later
 
@@ -281,8 +284,8 @@ GUI serves the command line as well.
 
 1. `Site` with today's behaviour, JSON instead of pickle (**done**: `slurm_site.py`, `package.py`). No visible change;
    the tests of `--executor slurm` have to pass.
-2. Connection, settings of a cluster, `discopop_cluster add / login / check` (**done**: `discopop_library/Cluster`). **To be tried on the real cluster before
-   going on.**
+2. Connection, settings of a cluster, `discopop_cluster add / login / check` (**done**: `discopop_library/Cluster`).
+   To be tried on the real cluster.
 3. Preparation: helper and project, clean-up (**done**).
 4. `--executor cluster`: stages, pause and new login, cancelling, field `machine`.
 5. GUI: clusters, login window, *Run on*, machine in the reports.

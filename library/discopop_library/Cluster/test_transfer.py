@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Sequence
 
 import pytest
 
@@ -179,6 +180,74 @@ def test_the_clean_up_deletes_what_is_not_kept(
     assert remote.clean(cleanup)
     assert set(os.listdir(remote.root)) == left
     assert remote.clean(DELETE_ALL) and not Path(remote.root).exists()
+
+
+def test_an_interrupted_clean_up_can_be_repeated(connection: Connection, project: Path) -> None:
+    remote = RemoteProject(connection, str(project))
+    remote.sync()
+    locked = Path(remote.project, "input")
+    locked.chmod(0o500)
+    try:
+        with pytest.raises(ClusterError, match="clean-up"):
+            remote.clean(DELETE_ALL)
+        # a new working copy is not affected
+        remote.sync()
+    finally:
+        (locked,) = Path(remote.root).parent.glob("*.deleted-*/project/input")
+        locked.chmod(0o700)
+    assert remote.clean(DELETE_ALL) and not list(Path(remote.root).parent.glob(Path(remote.root).name + "*"))
+
+
+def test_a_file_deleted_during_the_transfer(
+    connection: Connection, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote = RemoteProject(connection, str(project))
+    transfer = connection.rsync
+
+    def deleting(arguments: Sequence[str]) -> "subprocess.CompletedProcess[str]":
+        if not (project / "code.cpp").exists():
+            return transfer(arguments)
+        (project / "code.cpp").unlink()
+        return subprocess.CompletedProcess([], 23, "", "symlink has no referent")
+
+    monkeypatch.setattr(connection, "rsync", deleting)
+    remote.sync()
+    assert "code.cpp" not in _names(remote.project)
+    monkeypatch.setattr(connection, "rsync", lambda _: subprocess.CompletedProcess([], 23, "", "disk full"))
+    with pytest.raises(ClusterError, match="disk full"):
+        remote.sync()
+
+
+def test_links_on_the_cluster_are_refused(connection: Connection, project: Path, tmp_path: Path) -> None:
+    remote = RemoteProject(connection, str(project))
+    remote.sync()
+    (tmp_path / "foreign").mkdir()
+    (tmp_path / "foreign" / "thesis.txt").touch()
+    remote.clean(KEEP_PROJECT)
+    Path(remote.project).rename(tmp_path / "moved")
+    Path(remote.project).symlink_to(tmp_path / "foreign")
+    for action in (remote.sync, lambda: remote.clean(DELETE_ALL)):
+        with pytest.raises(ClusterError, match="is a link"):
+            action()
+    assert (tmp_path / "foreign" / "thesis.txt").exists()
+
+
+def test_data_of_inner_projects_and_cycles_are_left_out(connection: Connection, project: Path) -> None:
+    (project / "input" / ".discopop" / "profiler").mkdir(parents=True)
+    (project / "input" / ".discopop" / "profiler" / "data.txt").touch()
+    (project / "input" / "up").symlink_to("..")
+    (project / "input" / "self").symlink_to(".")
+    remote = RemoteProject(connection, str(project))
+    remote.sync()
+    assert {name for name in _names(remote.project) if name.startswith("input")} == {"input/data.bin"}
+
+
+def test_a_directory_with_a_space(tmp_path: Path, fake_ssh: Path) -> None:
+    connection = Connection(Cluster("lab", "me@login", str(tmp_path / "my base"), python="cluster_python"))
+    connection.login()
+    prepare_helper(connection)
+    prepare_helper(connection)
+    assert (fake_ssh / "log").read_text().count("venv") == 1
 
 
 def test_a_directory_of_somebody_else_is_not_touched(connection: Connection, project: Path) -> None:
