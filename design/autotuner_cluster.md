@@ -98,7 +98,7 @@ A cluster is described once per user, in `~/.discopop_config/clusters/<name>/clu
 | Setting | Default | |
 |---|---|---|
 | host | | as for `ssh`: `user@host` or a name of `~/.ssh/config` |
-| directory | `~/discopop` | base directory on the cluster; has to be visible on the nodes |
+| directory | none, has to be given | base directory on the cluster; has to be visible on the nodes, which the home directory not always is |
 | python | `python3` | interpreter for the helper, with the commands that make it available (`module load python`) |
 | clean-up | keep all | see section 7 |
 
@@ -284,6 +284,10 @@ Tests: a fake `ssh` and `rsync` that use a second local directory (like today's 
 CI; and two containers by hand, a login node with a second factor and `MaxSessions 1`, and the Slurm of the present
 tests. The same search has to give the same stages and jobs in all three modes. To be tested in particular: loss of
 the connection before and after the submission, during the transfer and during the clean-up.
+
+Test cluster (user, 2026-12-23): Slurm 23.11 in containers, two nodes with 2 CPUs, in `~/Software/slurm-ubuntu-cluster`;
+its `ssh/` adds a login with key and one-time code. Confirmed there: one login serves all requests, `rsync` and `sbatch`;
+the home directory is not visible on the nodes, `/work` is.
 
 ## 12. Decisions
 
