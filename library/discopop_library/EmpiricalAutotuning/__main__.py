@@ -279,7 +279,7 @@ def _slurm_header(arguments: Namespace) -> SlurmHeader:
 
 
 def _print_slurm_jobs(arguments: AutotunerArguments) -> None:
-    from discopop_library.EmpiricalAutotuning.slurm_executor import job_file_of
+    from discopop_library.EmpiricalAutotuning.slurm_site import job_file_of
 
     for title, exclusive in (("Build jobs", False), ("Measurement jobs", True)):
         file = job_file_of(arguments, exclusive, required_options(exclusive, 4, 4), "<directory>", "<program>")

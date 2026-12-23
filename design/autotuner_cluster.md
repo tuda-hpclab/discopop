@@ -166,26 +166,26 @@ with two implementations; dividing stages, repeating lost candidates and judging
 
 ```python
 class Site(ABC):
-    """Where the Slurm jobs are submitted: this computer (--executor slurm) or a cluster (--executor cluster)."""
+    """A place with Slurm. One array of packages at a time."""
 
-    def prepare(self) -> None: ...
-    def submit(self, phase: Phase) -> JobArray: ...
+    def submit(self, name: str, packages: Sequence[Package], exclusive: bool, parallel: int) -> JobArray: ...
     # the state of the queue and what is new since the last call
-    def poll(self, array: JobArray) -> Update: ...
-    def cancel(self, array: JobArray) -> None: ...
-    # copies and build trees the executor no longer needs
-    def discard(self, copies: Sequence[Copy]) -> None: ...
-    def close(self) -> None: ...
+    def poll(self) -> Update: ...
+    def cancel(self) -> bool: ...
+    def store_records(self) -> None: ...
+    # what the executor no longer needs
+    def delete_copy(self, job: Job, copy_id: int) -> None: ...
+    def close(self, trees: Set[BuildKey], keep_logs: bool) -> None: ...
 ```
 
-- On the login node, a small program of the helper answers each request (`submit`, `poll`, `cancel`,
-  `discard`) and ends. It returns the queue, states and new results in one answer.
+- On the login node, a small program of the helper answers each request (submission, question, cancelling,
+  deletion) and ends. It returns the queue, states and new results in one answer.
 - `poll` is sent every 10 s while something runs, and up to every 60 s while everything waits in the queue. Results
   are written by the nodes to files, so nothing depends on being asked in time.
-- **Paths of the cluster are never used locally.** The tuner deletes copies by local paths today (`_delete_copy`,
-  `_discard`, `delete_extra_tree`); these calls move into `discard`.
-- **JSON instead of pickle.** Packages and results are pickled today. Loading a pickle can execute code, and a file
-  from a cluster must not be able to do that on the local machine. Both modes change to JSON, with a check of the
+- **Paths of the cluster are never used locally.** Copies and build trees are therefore only deleted through
+  the `Site`.
+- **JSON instead of pickle.** Loading a pickle can execute code, and a file from a cluster must not be able to do that
+  on the local machine. Both modes exchange JSON, with a check of the
   version.
 - The number of threads has to be given (`-t`): the default comes from the CPUs of the local machine.
 - The restrictions of `--executor slurm` apply (no `--time-budget`, `--local-workers`). In addition, `-s` measures the
@@ -272,8 +272,8 @@ GUI serves the command line as well.
 
 ## 11. Steps
 
-1. `Site` with today's behaviour, JSON instead of pickle. No visible change; the tests of `--executor slurm` have to
-   pass.
+1. `Site` with today's behaviour, JSON instead of pickle (**done**: `slurm_site.py`, `package.py`). No visible change;
+   the tests of `--executor slurm` have to pass.
 2. Connection, settings of a cluster, `discopop_cluster add / login / check`. **To be tried on the real cluster before
    going on.**
 3. Preparation: helper and project, clean-up.
