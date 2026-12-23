@@ -287,6 +287,10 @@ class ClustersDialog(QDialog):
 
     def remove(self) -> None:
         name, readable = self._name, self._stored is not None
+        # a search may have started since the dialog was opened
+        if name == self._in_use():
+            self._update()
+            return
         text = "Its settings and the header of its job files are deleted here. Nothing on the cluster is deleted."
         if not dialogs.ask_yes_no(self, "Remove " + name + "?", text):
             return

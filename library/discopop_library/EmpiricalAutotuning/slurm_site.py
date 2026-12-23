@@ -24,7 +24,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Sequence, Set
 from discopop_library.EmpiricalAutotuning import package as package_module
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import project_manager_arguments
-from discopop_library.EmpiricalAutotuning.executor import Job, delete_extra_tree, print_line
+from discopop_library.EmpiricalAutotuning.executor import Job, delete_extra_tree, print_at_end
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, write
 from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError, submit_array
 from discopop_library.EmpiricalAutotuning.slurm_header import (
@@ -180,7 +180,7 @@ class LocalSite(Site):
         return True
 
     def _cancel(self, array: JobArray) -> None:
-        print_line("  Cancelling the Slurm job " + array.job_id + "...")
+        print_at_end("  Cancelling the Slurm job " + array.job_id + "...")
         cancelled = array.cancel()
         deadline = time.time() + 90  # Slurm kills what does not end by itself, after 30 s by default
         while time.time() < deadline:

@@ -78,6 +78,19 @@ def test_the_cluster_of_a_running_search_is_not_changed(qtbot: QtBot, tmp_path: 
     assert not dialog.form.isEnabled() and not dialog.menu_button.isEnabled() and "search" in dialog.message.text()
 
 
+def test_a_search_may_start_while_the_dialog_is_open(qtbot: QtBot, tmp_path: Path) -> None:
+    save_cluster(LAB)
+    used: List[str] = [""]
+    dialog = ClustersDialog(str(tmp_path), lambda: used[0])
+    qtbot.addWidget(dialog, before_close_func=lambda _dialog: dialog._show("lab"))
+    dialog.host.setText("user@elsewhere")
+    used[0] = "lab"
+    assert not dialog.save() and "running" in dialog.message.text()
+    # no question is asked
+    dialog.remove()
+    assert load_cluster("lab") == LAB
+
+
 def test_the_check_logs_in_first(
     qtbot: QtBot, dialog: ClustersDialog, no_clusters: List[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

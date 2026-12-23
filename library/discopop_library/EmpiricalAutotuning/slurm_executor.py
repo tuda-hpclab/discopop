@@ -38,7 +38,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
 from discopop_library.EmpiricalAutotuning.output.progress import get_active_reporter
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, Work
 from discopop_library.EmpiricalAutotuning.slurm import QueueState, SlurmError
-from discopop_library.EmpiricalAutotuning.slurm_site import LocalSite, Site, Update
+from discopop_library.EmpiricalAutotuning.slurm_site import LocalSite, Site, Update, deferred_interrupt
 
 logger = logging.getLogger("Autotuner")
 
@@ -191,7 +191,10 @@ class SlurmExecutor(Executor):
             )
             self._wait(phase, missing, collect)
         except BaseException:
-            if self._site.cancel():
+            # a second Ctrl-C must not keep it from cancelling
+            with deferred_interrupt():
+                cancelled = self._site.cancel()
+            if cancelled:
                 collect()
             raise
         finally:

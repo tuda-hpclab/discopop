@@ -30,7 +30,7 @@ from discopop_library.Cluster.settings import KEEP, Cluster, ClusterError, clust
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import project_manager_arguments
 from discopop_library.EmpiricalAutotuning.cluster_remote import ANSWER
-from discopop_library.EmpiricalAutotuning.executor import Job, print_line
+from discopop_library.EmpiricalAutotuning.executor import Job, print_at_end, print_line
 from discopop_library.EmpiricalAutotuning.output.progress import report_connection
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package
 from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError
@@ -233,8 +233,8 @@ class ClusterSite(Site):
     def cancel(self) -> bool:
         if self._phase is None:
             return False
-        print_line("  Cancelling the Slurm job on " + self._cluster.name + "...")
         with deferred_interrupt():
+            print_at_end("  Cancelling the Slurm job on " + self._cluster.name + "...")
             return self._request_at_end("cancel") is not None
 
     def store_records(self) -> None:

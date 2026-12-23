@@ -11,6 +11,7 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -239,6 +240,32 @@ def test_an_interrupt_cancels_the_jobs_and_leaves_nothing(
     submitted = list(cluster.glob("job_*"))
     assert submitted and (submitted[-1] / "cancelled").exists()
     intervals(project)  # no script is running
+    assert _nothing_left(project)
+
+
+def test_the_jobs_are_cancelled_if_nobody_reads_the_output_any_more(project: Path, cluster: Path) -> None:
+    """The GUI was closed: every print fails."""
+    command = [sys.executable, "-m", "discopop_library.EmpiricalAutotuning", "-c", "cfg", "-A", "0", "-t", "1"]
+    (cluster / "pending").touch()
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
+    search = subprocess.Popen(
+        [*command, "--executor", "slurm"],
+        cwd=project / ".discopop",
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    assert search.stdout is not None
+    said = b""
+    while b"Slurm job" not in said:
+        line = search.stdout.readline()
+        assert line, said.decode()
+        said += line
+    search.stdout.close()
+    os.kill(search.pid, signal.SIGINT)
+    search.wait(60)
+    assert all((job / "cancelled").exists() for job in cluster.glob("job_*"))
     assert _nothing_left(project)
 
 

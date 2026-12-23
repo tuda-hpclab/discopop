@@ -10,7 +10,7 @@
 
 from typing import Callable, Optional
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
@@ -37,9 +37,6 @@ def log_in(parent: QWidget, name: str, done: Callable[[bool], None]) -> None:
 
 class ClusterConnection(QWidget):
     """Whether there is a connection to a cluster, with a button to log in (``log_out``: or out)."""
-
-    # what was found out about the cluster: connected or not
-    known = Signal(bool)
 
     def __init__(self, log_out: bool = False, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -92,8 +89,6 @@ class ClusterConnection(QWidget):
         self.button.setText("Log out" if connected else "Log in")
         self.button.setVisible(not error and connected is not None and (self._log_out or not connected))
         self.button.setEnabled(not self._busy)
-        if connected is not None:
-            self.known.emit(connected)
 
     def _clicked(self) -> None:
         name = self._name
