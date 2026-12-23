@@ -147,8 +147,8 @@ def parse_args() -> AutotunerArguments:
     "in one argument, e.g. --slurm-options=\"-p partition -t 1:00:00\". The time limit applies to a Slurm job, i.e. to "
     "all of its candidates.")
     parser.add_argument("--slurm-build-options", default="", metavar="OPTIONS", help="[--executor slurm] Further "
-    "options for the Slurm jobs that build candidates, which share their nodes with other jobs. Default: "
-    "--cpus-per-task=4, if --slurm-options does not set it")
+    "options for the Slurm jobs that build candidates, which share their nodes with other jobs, e.g. "
+    "--slurm-build-options=\"-c 4\" for builds with make -j")
     parser.add_argument("--slurm-header", default=None, metavar="FILE", help="[--executor slurm] Use the #SBATCH lines "
     "and commands (module load) of FILE as the header of the job files instead of the stored header, which is that of "
     "the project (.discopop/project/slurm/header.sh, header_build.sh) or else the default in ~/.discopop_config/slurm")

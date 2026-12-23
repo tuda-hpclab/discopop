@@ -77,7 +77,7 @@ def test_build_jobs_take_over_the_header_except_for_what_they_replace() -> None:
     assert "--account=p001" in options and "--partition=shared" in options and "--partition=standard" not in options
     # the ways to say how much memory is needed exclude each other
     assert "--mem=8G" in options and "--mem-per-cpu=2G" not in options
-    assert "--exclusive" not in options and "--cpus-per-task=4" in options
+    assert "--exclusive" not in options and not any("--cpus-per-task" in option for option in options)
     assert file.text.index("module load gcc") < file.text.index("export JOBS=4") < file.text.index("exec tuner")
     assert any("--exclusive is left out" in note for note in file.notes)
 
@@ -86,7 +86,7 @@ def test_build_jobs_take_over_the_header_except_for_what_they_replace() -> None:
 def test_build_jobs_do_not_take_over_the_size_of_a_whole_node(option: str) -> None:
     size = option.split("=")[0]
     file = _file("#SBATCH " + option + "\n", exclusive=False)
-    assert "96" not in file.text and "--mem=0" not in file.text and "--cpus-per-task=4" in file.text
+    assert "96" not in file.text and "--mem=0" not in file.text
     assert "build jobs share their nodes" in file.notes[0]
     assert not _file("#SBATCH " + option + "\n").notes
     # unless the header of the build jobs says so
@@ -100,7 +100,7 @@ def test_build_jobs_keep_other_limits_of_the_memory() -> None:
 
 def test_a_build_job_can_ask_for_a_node_of_its_own() -> None:
     file = _file("", "#SBATCH --exclusive\n", exclusive=False)
-    assert "#SBATCH --exclusive\n" in file.text and "--cpus-per-task" not in file.text and not file.notes
+    assert "#SBATCH --exclusive\n" in file.text and not file.notes
 
 
 def test_options_of_the_command_line_win_over_the_header() -> None:
@@ -109,7 +109,7 @@ def test_options_of_the_command_line_win_over_the_header() -> None:
 
 
 def test_without_a_header_the_defaults_are_used() -> None:
-    assert "#SBATCH --mem=0\n" in _file("").text and "#SBATCH --cpus-per-task=4\n" in _file("", None, False).text
+    assert "#SBATCH --mem=0\n" in _file("").text and "--cpus-per-task" not in _file("", None, False).text
 
 
 @pytest.mark.parametrize(

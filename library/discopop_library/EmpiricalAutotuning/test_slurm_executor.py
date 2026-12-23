@@ -107,7 +107,7 @@ def test_candidates_are_built_and_run_by_slurm(project: Path, events: Path, clus
     if shared_builds:
         # only the runs reserve the nodes, and only for what was built
         assert ["--exclusive" in call for call in calls] == [False, True]
-        assert "--cpus-per-task=4" in calls[0] and "--mem=0" not in calls[0]
+        assert not any("--cpus-per-task" in option for option in calls[0]) and "--mem=0" not in calls[0]
         assert "--mem=0" in calls[1]
         steps = intervals(project)
         assert max(end for step, _, end in steps if step == "build") <= min(s for step, s, _ in steps if step == "run")

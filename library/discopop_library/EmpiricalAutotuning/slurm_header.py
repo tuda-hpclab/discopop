@@ -26,8 +26,7 @@ BUILD_HEADER_FILE = "header_build.sh"
 FROM_PROJECT = "project"
 FROM_DEFAULT = "default"
 
-# of a Slurm job that builds candidates, unless the header or the options say otherwise
-DEFAULT_BUILD_CPUS = 4
+# unless the header or the options say otherwise
 JOB_NAME = "discopop_autotuner"
 
 _LONG_NAMES = {
@@ -298,8 +297,6 @@ def job_file(
     if exclusive:
         # --exclusive gives all CPUs of the node, but not its memory
         defaults.append(Option("mem", "0"))
-    elif not any(option.name == "exclusive" for option in known):
-        defaults.append(Option("cpus-per-task", str(DEFAULT_BUILD_CPUS)))
     directory = next((option.value for option in options if option.name == "chdir" and option.value), "")
     # with the logs of the tuner: not in the project itself, where new files make its builds out of date, nor elsewhere
     # in .discopop, which is copied for the candidates

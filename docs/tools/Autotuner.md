@@ -154,7 +154,7 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `--jobs-per-package N` | | `--executor slurm`, instead of `--max-packages`: at most N candidates per Slurm job |
 | `--max-parallel P` | `4` | with `--jobs-per-package`: at most P of the Slurm jobs run at the same time (`0`: no limit) |
 | `--slurm-options OPTIONS` | | `--executor slurm`: options for `sbatch` in one argument, e.g. `--slurm-options="-p partition -t 1:00:00"` |
-| `--slurm-build-options OPTIONS` | `--cpus-per-task=4` | `--executor slurm`: further options for the Slurm jobs that build |
+| `--slurm-build-options OPTIONS` | | `--executor slurm`: further options for the Slurm jobs that build, e.g. `--slurm-build-options="-c 4"` for parallel builds |
 | `--slurm-header FILE`, `--slurm-build-header FILE` | stored header | Header of the job files for this run, see [Header of the job files](#header-of-the-job-files) |
 | `--print-slurm-job` | off | Print the job files and exit |
 | `--no-shared-builds` | off | `--executor slurm`: build on the exclusive nodes, right before the runs, instead of on shared nodes |
@@ -188,7 +188,7 @@ With `--executor slurm`, the candidates of a stage are built and run as jobs of 
 discopop_auto_tuner -c large -A 0 -t 32 --executor slurm --slurm-options="-p partition -t 1:00:00"
 ```
 
-- **Only the runs reserve nodes.** Every stage submits up to two job arrays. The first one builds the candidates and shares its nodes with other jobs (4 CPUs per Slurm job by default; `nproc` reports them, so `make -j $(nproc)` uses them). The second one runs the candidates that were built, each Slurm job alone on a node (`--exclusive`, with all of its memory unless the options contain `--mem`). `--compile-only` never reserves a node.
+- **Only the runs reserve nodes.** Every stage submits up to two job arrays. The first one builds the candidates and shares its nodes with other jobs (with as many CPUs as the cluster gives by default, usually one; for parallel builds, set `--cpus-per-task` for the build jobs, which `make -j $(nproc)` then uses). The second one runs the candidates that were built, each Slurm job alone on a node (`--exclusive`, with all of its memory unless the options contain `--mem`). `--compile-only` never reserves a node.
 - **Packages.** A Slurm job gets a fixed list of candidates and works on them one after the other, so nothing disturbs a timed run. It ends when they are done: no node is held without work, and no job needs several nodes. Either the number of Slurm jobs per stage is limited (`--max-packages`, 4 by default; they get longer with the stage) or the number of candidates per Slurm job (`--jobs-per-package`; there are more of them with a larger stage). The time limit has to suffice for all candidates of a Slurm job.
 - **Job file.** What the cluster asks for (account, partition, time limit, modules, the place of the output) goes into the [header of the job files](#header-of-the-job-files).
 - **Which searches profit.** Those with several candidates per stage: `-A 0`, `-A 3` and `--compile-only`. The others wait in the queue for every candidate; it is faster to submit the whole tuner as one Slurm job, `sbatch --nodes=1 --exclusive -t 8:00:00 --wrap "discopop_auto_tuner -c large -A 6"`. The tuner says so. `--time-budget` only works this way.
@@ -224,7 +224,7 @@ In the GUI, *Autotuning* → *Execution* → *Job file header* → **Edit…** e
 
 ![The header with the resulting job files of the measurement and the build jobs](../assets/screenshots/gui_slurm_header.svg)
 
-- **Priority**, strongest first: what the tuner relies on (`--array`, `--nodes=1`, `--exclusive` for the measurement jobs, `--no-requeue`), `--slurm-options` / `--slurm-build-options`, the header, the defaults of the tuner (`--job-name`, `--output`, `--mem=0` for measurement jobs, `--cpus-per-task=4` for build jobs). A header with `--array`, several nodes or `--exclusive=user` is refused.
+- **Priority**, strongest first: what the tuner relies on (`--array`, `--nodes=1`, `--exclusive` for the measurement jobs, `--no-requeue`), `--slurm-options` / `--slurm-build-options`, the header, the defaults of the tuner (`--job-name`, `--output`, `--mem=0` for measurement jobs). A header with `--array`, several nodes or `--exclusive=user` is refused.
 - **Output.** A relative path in `--output` or `--error` is below `.discopop/project/builds/slurm`, and `~` is your home directory; missing folders are created. Use `%A` and `%a` (or `%j`) in the name, otherwise the Slurm jobs overwrite each other's output. Without `--output`, the output is deleted with the other files of a run that succeeded.
 - **Commands** run once per Slurm job, before its candidates are built or run. Add `-l` in a first line `#!/bin/bash -l` if `module` is only available in a login shell.
 

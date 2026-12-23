@@ -50,6 +50,7 @@ SNIPPETS: List[Tuple[str, str, str]] = [
     ("Account / project", "#SBATCH --account=", "project"),
     ("Partition", "#SBATCH --partition=", "partition"),
     ("Time limit", "#SBATCH --time=", "01:00:00"),
+    ("CPUs (for parallel builds)", "#SBATCH --cpus-per-task=", "4"),
     ("Standard output", "#SBATCH --output=", "logs/%x_%A_%a.out"),
     ("Standard error", "#SBATCH --error=", "logs/%x_%A_%a.err"),
     ("Type of node", "#SBATCH --constraint=", "feature"),
@@ -74,7 +75,7 @@ class SlurmHeaderDialog(QDialog):
         self.editor = widgets.ScriptEditor()
         self.editor.setPlaceholderText("#SBATCH --account=project\n#SBATCH --time=01:00:00\n\nmodule load gcc")
         self.build_editor = widgets.ScriptEditor()
-        self.build_editor.setPlaceholderText("#SBATCH --partition=shared\n#SBATCH --time=00:15:00")
+        self.build_editor.setPlaceholderText("#SBATCH --partition=shared\n#SBATCH --cpus-per-task=4")
         self.build_check = QCheckBox("Different settings for build jobs")
         self.build_check.setEnabled(shared_builds)
         self.build_hint = widgets.caption_label(
