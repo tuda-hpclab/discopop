@@ -107,6 +107,8 @@ class LocalSite(Site):
         self._directory = directory or Path(builds, "slurm", run)
         self.poll_seconds = POLL_SECONDS
         self.logs = str(self._directory)
+        # see submit_array()
+        self.header_place = ""
         self._array: Optional[JobArray] = None
         # of the last array
         self._phase = self._directory
@@ -143,7 +145,7 @@ class LocalSite(Site):
             _create_folder(log_folder(path))
         self.logs = ", ".join(file.logs)
         with deferred_interrupt():
-            self._array = submit_array(str(script), required, options_of(self._arguments, exclusive))
+            self._array = submit_array(str(script), required, options_of(self._arguments, exclusive), self.header_place)
         return self._array
 
     def resume(self, phase: Path, array: Optional[JobArray], packages: int, known: Sequence[int], query: bool) -> None:

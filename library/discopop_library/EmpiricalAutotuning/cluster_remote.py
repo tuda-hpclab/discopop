@@ -30,6 +30,7 @@ from discopop_library.ProjectManager.configurations.builds import BuildKey
 ANSWER = "=== answer ==="
 # sbatch is tried several times
 SUBMIT_SECONDS = 150.0
+LOG_SIZE = 100_000
 
 
 def _site(request: Dict[str, Any], warnings: List[str]) -> LocalSite:
@@ -62,6 +63,7 @@ def _submit(request: Dict[str, Any]) -> Dict[str, Any]:
         return known
     warnings: List[str] = []
     site = _site(request, warnings)
+    site.header_place = request["header_place"]
     packages = [Package.from_json(json.dumps(package)) for package in request["packages"]]
     answer: Dict[str, Any]
     try:
@@ -100,6 +102,12 @@ def _cancel(request: Dict[str, Any]) -> Dict[str, Any]:
 def _records(request: Dict[str, Any]) -> Dict[str, Any]:
     phase = Path(request["directory"], request["name"])
     return {"records": [path.read_text() for path in sorted(phase.glob("records_*"))]}
+
+
+def _logs(request: Dict[str, Any]) -> Dict[str, Any]:
+    """The end of what each Slurm job of the search printed."""
+    root = Path(request["directory"])
+    return {"logs": {str(p.relative_to(root)): p.read_text(errors="replace")[-LOG_SIZE:] for p in root.glob("*/log_*")}}
 
 
 def _delete_copies(request: Dict[str, Any]) -> Dict[str, Any]:
@@ -156,6 +164,7 @@ ACTIONS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "poll": _poll,
     "cancel": _cancel,
     "records": _records,
+    "logs": _logs,
     "delete_copies": _delete_copies,
     "close": _close,
     "tidy": _tidy,

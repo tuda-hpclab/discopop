@@ -223,12 +223,12 @@ may differ on a cluster, `--hotspot-types yes,maybe,no` searches all suggestions
 
 ## 7. Clean-up
 
-Copies of candidates and the exchange directory of a finished search are always deleted, after the results and logs
-were fetched. For the rest, each cluster has a setting (`--cluster-cleanup` for one run):
+Copies of candidates and the exchange directory of a finished search are always deleted, after the results and, if
+candidates have none, the logs were fetched. For the rest, each cluster has a setting (`--cluster-cleanup` for one run):
 
 | Value | Working copy | Build trees | |
 |---|---|---|---|
-| `keep` (default) | kept | kept | the next search sends only changes and builds incrementally |
+| `keep` (default) | kept | kept | the next search sends only changes; with `--no-shared-builds`, it continues the builds |
 | `keep-project` | kept | deleted | less space |
 | `all` | deleted | deleted | nothing of the project remains |
 

@@ -20,14 +20,14 @@ from discopop_library.Cluster.conftest import fake_ssh  # noqa: F401
 from discopop_library.Cluster.connection import Connection
 from discopop_library.Cluster.project import RemoteProject
 from discopop_library.Cluster.settings import DELETE_ALL, KEEP_PROJECT, Cluster, ClusterError, save_cluster
-from discopop_library.EmpiricalAutotuning import cluster_site
+from discopop_library.EmpiricalAutotuning import cluster_site, slurm_executor
 from discopop_library.EmpiricalAutotuning.__main__ import parse_args
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.cluster_site import ClusterSite
-from discopop_library.EmpiricalAutotuning.executor import JobKind, JobResult, Stage
+from discopop_library.EmpiricalAutotuning.executor import Job, JobKind, JobResult, Stage
 from discopop_library.EmpiricalAutotuning.slurm import SlurmError
 from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor
-from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS, jobs
+from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS, intervals, jobs
 
 
 @pytest.fixture
@@ -104,7 +104,8 @@ def test_candidates_are_built_and_run_on_the_cluster(project: Path, cluster: Clu
     # nothing was built here, and only the working copy and its builds are left there
     assert {path.name for path in project.parent.iterdir() if path.name.startswith("proj")} == {"proj"}
     root = Path(_remote(project, cluster).root)
-    assert {path.name for path in root.iterdir()} - {"exchange"} <= {"owner.json", "project", "project_discopop_builds"}
+    kept = {"owner.json", "project"} | (set() if shared_builds else {"project_discopop_builds"})
+    assert {path.name for path in root.iterdir()} - {"exchange"} == kept
     assert not (root / "exchange").exists() or not list((root / "exchange").iterdir())
 
 
@@ -129,6 +130,48 @@ def test_a_search_goes_on_after_a_new_login(
     assert _submissions(fake_slurm) == 2
     printed = capsys.readouterr().out
     assert "discopop_cluster login lab" in printed and "Connected to lab again" in printed
+
+
+def test_the_build_trees_serve_the_next_search(project: Path, cluster: Cluster) -> None:
+    def search() -> int:
+        executor = _executor(project, cluster, shared_builds=False, max_packages=1)
+        try:
+            assert executor.run(Stage("s", [Job((5,), JobKind.MEASURE)]))[0].state == "valid"
+        finally:
+            executor.close()
+        return [step for step, _, _ in intervals(project)].count("build")
+
+    assert (search(), search()) == (1, 1)
+
+
+def test_nothing_is_lost_if_a_copy_cannot_be_deleted(
+    project: Path, cluster: Cluster, fake_ssh: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The copy of the candidate that does not build is deleted while the others are still worked on."""
+    delete_copy = ClusterSite.delete_copy
+    logins = []
+
+    def losing(site: ClusterSite, *arguments: Any) -> None:
+        (fake_ssh / "connected").unlink()
+        delete_copy(site, *arguments)
+        logins.append(_when(lambda: True, Connection(cluster).login))
+
+    monkeypatch.setattr(ClusterSite, "delete_copy", losing)
+    results = _run(_executor(project, cluster))
+    assert [result.state for result in results].count("valid") == 4 and len(logins) == 1
+    results_file = project / ".discopop" / "project" / "clusters" / "lab" / "execution_results.json"
+    assert len(json.loads(results_file.read_text())["cfg"]["execute.sh"]["par_settings.json"]) == 4
+    assert not [path for path in Path(_remote(project, cluster).root).iterdir() if path.name.startswith("cfg")]
+
+
+def test_the_logs_of_lost_jobs_are_fetched(project: Path, cluster: Cluster, monkeypatch: pytest.MonkeyPatch) -> None:
+    # too little memory, for example
+    header = "echo 'the reason'; exit 1"
+    executor = _executor(project, cluster, slurm_header=header)
+    monkeypatch.setattr(slurm_executor, "GRACE_SECONDS", 0.5)
+    assert all(result.lost for result in _run(executor))
+    (logs,) = (project / ".discopop" / "project" / "builds" / "slurm").iterdir()
+    assert all("the reason" in path.read_text() for path in logs.iterdir())
 
 
 def test_the_preparation_goes_on_after_a_new_login(
@@ -171,6 +214,9 @@ def test_what_an_abandoned_search_left_is_removed_by_the_next(
     with pytest.raises(KeyboardInterrupt):
         _run(executor)
     root = Path(_remote(project, cluster).root)
+    # nor does it wait for a login to measure the best combination
+    with pytest.raises(KeyboardInterrupt):
+        executor.run(Stage("Best combination", [Job((1,), JobKind.MEASURE)]))
     assert list((root / "exchange").glob("*/*/submitted")) and not list(fake_slurm.glob("job_*/cancelled"))
 
     executor = _executor(project, cluster)
@@ -183,7 +229,7 @@ def test_what_an_abandoned_search_left_is_removed_by_the_next(
 def test_a_refused_job_is_an_error_at_once(project: Path, cluster: Cluster, fake_slurm: Path) -> None:
     (fake_slurm / "refuse").touch()
     started = time.time()
-    with pytest.raises(SlurmError, match="Invalid partition"):
+    with pytest.raises(SlurmError, match="(?s)Invalid partition.*clusters/lab/header.sh"):
         _run(_executor(project, cluster))
     assert time.time() - started < 30
 

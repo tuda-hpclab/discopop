@@ -26,13 +26,14 @@ from typing import Any, Dict, List, Optional, Sequence, Set
 from discopop_library.Cluster.connection import Connection, ConnectionLost
 from discopop_library.Cluster.helper import Helper, prepare_helper
 from discopop_library.Cluster.project import RemoteProject, confirm_transfer
-from discopop_library.Cluster.settings import KEEP, Cluster, ClusterError
+from discopop_library.Cluster.settings import KEEP, Cluster, ClusterError, clusters_directory
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import project_manager_arguments
 from discopop_library.EmpiricalAutotuning.cluster_remote import ANSWER
 from discopop_library.EmpiricalAutotuning.executor import Job, print_line
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package
 from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError
+from discopop_library.EmpiricalAutotuning.slurm_header import HEADER_FILE
 from discopop_library.EmpiricalAutotuning.slurm_site import Site, Update, deferred_interrupt
 from discopop_library.ProjectManager.configurations.builds import BuildKey
 from discopop_library.ProjectManager.configurations.execution import merge_execution_records
@@ -90,6 +91,8 @@ class ClusterSite(Site):
         self._known: Set[int] = set()
         # the connection was lost when the search was to end: the next one, or discopop_cluster clean, tidies up
         self._abandoned = False
+        # that could not be deleted yet
+        self._copies: List[Dict[str, Any]] = []
         try:
             self._connection.login()
             while not self._prepared():
@@ -144,19 +147,18 @@ class ClusterSite(Site):
             time.sleep(LOGIN_POLL_SECONDS)
         print_line("  Connected to " + name + " again.")
 
-    def _request_at_end(self, action: str, **values: Any) -> bool:
-        """For what the end of a search must not wait for; False if there is no connection."""
+    def _request_at_end(self, action: str, **values: Any) -> Optional[Dict[str, Any]]:
+        """For what the end of a search must not wait for; None if there is no answer. Without a connection, nothing
+        more is sent or submitted."""
         if self._abandoned:
-            return False
-        if self._connection.connected():
-            try:
-                self._request_once(action, **values)
-                return True
-            except ConnectionLost:
-                pass
-            except (ClusterError, SlurmError) as error:
-                logger.warning(str(error))
-                return True
+            return None
+        try:
+            return self._request_once(action, **values)
+        except ConnectionLost:
+            pass
+        except (ClusterError, SlurmError) as error:
+            logger.warning(str(error))
+            return None
         self._abandoned = True
         name = self._cluster.name
         logger.warning(
@@ -167,7 +169,7 @@ class ClusterSite(Site):
             + " removes them, or (with everything else of the project): discopop_cluster clean "
             + name
         )
-        return False
+        return None
 
     def _request_once(self, action: str, **values: Any) -> Dict[str, Any]:
         arguments = self._remote_arguments(self._arguments)
@@ -177,11 +179,15 @@ class ClusterSite(Site):
     # ── Site ─────────────────────────────────────────────────────────────────
 
     def submit(self, name: str, packages: Sequence[Package], exclusive: bool, parallel: int) -> JobArray:
+        if self._abandoned:
+            # the search was ended without a connection: its result is what was measured
+            raise KeyboardInterrupt
         self._phase, self._packages = name, len(packages)
         self._next_query, self._states, self._known = 0.0, {}, set()
         self.poll_seconds = FIRST_POLL_SECONDS
         sent = [{**json.loads(p.to_json()), "arguments": self._remote_arguments(p.arguments)} for p in packages]
-        answer = self._request("submit", packages=sent, exclusive=exclusive, parallel=parallel)
+        header = os.path.join(clusters_directory(), self._cluster.name, HEADER_FILE)
+        answer = self._request("submit", packages=sent, exclusive=exclusive, parallel=parallel, header_place=header)
         for warning in answer["warnings"]:
             logger.warning(warning)
         self.logs = self._cluster.name + ":" + answer["logs"]
@@ -214,7 +220,7 @@ class ClusterSite(Site):
             return False
         print_line("  Cancelling the Slurm job on " + self._cluster.name + "...")
         with deferred_interrupt():
-            return self._request_at_end("cancel")
+            return self._request_at_end("cancel") is not None
 
     def store_records(self) -> None:
         if self._abandoned:
@@ -232,17 +238,39 @@ class ClusterSite(Site):
             )
 
     def delete_copy(self, job: Job, copy_id: int) -> None:
-        self._request_at_end("delete_copies", copies=[{"job": asdict(job), "copy_id": copy_id}])
+        """Without a connection, it is made up for later: the search may go on after a new login."""
+        self._copies.append({"job": asdict(job), "copy_id": copy_id})
+        try:
+            if self._connection.connected():
+                self._request_once("delete_copies", copies=self._copies)
+                self._copies = []
+        except (ClusterError, SlurmError) as error:
+            logger.debug("Copies are deleted later: " + str(error))
 
     def close(self, trees: Set[BuildKey], keep_logs: bool) -> None:
+        # the build trees serve the next search
+        deleted = [] if self._cluster.cleanup == KEEP else [asdict(key) for key in trees]
         try:
-            closed = self._request_at_end("close", trees=[asdict(key) for key in trees], keep_logs=keep_logs)
+            if keep_logs:
+                self._fetch_logs()
+            if self._copies:
+                self._request_at_end("delete_copies", copies=self._copies)
+            closed = self._request_at_end("close", trees=deleted, keep_logs=False) is not None
             if closed and self._cluster.cleanup != KEEP:
-                if keep_logs:
-                    print_line("The project stays on " + self._cluster.name + ", as the logs are needed.")
-                else:
-                    self._project.clean(self._cluster.cleanup)
+                self._project.clean(self._cluster.cleanup)
         except ClusterError as error:
             logger.warning(str(error))
         finally:
             self._lock.release()
+
+    def _fetch_logs(self) -> None:
+        answer = self._request_at_end("logs")
+        if answer is None:
+            return
+        run = self._cluster.name + "_" + os.path.basename(self._directory)
+        directory = Path(self._arguments.dot_dp_path, "project", "builds", "slurm", run)
+        for number, name in enumerate(sorted(answer["logs"])):
+            # names of files on the cluster are not used as paths here
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / ("log_" + str(number) + ".txt")).write_text(name + "\n\n" + answer["logs"][name])
+        print_line("The logs of the Slurm jobs were copied to " + str(directory.absolute()))
