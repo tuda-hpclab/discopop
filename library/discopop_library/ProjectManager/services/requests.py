@@ -35,7 +35,7 @@ class ExplorerRequest:
 
 @dataclass(frozen=True)
 class SlurmRequest:
-    """How the autotuner uses a Slurm cluster (``--executor slurm``)."""
+    """How the autotuner uses Slurm (``--executor slurm``), on a cluster reached via SSH (``cluster``) or not."""
 
     # Slurm jobs per stage; not used if the candidates per Slurm job are given
     max_packages: int
@@ -43,6 +43,8 @@ class SlurmRequest:
     # Slurm jobs running at the same time, if the candidates per Slurm job are given (0: no limit)
     max_parallel: int
     shared_builds: bool = True
+    # its name (``--executor cluster``); empty: the Slurm of this computer
+    cluster: str = ""
 
 
 @dataclass(frozen=True)

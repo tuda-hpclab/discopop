@@ -7,10 +7,12 @@
 # directory for details.
 
 from pathlib import Path
+from typing import List
 
 import pytest
 from pytestqt.qtbot import QtBot
 
+from discopop_library.Cluster.settings import Cluster, cluster_directory, save_cluster
 from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
 from discopop_library.EmpiricalAutotuning.slurm_header import SlurmHeader, project_header_directory, save_header
 from discopop_library.ProjectManager.qt_gui import execution_section
@@ -107,3 +109,39 @@ def test_a_long_header_does_not_widen_the_card(qtbot: QtBot, monkeypatch: pytest
     for section in (long, none):
         section.slurm_radio.click()
     assert long.minimumSizeHint().width() == none.minimumSizeHint().width()
+
+
+def test_a_cluster_is_always_selectable(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_clusters: List[str]
+) -> None:
+    opened: List[bool] = []
+    monkeypatch.setattr(execution_section, "slurm_status", lambda: AVAILABLE)
+    section = ExecutionSection(str(tmp_path), open_clusters=lambda: opened.append(True))
+    qtbot.addWidget(section)
+    section.cluster_radio.click()
+    # there is none yet
+    assert opened and section.cluster == "" and section.hint.text() == execution_section.NO_CLUSTER_HINT
+    # Slurm, found later, does not take over
+    qtbot.waitUntil(lambda: section._status is not None)
+    assert section.place == execution_section.CLUSTER
+
+    for name in ("lab", "other"):
+        save_cluster(Cluster(name, "user@" + name, "/work"))
+    save_header(cluster_directory("other"), SlurmHeader("#SBATCH -A p002"))
+    save_header(project_header_directory(str(tmp_path)), SlurmHeader("#SBATCH -A p001"))
+    section.reload_clusters()
+    assert section.cluster == "lab" and section.header_label.text() == "none"
+    section.cluster_combo.setCurrentText("other")
+    section.cluster_combo.activated.emit(1)
+    assert "p002" in section.header_label.text()
+    request = section.request()
+    assert request is not None and request.cluster == "other"
+
+    no_clusters.append("other")
+    section.connection.refresh()
+    qtbot.waitUntil(lambda: section.connection.chip.text() == "connected")
+
+    again = _section(qtbot, monkeypatch, AVAILABLE)
+    assert again.place == execution_section.CLUSTER and again.cluster == "other"
+    again.local_radio.click()
+    assert again.request() is None and again.cluster_combo.isHidden()

@@ -15,37 +15,26 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
 import pytest
 
-from discopop_library.EmpiricalAutotuning import slurm, slurm_executor
+from discopop_library.EmpiricalAutotuning import slurm, slurm_site
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.executor import Job, JobKind, JobResult, Stage, configuration_of
 from discopop_library.EmpiricalAutotuning.__main__ import parse_args
+from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, Work
 from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor, division_of
 from discopop_library.EmpiricalAutotuning.slurm_header import SlurmHeader, project_header_directory, save_header
 from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS, intervals, jobs, left_over, overlaps
 
 
 @pytest.fixture(autouse=True)
-def cluster(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
-    state = tmp_path_factory.mktemp("slurm")
-    commands = tmp_path_factory.mktemp("commands")
-    for name in slurm.COMMANDS:
-        # not a link: the commands go by their name
-        (commands / name).write_text(
-            "#!" + sys.executable + "\n" + Path(__file__).with_name("fake_slurm.py").read_text()
-        )
-        (commands / name).chmod(0o755)
-    monkeypatch.setenv("PATH", str(commands) + os.pathsep + os.environ["PATH"])
-    monkeypatch.setenv("FAKE_SLURM", str(state))
-    monkeypatch.setattr(slurm_executor, "POLL_SECONDS", 0.05)
-    monkeypatch.setattr(slurm_executor, "QUERY_SECONDS", 0.2)
-    monkeypatch.setattr(slurm_executor, "GRACE_SECONDS", 0.5)
-    monkeypatch.setattr(slurm, "_SUBMIT_PAUSE_SECONDS", 0)
-    return state
+def cluster(fake_slurm: Path) -> Path:
+    return fake_slurm
 
 
 def _executor(project: Path, **overrides: Any) -> SlurmExecutor:
@@ -182,7 +171,7 @@ def test_what_a_killed_package_did_not_do_is_submitted_again(
 def test_jobs_that_get_lost_twice_have_a_result(
     project: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(slurm_executor.sys, "executable", "/bin/false")  # type: ignore[attr-defined]
+    monkeypatch.setattr(slurm_site.sys, "executable", "/bin/false")  # type: ignore[attr-defined]
     results = _run(_executor(project), Stage("s", jobs(JobKind.MEASURE)))
     assert {result.state for result in results} == {"lost"} and not any(result.valid for result in results)
     assert "without a result, see the logs in" in caplog.text
@@ -202,7 +191,7 @@ def test_the_copies_of_built_candidates_that_never_ran_are_deleted(
             Path(script).write_text(Path(script).read_text().replace("exec ", "exit 1 # "))
         return submit(script, *arguments)
 
-    monkeypatch.setattr(slurm_executor, "submit_array", submit_only_builds)
+    monkeypatch.setattr(slurm_site, "submit_array", submit_only_builds)
     results = _run(executor, Stage("s", jobs(JobKind.MEASURE)))
     assert [result.state for result in results] == ["lost", "lost", "failed", "lost", "lost"]
     assert left_over(project) == []
@@ -336,3 +325,16 @@ def test_the_job_files_can_be_printed(
     with pytest.raises(SystemExit) as ended:
         parse_args()
     assert ended.value.code == 1 and "--array cannot be used" in capsys.readouterr().out
+
+
+def test_what_is_exchanged_with_a_package_survives_the_transfer(project: Path) -> None:
+    arguments = _executor(project)._arguments
+    job = Job((1, 2), JobKind.CHECK, timeout=1.5, configuration="cfg")
+    package = Package(arguments, [Work(3, job, 7, "/copy")], 2, True)
+    assert Package.from_json(package.to_json()) == package
+
+    execution = ExecutionResult(1.0, 0, True, True, failed_suggestions=[4], repetition_runtimes=[1.0, 2.0])
+    result = NodeResult(JobResult(job, execution, "/copy", slot=2), "n1", "cpu", 8)
+    read = NodeResult.from_json(result.to_json())
+    assert vars(read.result.execution) == vars(execution)
+    assert replace(read, result=replace(read.result, execution=execution)) == result

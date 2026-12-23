@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 from pytestqt.qtbot import QtBot
 
+from discopop_library.Cluster.settings import Cluster, save_cluster
 from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
 from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
@@ -23,6 +24,7 @@ from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
+from discopop_library.ProjectManager.services import cluster_access
 from discopop_library.ProjectManager.services.jobs import CancelPolicy
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
@@ -469,6 +471,98 @@ def test_a_run_on_the_cluster_leaves_out_what_does_not_work_there(fixture: Fixtu
     panel.execution_section.local_radio.click()
     request = panel._snapshot_request()
     assert request.slurm is None and request.time_budget_s == 300
+
+
+def on_cluster(fixture: Fixture, threads: str = "8") -> AutotuningPanel:
+    save_cluster(Cluster("lab", "user@login", "/work"))
+    panel = fixture.panel
+    panel.execution_section.reload_clusters()
+    panel.execution_section.cluster_radio.click()
+    panel.threads.setCurrentText(threads)
+    panel.show()
+    return panel
+
+
+def test_a_run_on_a_cluster_starts_after_the_login_and_the_consent(
+    fixture: Fixture,
+    qtbot: QtBot,
+    dialog_answers: DialogRecorder,
+    no_clusters: List[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    panel = on_cluster(fixture)
+    monkeypatch.setattr(cluster_access, "first_transfer", lambda name, project: "12 files -> " + name)
+    dialog_answers.answer("ask_yes_no", False, True)
+    run_with(fixture, qtbot, "print('started')", finished=False)
+    assert not panel.run_button.isEnabled()
+    qtbot.waitUntil(lambda: not panel._preparing)
+    assert no_clusters == ["lab"] and dialog_answers.messages("ask_yes_no") == ["12 files -> lab"]
+    # nothing was transferred
+    assert not panel.running and panel.run_button.isEnabled() and panel.console.text() == ""
+
+    with mock.patch.object(autotuning_panel, "autotuner_command", lambda *_a, **_k: program("print('started')")):
+        panel.run()
+        qtbot.waitUntil(lambda: "Autotuning completed" in panel.console.text())
+    assert "Run on: lab" in panel.console.text() and panel.cluster_in_use == ""
+
+
+def test_what_a_cluster_needs_is_asked_before_the_start(
+    fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture.panel.execution_section.cluster_radio.click()
+    fixture.panel.run()
+    panel = on_cluster(fixture, threads="auto")
+    panel.run()
+    assert dialog_answers.titles("show_error") == ["No Cluster Selected", "Number of Threads"]
+
+    def refuse(_name: str) -> None:
+        raise ValueError("There was no login.")
+
+    monkeypatch.setattr(cluster_access, "log_in", refuse)
+    panel.threads.setCurrentText("4")
+    panel.run()
+    qtbot.waitUntil(lambda: not panel._preparing)
+    assert dialog_answers.messages("show_error")[-1] == "There was no login." and not panel.running
+
+
+def test_a_lost_connection_is_shown_until_there_is_a_new_login(
+    fixture: Fixture, qtbot: QtBot, no_clusters: List[str], tmp_path: Path
+) -> None:
+    panel = on_cluster(fixture)
+    resumed = tmp_path / "resumed"
+    # before the first stage, and until somebody logs in
+    code = (
+        "import os, sys, time\n"
+        "from discopop_library.EmpiricalAutotuning.output.progress import report_connection\n"
+        "report_connection('lab', False)\n"
+        f"while not os.path.exists({str(resumed)!r}): time.sleep(0.01)\n"
+        "report_connection('lab', True)\n"
+        "sys.stdin.close(); time.sleep(60)\n"
+    )
+    code = f"import sys; sys.path[:0] = {sys.path!r}\n" + code
+    with mock.patch.object(autotuning_panel, "autotuner_command", lambda *_a, **_k: program(code)):
+        panel.run()
+        qtbot.waitUntil(lambda: panel.running)
+    qtbot.waitUntil(lambda: panel.connection_banner.isVisible(), timeout=20000)
+    assert "lab" in panel.connection_banner.title() and panel.header.chip.text() == "Connection lost"
+    assert panel.cluster_in_use == "lab"
+    no_clusters.clear()
+    panel.login_button.click()
+    qtbot.waitUntil(lambda: no_clusters == ["lab"] and panel.login_button.isEnabled())
+    resumed.touch()
+    qtbot.waitUntil(lambda: not panel.connection_banner.isVisible())
+    assert "@@AT" not in panel.console.text()
+    panel.stop()
+    qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+
+
+def test_the_result_names_the_cluster_it_was_measured_on(fixture: Fixture) -> None:
+    directory = fixture.dot_dp / "auto_tuner"
+    directory.mkdir(parents=True)
+    result = {"tiny": {"applied_suggestions": [3], "machine": "lab"}}
+    (directory / "results.json").write_text(json.dumps(result))
+    fixture.panel._refresh_suggestions_display()
+    assert fixture.panel.header.chip.text() == "Best combination: 3 (measured on lab)"
 
 
 def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:

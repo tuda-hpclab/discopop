@@ -213,6 +213,13 @@ def test_autotuner_command_for_slurm() -> None:
     assert command[-5:] == ["--jobs-per-package", "2", "--max-parallel", "0", "--no-shared-builds"]
 
 
+def test_autotuner_command_for_a_cluster() -> None:
+    jobs = SlurmRequest(max_packages=3, jobs_per_package=None, max_parallel=4, cluster="lab")
+    command = autotuner_command(_autotuner(slurm=jobs), "d", "py")
+    expected = ["--executor", "cluster", "--cluster", "lab", "--confirm-transfer", "--max-packages", "3"]
+    assert command[-7:] == expected
+
+
 def test_autotuner_command_without_kept_build_trees() -> None:
     assert "--no-kept-build-trees" not in autotuner_command(_autotuner(), "d", "py")
     assert "--no-kept-build-trees" in autotuner_command(_autotuner(kept_build_trees=False), "d", "py")

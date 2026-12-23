@@ -6,33 +6,45 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""Where the autotuner executes its candidates: on this computer or as jobs of a Slurm cluster (``--executor slurm``).
+"""Where the autotuner executes its candidates: on this computer, as jobs of its Slurm (``--executor slurm``), or on a
+cluster that is reached via SSH (``--executor cluster``).
 
-*Slurm cluster* can only be selected once Slurm was found to be accessible, which is checked in the background. The
-selection is remembered between starts, as it belongs to the computer and not to a project. The header of the job files
-is in files of its own (``slurm_header.py``), which the command line uses as well.
+*Slurm* can only be selected once it was found to be accessible, which is checked in the background; a cluster always,
+as logging in may take a second factor. The selection is remembered between starts, as it belongs to the computer and
+not to a project. The header of the job files is in files of its own (``slurm_header.py``), which the command line uses
+as well.
 """
 
 import os
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QButtonGroup, QCheckBox, QLabel, QRadioButton, QSpinBox, QWidget
+from PySide6.QtWidgets import QButtonGroup, QCheckBox, QComboBox, QLabel, QRadioButton, QSpinBox, QWidget
 
+from discopop_library.Cluster.settings import ClusterError, cluster_directory, cluster_names, load_cluster
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import DEFAULT_MAX_PACKAGES, DEFAULT_MAX_PARALLEL
 from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus, slurm_status
-from discopop_library.EmpiricalAutotuning.slurm_header import load_header, summary
-from discopop_library.ProjectManager.qt_gui import preferences, widgets
+from discopop_library.EmpiricalAutotuning.slurm_header import SlurmHeader, load_header, read_header, summary
+from discopop_library.ProjectManager.qt_gui import dialogs, preferences, widgets
+from discopop_library.ProjectManager.qt_gui.cluster_connection import ClusterConnection
 from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
 from discopop_library.ProjectManager.qt_gui.slurm_header_dialog import SlurmHeaderDialog
 from discopop_library.ProjectManager.services.jobs import WorkEvent, WorkFinished
 from discopop_library.ProjectManager.services.requests import SlurmRequest
+
+LOCAL, SLURM, CLUSTER = "local", "slurm", "cluster"
 
 FOUND_HINT = "Slurm was found: the candidates can run as jobs of the cluster, several at a time."
 CHAIN_HINT = (
     "This search tries one candidate after the other, and each waits in the queue. Algorithms 0 and 3 profit from the "
     "cluster; for the others, submit the whole tuner as one Slurm job (discopop_auto_tuner in a batch script)."
 )
+CLUSTER_CHAIN_HINT = (
+    "This search tries one candidate after the other, and each waits in the queue. Algorithms 0 and 3 profit from the "
+    "cluster."
+)
+CLUSTER_HINT = "The project is copied to the cluster, which builds and runs the candidates. Set the number of threads."
+NO_CLUSTER_HINT = "No cluster is set up yet."
 FALLBACK_HINT = "Slurm was selected, but is not accessible, so the candidates run on this computer. "
 CHECKING = "Looking for Slurm..."
 
@@ -41,25 +53,42 @@ class ExecutionSection(widgets.FormSection):
     # another place was selected
     changed = Signal()
 
-    def __init__(self, project_dir: str, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        project_dir: str,
+        parent: Optional[QWidget] = None,
+        open_clusters: Callable[[], object] = lambda: None,
+    ) -> None:
+        """``open_clusters`` shows the settings of the clusters, see :meth:`reload_clusters`."""
         super().__init__("Execution", parent)
         self._project_dir = project_dir
+        self._open_clusters = open_clusters
         self.header_dialog: Optional[SlurmHeaderDialog] = None
         stored = preferences.autotuning_execution()
-        # select Slurm again as soon as it is known to be accessible
-        self._wanted = bool(stored.get("selected"))
+        # the place the user chose: Slurm is selected again as soon as it is known to be accessible
+        self._wanted = str(stored.get("place") or (SLURM if stored.get("selected") else LOCAL))
         self._status: Optional[SlurmStatus] = None
         self._independent = True
 
         self.local_radio = QRadioButton("This computer")
-        self.slurm_radio = QRadioButton("Slurm cluster")
-        self.local_radio.setChecked(True)
+        self.slurm_radio = QRadioButton("Slurm")
+        self.cluster_radio = QRadioButton("Cluster (SSH)")
+        self.cluster_radio.setToolTip("A Slurm cluster this computer reaches via SSH.")
+        (self.cluster_radio if self._wanted == CLUSTER else self.local_radio).setChecked(True)
         self.slurm_radio.setEnabled(False)
         self.slurm_radio.setToolTip(CHECKING)
         place = QButtonGroup(self)
         place.addButton(self.local_radio)
         place.addButton(self.slurm_radio)
-        self.add_row("Run on:", widgets.hbox(self.local_radio, self.slurm_radio, None, spacing=20))
+        place.addButton(self.cluster_radio)
+        self.add_row("Run on:", widgets.hbox(self.local_radio, self.slurm_radio, self.cluster_radio, None, spacing=20))
+        self.cluster_combo = QComboBox()
+        self.cluster_combo.setMinimumWidth(110)
+        self.clusters_button = widgets.create_button("Edit\u2026", lambda: self._show_clusters())
+        self.cluster_row = widgets.hbox(self.cluster_combo, self.clusters_button, None, spacing=10)
+        self.add_row("Cluster:", self.cluster_row)
+        self.connection = ClusterConnection()
+        self.add_row("Connection:", self.connection)
         self.hint: QLabel = widgets.caption_label("")
         self.add_widget(self.hint)
 
@@ -108,11 +137,14 @@ class ExecutionSection(widgets.FormSection):
             "reused build tree.",
         )
 
-        self.slurm_radio.toggled.connect(lambda _checked: self._selection_changed())
-        self.slurm_radio.clicked.connect(lambda _checked: self._place_chosen())
-        self.local_radio.clicked.connect(lambda _checked: self._place_chosen())
+        for radio in (self.local_radio, self.slurm_radio, self.cluster_radio):
+            radio.toggled.connect(lambda checked: self._selection_changed() if checked else None)
+            radio.clicked.connect(lambda _checked: self._place_chosen())
         self.jobs_radio.toggled.connect(lambda _checked: self._update())
-        self._show_header()
+        self._chosen_cluster = str(stored.get("cluster") or "")
+        self.cluster_combo.currentTextChanged.connect(lambda _name: self._cluster_changed())
+        self.cluster_combo.activated.connect(lambda _index: self._cluster_chosen())
+        self.reload_clusters()
         self._update()
         start_work(self, lambda _context: slurm_status(), self._on_status)
 
@@ -124,8 +156,43 @@ class ExecutionSection(widgets.FormSection):
         return number
 
     @property
+    def place(self) -> str:
+        if self.cluster_radio.isChecked():
+            return CLUSTER
+        return SLURM if self.slurm_radio.isChecked() else LOCAL
+
+    @property
     def selected(self) -> bool:
-        return self.slurm_radio.isChecked()
+        """Whether the candidates run as Slurm jobs, here or on a cluster."""
+        return self.place != LOCAL
+
+    @property
+    def cluster(self) -> str:
+        """The cluster the next run uses; empty: none."""
+        return self.cluster_combo.currentText() if self.place == CLUSTER else ""
+
+    def reload_clusters(self) -> None:
+        """The clusters or their settings changed."""
+        names = cluster_names()
+        self.cluster_combo.blockSignals(True)
+        self.cluster_combo.clear()
+        self.cluster_combo.addItems(names)
+        if self._chosen_cluster in names:
+            self.cluster_combo.setCurrentText(self._chosen_cluster)
+        self.cluster_combo.blockSignals(False)
+        self._cluster_changed()
+
+    def _show_clusters(self) -> None:
+        self._open_clusters()
+
+    def _cluster_chosen(self) -> None:
+        self._chosen_cluster = self.cluster_combo.currentText()
+        self._store()
+
+    def _cluster_changed(self) -> None:
+        self.connection.set_cluster(self.cluster_combo.currentText())
+        self._show_header()
+        self._update()
 
     def _on_status(self, event: WorkEvent) -> None:
         if isinstance(event, WorkFinished):
@@ -135,7 +202,7 @@ class ExecutionSection(widgets.FormSection):
         self._status = status
         self.slurm_radio.setEnabled(status.available)
         self.slurm_radio.setToolTip(status.text)
-        if status.available and self._wanted:
+        if status.available and self._wanted == SLURM:
             self.slurm_radio.setChecked(True)
         self._update()
 
@@ -145,7 +212,12 @@ class ExecutionSection(widgets.FormSection):
         self._update()
 
     def edit_header(self) -> None:
-        dialog = SlurmHeaderDialog(self._project_dir, self.shared_builds.isChecked(), self)
+        try:
+            cluster = load_cluster(self.cluster) if self.cluster else None
+        except ClusterError as error:
+            dialogs.show_error(self, "Job file header", str(error))
+            return
+        dialog = SlurmHeaderDialog(self._project_dir, self.shared_builds.isChecked(), self, cluster)
         dialog.saved.connect(self._show_header)
         dialog.finished.connect(lambda _result: dialog.deleteLater())
         self.header_dialog = dialog
@@ -153,7 +225,11 @@ class ExecutionSection(widgets.FormSection):
 
     def _show_header(self) -> None:
         try:
-            header, source = load_header(self._project_dir)
+            if self.place == CLUSTER:
+                header, source = read_header(cluster_directory(self.cluster)) or SlurmHeader(), self.cluster
+                source = "" if header.empty else source
+            else:
+                header, source = load_header(self._project_dir)
             text = summary(header) + " (" + source + ")" if source else "none"
         except (OSError, ValueError) as error:
             text = "cannot be read: " + str(error)
@@ -161,13 +237,16 @@ class ExecutionSection(widgets.FormSection):
         self.header_label.setToolTip(text)
 
     def _selection_changed(self) -> None:
+        self._show_header()
         self._update()
         self.changed.emit()
 
     def _place_chosen(self) -> None:
-        self._wanted = self.selected
+        self._wanted = self.place
         self._store()
         self._update()
+        if self.place == CLUSTER and not self.cluster:
+            self._open_clusters()
 
     def _update(self) -> None:
         self.set_row_visible(self.local_workers, not self.selected)
@@ -179,17 +258,26 @@ class ExecutionSection(widgets.FormSection):
             self.shared_builds,
         ):
             self.set_row_visible(row, self.selected)
+        remote = self.place == CLUSTER
+        self.set_row_visible(self.cluster_row, remote)
+        self.set_row_visible(self.connection, remote and bool(self.cluster))
+        self.header_button.setEnabled(not remote or bool(self.cluster))
+        self.clusters_button.setText("Edit\u2026" if self.cluster_combo.count() else "Set up a cluster\u2026")
+        self.cluster_combo.setVisible(remote and self.cluster_combo.count() > 0)
         by_jobs = self.jobs_radio.isChecked()
         self.set_row_visible(self.max_parallel, self.selected and not by_jobs)
         self.max_jobs.setEnabled(by_jobs)
         self.candidates.setEnabled(not by_jobs)
 
         text = ""
-        if self.selected:
+        if remote:
+            text = CLUSTER_HINT if self._independent else CLUSTER_CHAIN_HINT
+            text = text if self.cluster else NO_CLUSTER_HINT
+        elif self.selected:
             text = "" if self._independent else CHAIN_HINT
         elif self._status is not None and self._status.available:
             text = FOUND_HINT
-        elif self._status is not None and self._wanted:
+        elif self._status is not None and self._wanted == SLURM:
             text = FALLBACK_HINT + self._status.text
         elif self._status is not None and self._status.installed:
             text = self._status.text
@@ -199,7 +287,8 @@ class ExecutionSection(widgets.FormSection):
     def _store(self) -> None:
         preferences.set_autotuning_execution(
             {
-                "selected": self._wanted,
+                "place": self._wanted,
+                "cluster": self._chosen_cluster or self.cluster_combo.currentText(),
                 "local_workers": self.local_workers.value(),
                 "by_candidates": self.candidates_radio.isChecked(),
                 "max_packages": self.max_jobs.value(),
@@ -214,7 +303,8 @@ class ExecutionSection(widgets.FormSection):
         return self.local_workers.value() if not self.selected and self._independent else 1
 
     def request(self) -> Optional[SlurmRequest]:
-        """The options of the next run, which are remembered; None: on this computer."""
+        """The options of the next run, which are remembered; None: on this computer. For a cluster, one has to be
+        selected."""
         self._store()
         if not self.selected:
             return None
@@ -224,4 +314,5 @@ class ExecutionSection(widgets.FormSection):
             jobs_per_package=self.candidates.value() if by_candidates else None,
             max_parallel=self.max_parallel.value(),
             shared_builds=self.shared_builds.isChecked(),
+            cluster=self.cluster,
         )

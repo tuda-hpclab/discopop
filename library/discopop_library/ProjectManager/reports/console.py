@@ -17,7 +17,7 @@ from discopop_library.ProjectManager.reports import entries
 
 
 def print_console_report(arguments: ProjectManagerArguments, timestamp: str) -> None:
-    execution_results_path = os.path.join(arguments.project_dir, "execution_results.json")
+    execution_results_path = entries.execution_results_path(arguments)
     if not os.path.exists(execution_results_path):
         print("No execution data available to report generation.")
         return

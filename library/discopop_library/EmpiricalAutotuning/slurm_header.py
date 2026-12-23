@@ -115,6 +115,11 @@ def save_header(directory: str, header: SlurmHeader) -> None:
         os.replace(path + ".tmp", path)
 
 
+def with_setup(header: SlurmHeader, setup: str) -> SlurmHeader:
+    """With the commands that make the interpreter of a cluster available, which its jobs start."""
+    return SlurmHeader(header.measurement.rstrip("\n") + "\n" + setup + "\n", header.build) if setup else header
+
+
 def delete_header(directory: str) -> None:
     for name in (HEADER_FILE, BUILD_HEADER_FILE):
         if os.path.exists(os.path.join(directory, name)):
@@ -271,9 +276,10 @@ def job_file(
     root: str,
     log: str,
     command: str,
+    expand_home: bool = True,
 ) -> JobFile:
     """The job file of the measurement jobs (``exclusive``) or build jobs. ``given`` are the options of the command
-    line, ``root`` is the project."""
+    line, ``root`` is the project. Not ``expand_home``: the home directory (``~``) is that of another computer."""
     lines = _parse(header.measurement)
     options, commands = lines.options, lines.commands
     notes: List[str] = []
@@ -301,7 +307,7 @@ def job_file(
     # with the logs of the tuner: not in the project itself, where new files make its builds out of date, nor elsewhere
     # in .discopop, which is copied for the candidates
     directory = directory or os.path.join(root, ".discopop", "project", "builds", "slurm")
-    options = [_with_absolute_path(option, directory) for option in options]
+    options = [_with_absolute_path(option, directory, expand_home) for option in options]
     paths = {option.name: option.value for option in [*defaults, *options, *given] if option.value is not None}
     logs = [paths[name] for name in ("output", "error") if name in paths]
     for path in logs:
@@ -336,9 +342,11 @@ def _claims_the_node(option: Option) -> bool:
     return option.name in ("exclusive", "cpus-per-task", "ntasks", "ntasks-per-node")
 
 
-def _with_absolute_path(option: Option, directory: str) -> Option:
+def _with_absolute_path(option: Option, directory: str, expand_home: bool) -> Option:
     """Slurm would refer a relative path to the directory the tuner was started in, and does not know ``~``."""
     if option.name not in ("output", "error") or not option.value:
+        return option
+    if option.value.startswith("~") and not expand_home:
         return option
     return Option(option.name, os.path.join(directory, os.path.expanduser(option.value)))
 

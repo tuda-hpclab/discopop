@@ -17,7 +17,15 @@ by their zero runtime.
 
 from typing import Any, Dict, Optional
 
+from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
+from discopop_library.ProjectManager.services.reports import results_path
+
 NOT_APPLIED_TEXT = "not applied"
+
+
+def execution_results_path(arguments: ProjectManagerArguments) -> str:
+    """The file with the times of the machine the report is about."""
+    return results_path(arguments.project_dir, arguments.report_cluster)
 
 
 def was_executed(execution: Dict[str, Any]) -> bool:
