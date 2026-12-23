@@ -135,7 +135,9 @@ def test_a_sigint_to_the_group_stops_what_the_job_started(tmp_path: Path) -> Non
 
 def test_a_job_is_asked_to_stop_once(tmp_path: Path) -> None:
     """Closing the window after Stop must not interrupt what the job does at its end."""
-    code = "import time\nprint('ready', flush=True)\ntry: time.sleep(60)\nexcept KeyboardInterrupt: time.sleep(0.5)\n"
+    # ready once it handles the signal
+    code = "import time\ntry:\n    print('ready', flush=True)\n    time.sleep(60)\n"
+    code += "except KeyboardInterrupt:\n    time.sleep(0.5)\n"
     events: "queue.Queue[JobEvent]" = queue.Queue()
     spec = _python(code + "print('tidy', flush=True)", tmp_path, cancel_policy=CancelPolicy.SIGINT)
     runner = JobRunner(spec, events)
