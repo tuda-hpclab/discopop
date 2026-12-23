@@ -8,13 +8,14 @@
 
 import logging
 import os
+import platform
 import json
 import re
 import shutil
 import signal
 import subprocess
 import time
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from filelock import FileLock
 
@@ -151,6 +152,24 @@ def _communicate_streaming(p: "subprocess.Popen[bytes]", output_callback: Callab
     return b"".join(collected["stdout"]), b"".join(collected["stderr"])
 
 
+def _stop_timed(process: "subprocess.Popen[bytes]") -> None:
+    """End a script started through coreutils' ``timeout`` and the programs it runs. ``timeout`` puts itself and them
+    into a process group of their own, so a Ctrl-C (which a terminal sends to the group of this process) does not reach
+    them; it passes a SIGTERM on to its group."""
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
+        try:
+            # its group has its process id; there is none if the signal came before it was created
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            process.kill()
+        process.wait()
+
+
 def _run_once(
     script_path: PATH,
     project_copy_root_path: PATH,
@@ -200,6 +219,10 @@ def _run_once(
         timeout_expired = True
         os.killpg(os.getpgid(p.pid), signal.SIGTERM)
         print("KILLED PROCESS: ", p.pid)
+    except KeyboardInterrupt:
+        if timeout is not None:
+            _stop_timed(p)
+        raise
 
     # The limit is enforced by coreutils' ``timeout``, which ends the script and exits with 124; the Python side never
     # sees a TimeoutExpired. A script exiting with 124 by itself is indistinguishable from it, which is acceptable: it
@@ -709,7 +732,8 @@ def _store_execution_result(
     application_result: Optional[PatchApplicationResult],
     measurement: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Append one entry to ``execution_results.json``, replacing an equivalent one.
+    """Record one entry: in ``execution_results.json`` or, if ``arguments.execution_records`` names a file, there, for
+    :func:`merge_execution_records`.
 
     ``requested_suggestions`` / ``failed_suggestions`` /
     ``suggestion_application_failed`` are stored next to the measurement so every
@@ -718,56 +742,74 @@ def _store_execution_result(
     failed application -- whose ``applied_suggestions`` is empty -- would overwrite
     the configuration's real no-suggestion baseline entry.
     """
-    lock = FileLock(os.path.join(arguments.project_dir, "execution_results.json.lock"))
-    with lock:
+    requested_suggestions = [int(s) for s in application_result.requested] if application_result is not None else []
+    failed_suggestions = [int(s) for s in application_result.unapplied] if application_result is not None else []
+    result_dict: Dict[str, Any] = {
+        "applied_suggestions": applied_suggestions,
+        "requested_suggestions": requested_suggestions,
+        "failed_suggestions": failed_suggestions,
+        "suggestion_application_failed": bool(failed_suggestions),
+        "label": _execution_label(arguments),
+    }
+    result_dict.update(measurement)
+    if arguments.execution_records is not None:
+        result_dict["host"] = platform.node()
+        with open(arguments.execution_records, "a") as f:
+            f.write(json.dumps([config_name, script_name, settings_name, result_dict]) + "\n")
+    else:
+        _merge_execution_results(arguments, [(config_name, script_name, settings_name, result_dict)])
+    return result_dict
 
+
+def merge_execution_records(arguments: ProjectManagerArguments, records: Sequence[PATH]) -> None:
+    """Add the entries of the files ``records``, written by processes on other machines (ProjectManagerArguments.
+    execution_records), to ``execution_results.json``."""
+    entries: List[Tuple[str, str, str, Dict[str, Any]]] = []
+    for path in records:
+        with open(path, "r") as f:
+            for line in f:
+                try:
+                    config_name, script_name, settings_name, entry = json.loads(line)
+                except ValueError:
+                    continue  # its writer was killed
+                entries.append((config_name, script_name, settings_name, entry))
+    if entries:
+        _merge_execution_results(arguments, entries)
+
+
+def _merge_execution_results(
+    arguments: ProjectManagerArguments, entries: Sequence[Tuple[str, str, str, Dict[str, Any]]]
+) -> None:
+    """Append ``entries`` (configuration, script, settings, entry) to ``execution_results.json``; each replaces an
+    equivalent one."""
+    with FileLock(os.path.join(arguments.project_dir, "execution_results.json.lock")):
         execution_results_path = os.path.join(arguments.project_dir, "execution_results.json")
         execution_results: Dict[str, Any] = dict()
         if os.path.exists(execution_results_path):
             with open(execution_results_path, "r") as f:
                 execution_results = json.load(f)
 
-        if config_name not in execution_results:
-            execution_results[config_name] = dict()
-        if script_name not in execution_results[config_name]:
-            execution_results[config_name][script_name] = dict()
-        if settings_name not in execution_results[config_name][script_name]:
-            execution_results[config_name][script_name][settings_name] = []
+        for config_name, script_name, settings_name, new in entries:
+            known = (
+                execution_results.setdefault(config_name, {}).setdefault(script_name, {}).setdefault(settings_name, [])
+            )
+            # check for duplicates and overwrite them
+            known[:] = [
+                entry
+                for entry in known
+                if entry["applied_suggestions"] != new["applied_suggestions"]
+                or entry.get("requested_suggestions", []) != new["requested_suggestions"]
+                or entry["thread_count"] != new["thread_count"]
+                or entry["label"] != new["label"]
+            ]
+            known.append(new)
 
-        label = _execution_label(arguments)
-        requested_suggestions = [int(s) for s in application_result.requested] if application_result is not None else []
-        failed_suggestions = [int(s) for s in application_result.unapplied] if application_result is not None else []
-
-        result_dict: Dict[str, Any] = {
-            "applied_suggestions": applied_suggestions,
-            "requested_suggestions": requested_suggestions,
-            "failed_suggestions": failed_suggestions,
-            "suggestion_application_failed": bool(failed_suggestions),
-            "label": label,
-        }
-        result_dict.update(measurement)
-
-        # check for duplicates and overwrite them
-        to_be_removed: List[int] = []
-        for idx, entry in enumerate(execution_results[config_name][script_name][settings_name]):
-            if entry["applied_suggestions"] != applied_suggestions:
-                continue
-            if entry.get("requested_suggestions", []) != requested_suggestions:
-                continue
-            if entry["thread_count"] != result_dict["thread_count"]:
-                continue
-            if entry["label"] != label:
-                continue
-            to_be_removed.append(idx)
-        for idx in sorted(to_be_removed, reverse=True):
-            del execution_results[config_name][script_name][settings_name][idx]
-        execution_results[config_name][script_name][settings_name].append(result_dict)
-
-        # overwrite execution results file
-        with open(execution_results_path, "w+") as f:
+        # overwrite the execution results file in one step: the process may be killed (a worker of the autotuner), and
+        # others may copy the file
+        temporary = execution_results_path + ".tmp"
+        with open(temporary, "w") as f:
             json.dump(execution_results, f, sort_keys=True, indent=4)
-
-    return result_dict
+        os.replace(temporary, execution_results_path)
 
 
 def record_skipped_execution(

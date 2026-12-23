@@ -142,8 +142,11 @@ class JobRunner:
         threading.Thread(target=self._run, daemon=True).start()
 
     def cancel(self) -> None:
-        """Ask the job to stop, as its cancel policy says. Safe to call at any time and from any thread."""
+        """Ask the job to stop, as its cancel policy says. Safe to call at any time and from any thread. The job is
+        asked once: a second SIGINT (closing the window after Stop) would interrupt it while it tidies up."""
         with self._lock:
+            if self._cancel_requested:
+                return
             self._cancel_requested = True
             process = self._process
         if process is not None:

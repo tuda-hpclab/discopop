@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 from pytestqt.qtbot import QtBot
 
+from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
 from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
@@ -442,6 +443,34 @@ def test_the_kept_build_trees_can_be_switched_off(fixture: Fixture) -> None:
     assert not panel._snapshot_request().kept_build_trees
 
 
+def test_the_number_of_parallel_builds_can_be_set(fixture: Fixture) -> None:
+    panel = fixture.panel
+    panel.algorithm_combo.setCurrentIndex(0)
+    assert panel._snapshot_request().local_workers == 1
+    panel.execution_section.local_workers.setMaximum(8)
+    panel.execution_section.local_workers.setValue(3)
+    assert panel._snapshot_request().local_workers == 3
+    # one candidate after the other: there is nothing to build at the same time
+    panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
+    assert not panel.execution_section.local_workers.isEnabled()
+    assert panel._snapshot_request().local_workers == 1
+
+
+def test_a_run_on_the_cluster_leaves_out_what_does_not_work_there(fixture: Fixture) -> None:
+    panel = fixture.panel
+    panel.show()
+    panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
+    panel.budget_minutes.setValue(5)
+    panel.execution_section.show_status(SlurmStatus(True, "partitions: main"))
+    panel.execution_section.slurm_radio.click()
+    assert not panel.budget_minutes.isVisible()
+    request = panel._snapshot_request()
+    assert request.slurm is not None and request.time_budget_s == 0
+    panel.execution_section.local_radio.click()
+    request = panel._snapshot_request()
+    assert request.slurm is None and request.time_budget_s == 300
+
+
 def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:
     panel = fixture.panel
     panel.show()
@@ -515,3 +544,30 @@ def test_ceiling_progress_events_drive_the_tiles_and_the_warning(fixture: Fixtur
     assert values["Compile checks (failed)"] == "1 (1)" and values["Warnings"] == "1"
     assert panel.plot_stack.currentIndex() == 1
     assert "batch 2,3 explains little" in panel.warning_label.text()
+
+
+def test_the_stages_of_a_run_are_shown_live_and_after_it(fixture: Fixture, qtbot: QtBot) -> None:
+    panel = fixture.panel
+    assert [panel.views.tabText(i) for i in range(panel.views.count())] == ["Speedup", "Stages"]
+    code = (
+        'print(\'@@AT_PROGRESS {"event": "stage_started", "stage": 1, "name": "Reference", "t": 0.0, '
+        '"jobs": [{"kind": "measure", "suggestions": []}]}\')\n'
+        'print(\'@@AT_PROGRESS {"event": "job_state", "stage": 1, "job": 0, "state": "running", "t": 0.1}\')\n'
+    )
+    with mock.patch.object(panel, "_redraw_plot") as redraw:
+        run_with(fixture, qtbot, code)
+        assert redraw.call_count == 1  # for the start of the run; the events of the stages leave the plot alone
+    assert [stage.name for stage in panel.stage_view.model.stages] == ["Reference"]
+    assert panel.stage_view.model.stages[0].jobs[0].state == "running"
+
+    # a run that left its events behind, but was killed
+    progress = fixture.dot_dp / "auto_tuner" / "progress.jsonl"
+    progress.parent.mkdir(parents=True, exist_ok=True)
+    progress.write_text("\n".join(line[21:-2] for line in code.splitlines()))
+    panel._load_progress_from_file()
+    assert panel.stage_view.model.stages[0].cancelled
+
+    # a new run starts with an empty graph
+    run_with(fixture, qtbot, "print('no events')", finished=False)
+    assert panel.stage_view.model.stages == []
+    qtbot.waitUntil(lambda: not panel.running, timeout=20000)

@@ -7,14 +7,12 @@
 # directory for details.
 
 from logging import Logger
-from typing import Callable, Dict, List, Set, Tuple, cast
+from typing import Dict, List, Set, Tuple
 
-from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
-from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
-from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, JobResult, Stage, candidate_job
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_debug_stats
 from discopop_library.HostpotLoader.utilities import applicable_on_its_own, get_patterns_by_hotspot_type
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
@@ -27,19 +25,15 @@ def execute_measure_only(
     detection_result: DetectionResult,
     hotspot_information: Dict[HotspotType, List[Tuple[FILEID, STARTLINE, HotspotNodeType, NAME, AVERAGE_RUNTIME]]],
     logger: Logger,
-    time_limit_s: int,
-    reference_configuration: CodeConfiguration,
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
 ) -> None:
-    # time limited reverse greedy search in hotspot parallelizations
+    """Measure every suggestion on its own: one stage, as no measurement depends on another one."""
     patterns_by_hotspot_type = get_patterns_by_hotspot_type(detection_result, hotspot_information)
     logger.debug("Patterns by hotspot type")
     logger.debug(str(patterns_by_hotspot_type))
-
-    visited = []
 
     # initialize with all YES and MAYBE hotspot suggestions
     configuration: List[int] = []
@@ -61,49 +55,20 @@ def execute_measure_only(
             if sid not in classified and applicable_on_its_own(detection_result.patterns.get_pattern_from_id(sid))
         )
 
-    # step 1: identify valid suggestions
     valid: Set[int] = set()
-    queue: List[List[int]] = [[suggestion] for suggestion in configuration]
-    logger.info("Measuring individual suggestions:")
-    logger.info("Press CTRL+C to manually stop the search.")
-    try:
-        for current in search_bar(queue, desc="Measuring suggestions"):
-            # execute current and check validity
-            tmp_config = reference_configuration.create_copy(
-                arguments, "par_settings.json", get_unique_configuration_id
-            )
-            tmp_config.apply_suggestions(arguments, current)
-            tmp_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-            if not arguments.skip_cleanup:
-                tmp_config.deleteFolder()
-            debug_stats.append(
-                (
-                    current,
-                    cast(ExecutionResult, tmp_config.execution_result).runtime,
-                    cast(ExecutionResult, tmp_config.execution_result).return_code,
-                    cast(ExecutionResult, tmp_config.execution_result).result_valid,
-                    cast(ExecutionResult, tmp_config.execution_result).thread_sanitizer,
-                    tmp_config.root_path,
-                    cast(ExecutionResult, tmp_config.execution_result).failed_suggestions,
-                )
-            )
-            visited.append(current)
 
-            # if invalid, split current into two parts and put into queue
-            exec_res = cast(ExecutionResult, tmp_config.execution_result)
-            if exec_res.return_code == 0 and (
-                (exec_res.thread_sanitizer and exec_res.result_valid)
-                or (not exec_res.thread_sanitizer and exec_res.result_valid)
-            ):
-                # result valid
-                valid = valid.union(current)
-                show_debug_stats(debug_stats, logger)
-            else:
-                # result invalid
-                continue
+    def record(result: JobResult) -> None:
+        debug_stats.append(result.stat_entry())
+        if result.valid:
+            valid.update(result.job.suggestions)
+            show_debug_stats(debug_stats, logger)
+
+    logger.info("Press CTRL+C to manually stop the search.")
+    jobs = [candidate_job(arguments, [suggestion], timeout_after) for suggestion in configuration]
+    try:
+        executor.run(Stage("Measuring suggestions", jobs), on_result=record)
     except KeyboardInterrupt:
         logger.info("Manually stopped search for valid suggestions.")
         show_info_stats(debug_stats, logger)
-        pass
 
     logger.info("Valid: " + str(valid))

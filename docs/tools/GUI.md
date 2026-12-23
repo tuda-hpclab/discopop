@@ -247,9 +247,17 @@ The stage runs [`discopop_auto_tuner`](Autotuner.md) for the selected configurat
 |---|---|
 | Settings | `Algorithm`: `0` to `6`; the GUI preselects `6`, *Hotspot-guided region descent*, which needs hotspot results (the stage warns if they are missing). The command line default is `0`. `Threads`: `OMP_NUM_THREADS` of the measurements (`auto` = CPU count / 2). `Repetitions`: runs per candidate (default 1). `Hotspot types`: `YES` (default), `MAYBE`, `NO`. |
 | Suggestion Selection | *Search for best combination* (optionally restricted to a subset) or *Evaluate a specific combination*. **Browse / Edit →** opens the list of suggestions. |
-| Advanced (collapsed) | Log level |
+| Execution | *Run on*: this computer, or a Slurm cluster, where the candidates run as Slurm jobs, several at a time. The cluster can only be selected if Slurm is accessible from this computer (its tooltip says what is missing), a hint says when it was found. For this computer: *Parallel builds*, how many candidates are built at the same time (algorithms `0` and `3`; see [Parallel builds](Autotuner.md#parallel-builds)). For the cluster: how a stage is divided into Slurm jobs (their number, or the candidates per job), the [header of the job files](Autotuner.md#header-of-the-job-files) (account, partition, time limit, modules; **Edit…** shows a preview of the job files and can ask Slurm whether it accepts them), and whether candidates are built on shared nodes, so that only the runs reserve whole nodes; see [Slurm](Autotuner.md#slurm). The selection is kept for the next start |
+| Advanced (collapsed) | Log level, build trees |
 
-The *Live Plot* shows every measured configuration while the tuner runs; its output is in the output pane. The stage does not apply the result: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
+The right side shows the search while the tuner runs, and the last run when the project is opened again (also one started on the command line). The output of the tuner is in the output pane.
+
+- **Speedup**: the plot of every measured configuration.
+- **Stages**: the [stages](Autotuner.md#stages) of the search from left to right, each a box with a tile per job. A stage is added when the search enters it. A tile shows the suggestions of the job and its state: queued, preparing, building, *built, waiting* (with parallel builds: until no other candidate is built or run; on a cluster: until its run starts), running, validating, then the speedup of a valid result or what went wrong (build or run failed, invalid result, not applied; *no result* if its Slurm job ended without one). On a cluster, the box says how many Slurm jobs run and wait. The combination the search ended with is framed and marked *best*. A click on a tile shows its runtime, return code, node and duration below the graph. The view follows the running stage until you scroll; *Follow the running stage* turns that on again. Searches that try one candidate after the other (all but `0` and `3`) have a stage per candidate; they share one box, in which arrows lead from tile to tile (the tiles of a stage without arrows are independent of each other). The tiles of the ceiling-guided search say what each step was for: *built* (compile check), *correct* (correctness run) or the speedup (timed run); *too slow* and *out of time* mark runs that a limit of the search ended.
+
+![The stages of a search on a Slurm cluster: three candidates are measured, one runs, one waits for its run](../assets/screenshots/gui_autotuning_stages.svg)
+
+The stage does not apply the result: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
 
 ## Execute
 ![Execute stage](../assets/screenshots/gui_execute.svg)

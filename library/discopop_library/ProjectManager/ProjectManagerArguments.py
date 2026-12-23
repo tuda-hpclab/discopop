@@ -82,6 +82,10 @@ class ProjectManagerArguments(GeneralArguments):
     list_runs: bool = False
     delete_runs: Optional[str] = None
     activate_run: Optional[str] = None
+    # Collect the entries of execution_results.json in this file (one per line) instead: for a process on another
+    # machine, as the lock of the file may not work across machines. The caller merges them
+    # (configurations/execution.merge_execution_records).
+    execution_records: Optional[str] = None
     # derived values
     dot_dp: str = ""
     project_dir: str = ""

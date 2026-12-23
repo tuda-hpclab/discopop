@@ -7,12 +7,12 @@
 # directory for details.
 
 from logging import Logger
-from typing import Callable, Dict, List, Set, Tuple, cast
+from typing import Dict, List, Set, Tuple
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
-from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, Stage, candidate_job
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_debug_stats
 from discopop_library.HostpotLoader.utilities import get_patterns_by_hotspot_type
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
@@ -30,7 +30,7 @@ def execute_linear_hotspot_combination(
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
 ) -> None:
     # time limited reverse greedy search in hotspot parallelizations
     patterns_by_hotspot_type = get_patterns_by_hotspot_type(detection_result, hotspot_information)
@@ -59,28 +59,14 @@ def execute_linear_hotspot_combination(
             logger.info("--- " + str(len(queue)) + " / " + str(dbg_initial_queue_len))
             current = queue.pop()
             # execute current and check validity
-            tmp_config = reference_configuration.create_copy(
-                arguments, "par_settings.json", get_unique_configuration_id
-            )
-            tmp_config.apply_suggestions(arguments, list(valid) + current)
-            tmp_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-            if not arguments.skip_cleanup:
-                tmp_config.deleteFolder()
-            debug_stats.append(
-                (
-                    list(valid) + current,
-                    cast(ExecutionResult, tmp_config.execution_result).runtime,
-                    cast(ExecutionResult, tmp_config.execution_result).return_code,
-                    cast(ExecutionResult, tmp_config.execution_result).result_valid,
-                    cast(ExecutionResult, tmp_config.execution_result).thread_sanitizer,
-                    tmp_config.root_path,
-                    cast(ExecutionResult, tmp_config.execution_result).failed_suggestions,
-                )
-            )
+            result = executor.run(
+                Stage("Linear combination", [candidate_job(arguments, list(valid) + current, timeout_after)])
+            )[0]
+            debug_stats.append(result.stat_entry())
             visited.append(list(valid) + current)
 
             # if invalid, split current into two parts and put into queue
-            exec_res = cast(ExecutionResult, tmp_config.execution_result)
+            exec_res = result.execution
             if exec_res.return_code == 0 and (
                 (exec_res.thread_sanitizer and exec_res.result_valid)
                 or (not exec_res.thread_sanitizer and exec_res.result_valid)

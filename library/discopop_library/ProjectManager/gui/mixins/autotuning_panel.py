@@ -49,6 +49,7 @@ from discopop_library.ProjectManager.gui import chart_embedding as embedding
 from discopop_library.ProjectManager.plots import autotuning_chart, mode_style
 from discopop_library.ProjectManager.plots.autotuning_chart import ProgressModel
 from discopop_library.ProjectManager.plots.data import parse_progress_jsonl, split_progress_events
+from discopop_library.ProjectManager.plots.stage_graph import STAGE_EVENTS
 from discopop_library.ProjectManager.plots.hotspot_data import hotspots_available_for_explorer
 
 logger_name = "AutotuningPanel"
@@ -510,6 +511,8 @@ class AutotuningPanelMixin(ConfigManagerMixinBase):
 
     def _on_autotuning_progress(self, event: Dict[str, Any]) -> None:
         """Ingest one progress event (main thread) and refresh the live plot."""
+        if event.get("event") in STAGE_EVENTS:
+            return  # the stage graph is only shown by the Qt GUI; nothing in the plot changes
         if self._autotuning_progress_model is None:
             self._autotuning_progress_model = ProgressModel()
         self._autotuning_progress_model.ingest(event)

@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import time
+from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
@@ -63,13 +64,23 @@ def uses_kept_build_trees(arguments: AutotunerArguments, settings_name: str) -> 
     )
 
 
-def _project_manager_arguments(
+def kept_build_key(arguments: AutotunerArguments, settings_name: str, slot: int = 0) -> BuildKey:
+    """The build of the candidates with ``settings_name`` in the kept build tree of their mode, no suggestions yet.
+    ``slot`` other than 0: a tree of its own for a parallel build."""
+    project_config_dir = os.path.join(arguments.dot_dp_path, "project", "configs")
+    return BuildKey(
+        build_owner_of(project_config_dir, arguments.configuration), _MODE_OF_SETTINGS[settings_name], slot=slot
+    )
+
+
+def project_manager_arguments(
     arguments: AutotunerArguments, timeout: Optional[float], suggestions: Sequence[str] = ()
 ) -> ProjectManagerArguments:
     return ProjectManagerArguments(
         log_level=arguments.log_level,
         write_log=arguments.write_log,
         project_root=arguments.project_path,
+        execution_records=arguments.execution_records,
         full_execute=False,
         list=False,
         execute_configurations=arguments.configuration,
@@ -122,18 +133,9 @@ class CodeConfiguration(object):
         self.kept_key: Optional[BuildKey] = None
         # recorded with the measurements of a candidate in a kept build tree (build id, build kind)
         self.build_annotations: Dict[str, Any] = {}
+        # told when execute() enters a step: "building", "running", "validating"
+        self.on_state: Callable[[str], None] = lambda _state: None
         logger.debug("Created configuration: " + root_path)
-
-    @classmethod
-    def reference(cls, arguments: AutotunerArguments, get_new_configuration_id: Callable[[], int]) -> CodeConfiguration:
-        """The reference configuration (``par_settings.json``, no suggestions applied), set up like a candidate: in
-        the kept build tree of ``par`` or in a copy of its own (``uses_kept_build_trees``), never in the project.
-
-        A build in the project would rewrite its outputs, which count in the fingerprints of the project's builds
-        (in a project without git, every file outside ``.discopop`` does): the hd and dp builds, and with them the
-        Hotspots stage of the GUI, would be reported stale ("sources changed") after every search."""
-        project = cls(arguments.project_path, arguments.dot_dp_path, "par_settings.json")
-        return project.create_copy(arguments, "par_settings.json", get_new_configuration_id)
 
     def __str__(self) -> str:
         return self.label
@@ -167,12 +169,13 @@ class CodeConfiguration(object):
         self.stopped_slow = False
         if self.record_failed_application():
             return
+        self.on_state("building")
         # ``timeout`` is derived from the reference configuration's *runtime*, which
         # says nothing about how long a build may take: a program running for a second
         # may well take minutes to compile. Builds are therefore never bounded by it (only by ``deadline``).
         if self.kept_key is not None and not arguments.compile_only:
             # the tree holds one candidate at a time: build and run it without another build in between
-            with build_lock(_project_manager_arguments(arguments, timeout), self.kept_key):
+            with build_lock(project_manager_arguments(arguments, timeout), self.kept_key):
                 if self._compile_in_kept_tree(arguments, thread_count, deadline):
                     self.execute_only(arguments, timeout, thread_count, is_initial, deadline, slow_cap)
             return
@@ -227,12 +230,13 @@ class CodeConfiguration(object):
         """
         if self.kept_key is not None:
             deadline = None if compile_timeout is None else time.time() + compile_timeout
-            with build_lock(_project_manager_arguments(arguments, None), self.kept_key):
+            with build_lock(project_manager_arguments(arguments, None), self.kept_key):
                 return self._compile_in_kept_tree(arguments, thread_count, deadline)
         cm_args = ProjectManagerArguments(
             log_level=arguments.log_level,
             write_log=arguments.write_log,
             project_root=arguments.project_path,
+            execution_records=arguments.execution_records,
             full_execute=False,
             list=False,
             execute_configurations=arguments.configuration,
@@ -293,7 +297,7 @@ class CodeConfiguration(object):
         every build of the autotuner, it has no time limit (see compile_only) except the optional ``deadline``."""
         assert self.kept_key is not None
         key = self.kept_key
-        pm_arguments = _project_manager_arguments(arguments, None, key.suggestions)
+        pm_arguments = project_manager_arguments(arguments, None, key.suggestions)
         project_config_dir = pm_arguments.project_config_dir
         settings_path = os.path.join(project_config_dir, self.settings_name)
         if not os.path.exists(settings_path):
@@ -342,10 +346,12 @@ class CodeConfiguration(object):
         slow_cap: Optional[float] = None,
     ) -> None:
         self.stopped_slow = False
+        self.on_state("running")
         cm_args = ProjectManagerArguments(
             log_level=arguments.log_level,
             write_log=arguments.write_log,
             project_root=arguments.project_path,
+            execution_records=arguments.execution_records,
             full_execute=False,
             list=False,
             execute_configurations=arguments.configuration,
@@ -424,6 +430,8 @@ class CodeConfiguration(object):
         # affect the measured runtime.
         result_valid = result_returncode == 0
         if result_valid:
+            if os.path.exists(os.path.join(config_path, "validate.sh")):
+                self.on_state("validating")
             validation = run_validation_phase(
                 cm_args,
                 self.root_path,
@@ -468,14 +476,15 @@ class CodeConfiguration(object):
         )
 
     def create_copy(
-        self, arguments: AutotunerArguments, settings_name: str, get_new_configuration_id: Callable[[], int]
+        self,
+        arguments: AutotunerArguments,
+        settings_name: str,
+        get_new_configuration_id: Callable[[], int],
+        slot: int = 0,
     ) -> CodeConfiguration:
         if uses_kept_build_trees(arguments, settings_name):
             # nothing is copied: the candidate is compiled in the kept build tree of its mode when it is executed
-            project_config_dir = os.path.join(arguments.dot_dp_path, "project", "configs")
-            key = BuildKey(
-                build_owner_of(project_config_dir, arguments.configuration), _MODE_OF_SETTINGS[settings_name]
-            )
+            key = kept_build_key(arguments, settings_name, slot)
             tree = kept_tree_path_of(arguments.project_path, key)
             configuration = CodeConfiguration(tree, os.path.join(tree, ".discopop"), settings_name)
             configuration.kept_key = key
@@ -485,6 +494,7 @@ class CodeConfiguration(object):
             log_level=arguments.log_level,
             write_log=arguments.write_log,
             project_root=arguments.project_path,
+            execution_records=arguments.execution_records,
             full_execute=False,
             list=False,
             execute_configurations=arguments.configuration,
@@ -550,9 +560,9 @@ class CodeConfiguration(object):
 
         if self.kept_key is not None:
             # applied when the candidate is compiled; checked now, so that callers see a failure as before
-            self.kept_key = BuildKey(self.kept_key.configuration, self.kept_key.mode, tuple(suggestion_ids_str))
+            self.kept_key = replace(self.kept_key, suggestions=tuple(suggestion_ids_str))
             application_result = check_suggestions(
-                _project_manager_arguments(arguments, None, suggestion_ids_str), self.kept_key
+                project_manager_arguments(arguments, None, suggestion_ids_str), self.kept_key
             )
             self.suggestion_application = application_result
             if application_result is not None and application_result.failure:

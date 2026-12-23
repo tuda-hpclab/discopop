@@ -14,15 +14,17 @@ as failed without saying why.
 """
 
 import os
-from typing import Any, List
+from typing import Any
 from unittest import mock
 
 import pytest
 
 from discopop_library.EmpiricalAutotuning import Autotuner as autotuner_module
 from discopop_library.EmpiricalAutotuning import __main__ as autotuner_main
+from discopop_library.EmpiricalAutotuning import executor as executor_module
 from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, reference_failure_reason
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Job, JobResult
 from discopop_library.EmpiricalAutotuning.output.progress import get_active_reporter, set_active_reporter
 
 
@@ -43,36 +45,13 @@ def test_the_reason_names_what_failed(result: ExecutionResult, expected: Any) ->
         assert reason is not None and expected in reason
 
 
-class _FailingReference:
-    """Stands in for the reference ``CodeConfiguration``; its build fails."""
-
-    created: List["_FailingReference"] = []
-
-    def __init__(self, root_path: str, config_dot_dp_path: str, settings_name: str) -> None:
-        self.root_path = root_path
-        self.settings_name = settings_name
-        self.execution_result: Any = None
-        _FailingReference.created.append(self)
-
-    @classmethod
-    def reference(cls, arguments: Any, _get_new_configuration_id: Any) -> "_FailingReference":
-        return cls(arguments.project_path, arguments.dot_dp_path, "par_settings.json")
-
-    def deleteFolder(self) -> None:
-        pass
-
-    def execute(self, *_args: Any, **_kwargs: Any) -> None:
-        self.execution_result = ExecutionResult(0.1, 1, False, False, compilation_failed=True)
-
-    def get_statistics_graph_label(self) -> str:
-        return "reference"
-
-    def get_statistics_graph_color(self) -> Any:
-        return None
+def _failing_job(_arguments: Any, job: Job, *_args: Any) -> JobResult:
+    """Stands in for ``run_job``: the build fails."""
+    return JobResult(job, ExecutionResult(0.1, 1, False, False, compilation_failed=True), "reference")
 
 
 def _arguments(tmp_path: Any, compile_only: bool) -> Any:
-    arguments = mock.Mock()
+    arguments = mock.Mock(local_workers=1)
     arguments.project_path = str(tmp_path)
     arguments.dot_dp_path = str(tmp_path / ".discopop")
     arguments.configuration = "tiny"
@@ -85,7 +64,7 @@ def test_a_search_stops_when_the_reference_does_not_build(tmp_path: Any, monkeyp
     monkeypatch.chdir(tmp_path)
     os.makedirs(tmp_path / "auto_tuner")
     monkeypatch.setattr(autotuner_module, "setup_auto_tuner", lambda _path: None)
-    monkeypatch.setattr(autotuner_module, "CodeConfiguration", _FailingReference)
+    monkeypatch.setattr(executor_module, "run_job", _failing_job)
     # nothing after the reference may run: the hotspots are loaded right after it
     load_hotspots = mock.Mock(side_effect=AssertionError("the search went on"))
     monkeypatch.setattr(autotuner_module, "load_hotspots", load_hotspots)
@@ -103,7 +82,7 @@ def test_a_compile_only_run_goes_on_and_reports_the_reference_with_the_candidate
     monkeypatch.chdir(tmp_path)
     os.makedirs(tmp_path / "auto_tuner")
     monkeypatch.setattr(autotuner_module, "setup_auto_tuner", lambda _path: None)
-    monkeypatch.setattr(autotuner_module, "CodeConfiguration", _FailingReference)
+    monkeypatch.setattr(executor_module, "run_job", _failing_job)
 
     class _Reached(Exception):
         pass

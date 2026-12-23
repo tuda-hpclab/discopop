@@ -83,15 +83,12 @@ only a lower bound (the elapsed time), so it is cached as such, appended to ``de
 invalid or failed; the ``measurement`` event and ``measurements.json`` carry ``stopped_slow``) and is never a
 measurement of the set. The correctness runs are not affected.
 
-Two configurations, one machinery: ``CodeConfiguration`` reads ``arguments.configuration`` everywhere (copies, builds,
-kept build trees, the execute script). Compile checks and correctness runs therefore use
-``dataclasses.replace(arguments, configuration=<correctness configuration>, execution_repetitions=1)`` and a copy made
-with those arguments; timed runs use the original ``arguments`` and a copy made with them. A configuration object is
-never applied, compiled or executed under the other configuration's arguments.
+Two configurations: the compile checks and correctness runs are jobs with the correctness configuration and one
+repetition, the timed runs are jobs with the tuner's own configuration and repetitions.
 
 The decision logic is :class:`CeilingSearch`, driven through callbacks and a clock, so that it is tested without
 building anything (``test_ceiling_guided_combination.py``). :func:`execute_ceiling_guided_combination` binds the
-callbacks to ``CodeConfiguration``.
+callbacks to stages of one job each (``executor.py``).
 """
 
 import dataclasses
@@ -108,6 +105,15 @@ from discopop_library.Amdahl.regions import build_regions
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import (
+    Executor,
+    Job,
+    JobKind,
+    JobResult,
+    Stage,
+    candidate_job,
+    configuration_of,
+)
 from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combination import (
     execute_coordinate_descent_combination,
 )
@@ -819,11 +825,7 @@ class CeilingSearch:
         }
 
 
-# -- the binding to CodeConfiguration --------------------------------------------------
-
-
-def _is_valid(result: ExecutionResult) -> bool:
-    return result.return_code == 0 and result.result_valid and result.thread_sanitizer
+# -- the binding to the executor -------------------------------------------------------
 
 
 @dataclass
@@ -851,7 +853,7 @@ def execute_ceiling_guided_combination(
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
     start_time: Optional[float] = None,
 ) -> Optional[CeilingOutcome]:
     """Run the search; returns the accepted set with its measurement, or None if it handed over to coordinate
@@ -925,83 +927,55 @@ def execute_ceiling_guided_combination(
             arguments,
             timeout_after,
             debug_stats,
-            get_unique_configuration_id,
+            executor,
             deadline=deadline,
         )
         return None
 
     # -- the two configurations ----------------------------------------------------------
-    # Everything on the correctness configuration runs with its own arguments (see the module docstring).
-    correctness_arguments = dataclasses.replace(arguments, configuration=correctness_config, execution_repetitions=1)
+    # Everything on the correctness configuration runs once and with that configuration's scripts (see the module
+    # docstring); the timed runs use the tuner's arguments.
     budget_spent_before = False
     try:
-        correctness_reference, correctness_timeout, correctness_reference_s = _correctness_reference(
-            arguments, correctness_arguments, reference_configuration, get_unique_configuration_id, deadline
+        correctness_timeout, correctness_reference_s = _correctness_reference(
+            arguments, correctness_config, reference_configuration, executor, deadline
         )
     except BudgetExhausted:
         # the budget ran out before the search could start: it will report the reference as the result
         budget_spent_before = True
-        correctness_reference, correctness_timeout, correctness_reference_s = reference_configuration, 3.0, 0.0
+        correctness_timeout, correctness_reference_s = 3.0, 0.0
     # every configuration the search timed, by the set that was applied: the result keeps its own measurement
     timed_configurations: Dict[FrozenSet[int], CodeConfiguration] = {}
 
-    def prepare(
-        base_configuration: CodeConfiguration, args: AutotunerArguments, ids: Sequence[int]
-    ) -> Optional[CodeConfiguration]:
-        """A fresh copy with ``ids`` applied, or None (and the copy removed) if they do not apply."""
-        copy = base_configuration.create_copy(args, "par_settings.json", get_unique_configuration_id)
-        application = copy.apply_suggestions(args, list(ids))
-        if application is not None and application.failure:
-            logger.info("Could not apply suggestions " + str(list(ids)) + ". " + application.summary())
-            if not args.skip_cleanup:
-                copy.deleteFolder()
-            return None
-        return copy
-
-    def time_left() -> Optional[float]:
-        return None if deadline is None else deadline - time.time()
+    def run_step(job: Job) -> JobResult:
+        """One step of the search: a stage of its own, as every step depends on the outcome of the one before."""
+        result = executor.run(Stage("Ceiling-guided search", [job], deadline))[0]
+        if result.budget_exhausted:
+            # stopped by the budget (build, run or validation): no verdict, so nothing is recorded
+            raise BudgetExhausted()
+        if result.execution.application_failed:
+            logger.info("Could not apply suggestions " + str(list(job.suggestions)) + ".")
+        return result
 
     # durations of the compile checks (copy, patch, build): the overhead estimate of a timed run before the first one
     compile_durations: List[float] = []
 
     def compile_fn(ids: Sequence[int]) -> bool:
+        if deadline is not None and deadline <= time.time():
+            raise BudgetExhausted()
         started = time.time()
-        copy = prepare(correctness_reference, correctness_arguments, ids)
-        if copy is None:
+        result = run_step(Job(tuple(ids), JobKind.COMPILE, configuration=correctness_config, repetitions=1))
+        if result.execution.application_failed:
             return False
-        try:
-            # the time left caps the build; a build stopped by it is no compile failure
-            cap = time_left()
-            if cap is not None and cap <= 0:
-                raise BudgetExhausted()
-            compiled = copy.compile_only(correctness_arguments, arguments.thread_count, compile_timeout=cap)
-            if not compiled and copy.budget_exhausted:
-                raise BudgetExhausted()
-            compile_durations.append(time.time() - started)
-            return compiled
-        finally:
-            if not correctness_arguments.skip_cleanup:
-                copy.deleteFolder()
+        compile_durations.append(time.time() - started)
+        return result.valid
 
     def check_fn(ids: Sequence[int]) -> CheckResult:
-        copy = prepare(correctness_reference, correctness_arguments, ids)
-        if copy is None:
+        kind = JobKind.COMPILE if arguments.compile_only else JobKind.CHECK
+        result = run_step(Job(tuple(ids), kind, correctness_timeout, configuration=correctness_config, repetitions=1))
+        if result.execution.application_failed:
             return CheckResult(False, 1, False)
-        try:
-            copy.execute(
-                correctness_arguments,
-                timeout=correctness_timeout,
-                thread_count=arguments.thread_count,
-                deadline=deadline,
-            )
-        finally:
-            if not correctness_arguments.skip_cleanup:
-                copy.deleteFolder()
-        if copy.budget_exhausted:
-            # stopped by the budget (build, run or validation): neither incorrect nor correct
-            raise BudgetExhausted()
-        result = cast(ExecutionResult, copy.execution_result)
-        return CheckResult(_is_valid(result), result.return_code, result.thread_sanitizer)
+        return CheckResult(result.valid, result.execution.return_code, result.execution.thread_sanitizer)
 
     reference_result = cast(ExecutionResult, reference_configuration.execution_result)
     repetitions = max(1, arguments.execution_repetitions)
@@ -1026,52 +1000,26 @@ def execute_ceiling_guided_combination(
 
     def measure_fn(ids: Sequence[int], slow_cap_s: Optional[float]) -> Tuple[float, bool]:
         started = time.time()
-        copy = reference_configuration.create_copy(arguments, "par_settings.json", get_unique_configuration_id)
-        application = copy.apply_suggestions(arguments, list(ids))
-        if application is not None and application.failure:
-            logger.info("Could not apply suggestions " + str(list(ids)) + ". " + application.summary())
-            debug_stats.append((list(ids), 0.0, 1, False, False, copy.root_path, application.unapplied_ids))
-            if not arguments.skip_cleanup:
-                copy.deleteFolder()
+        result = run_step(dataclasses.replace(candidate_job(arguments, ids, timeout_after), slow_cap=slow_cap_s))
+        execution = result.execution
+        if execution.application_failed:
+            debug_stats.append((list(ids), 0.0, 1, False, False, result.root_path, execution.failed_suggestions))
             return 0.0, False
-        copy.execute(
-            arguments,
-            timeout=timeout_after,
-            thread_count=arguments.thread_count,
-            deadline=deadline,
-            slow_cap=slow_cap_s,
-        )
-        if not arguments.skip_cleanup:
-            copy.deleteFolder()
-        if copy.budget_exhausted:
-            # stopped by the budget: not a measurement, so nothing is appended to debug_stats
-            raise BudgetExhausted()
-        result = cast(ExecutionResult, copy.execution_result)
-        if copy.stopped_slow:
+        if result.stopped_slow:
             # slower than the accepted set: no measurement of the set (so not kept as a timed configuration), but the
             # one entry every timed run appends, marked so that nothing counts it as valid, invalid or failed
-            elapsed = max(result.wall_clock_runtime, slow_cap_s or 0.0)
+            elapsed = max(execution.wall_clock_runtime, slow_cap_s or 0.0)
             debug_stats.append(
                 StoppedSlowEntry(
-                    (list(ids), elapsed, 0, True, True, copy.root_path, result.failed_suggestions)  # type: ignore[arg-type]
+                    (list(ids), elapsed, 0, True, True, result.root_path, execution.failed_suggestions)  # type: ignore[arg-type]
                 )
             )
             overhead.append(max(0.0, time.time() - started - elapsed))
             raise StoppedSlow(elapsed)
-        timed_configurations[frozenset(ids)] = copy
-        debug_stats.append(
-            (
-                list(ids),
-                result.runtime,
-                result.return_code,
-                result.result_valid,
-                result.thread_sanitizer,
-                copy.root_path,
-                result.failed_suggestions,
-            )
-        )
-        overhead.append(max(0.0, time.time() - started - result.wall_clock_runtime * repetitions))
-        return result.runtime, _is_valid(result)
+        timed_configurations[frozenset(ids)] = configuration_of(arguments, result)
+        debug_stats.append(result.stat_entry())
+        overhead.append(max(0.0, time.time() - started - execution.wall_clock_runtime * repetitions))
+        return execution.runtime, result.valid
 
     search = CeilingSearch(
         candidates=with_share,
@@ -1146,50 +1094,38 @@ def _write_result(path: str, content: Dict[str, object]) -> None:
 
 def _correctness_reference(
     arguments: AutotunerArguments,
-    correctness_arguments: AutotunerArguments,
+    correctness_config: str,
     reference_configuration: CodeConfiguration,
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
     deadline: Optional[float] = None,
-) -> Tuple[CodeConfiguration, float, float]:
-    """The reference configuration of the correctness configuration, the timeout of its runs and its wall clock.
+) -> Tuple[float, float]:
+    """The timeout of the runs of the correctness configuration and the wall clock of its reference run.
 
-    Run once without suggestions (with the correctness configuration's own arguments) to verify that the
-    configuration works at all, and to scale the timeout of the correctness runs from it: ``max(3, 2 * wall clock)``.
-    With the tuning configuration as correctness configuration the existing reference serves. The run is capped by
-    ``deadline`` (absolute ``time.time()``); a run stopped by it raises :class:`BudgetExhausted`.
+    Run once without suggestions to verify that the configuration works at all, and to scale the timeout of the
+    correctness runs from it: ``max(3, 2 * wall clock)``. With the tuning configuration as correctness configuration
+    the existing reference serves. The run is capped by ``deadline`` (absolute ``time.time()``); a run stopped by it
+    raises :class:`BudgetExhausted`.
     """
     from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, reference_failure_reason
 
-    if correctness_arguments.configuration == arguments.configuration:
-        reference_result = cast(ExecutionResult, reference_configuration.execution_result)
-        return (
-            reference_configuration,
-            max(3.0, reference_result.wall_clock_runtime * 2),
-            reference_result.wall_clock_runtime,
-        )
+    if correctness_config == arguments.configuration:
+        execution = cast(ExecutionResult, reference_configuration.execution_result)
+        return max(3.0, execution.wall_clock_runtime * 2), execution.wall_clock_runtime
 
     if deadline is not None and deadline - time.time() <= 0:
         raise BudgetExhausted()
-    reference = CodeConfiguration.reference(correctness_arguments, get_unique_configuration_id)
-    reference.execute(
-        correctness_arguments,
-        timeout=None,
-        thread_count=correctness_arguments.thread_count,
-        is_initial=True,
-        deadline=deadline,
-    )
-    if not correctness_arguments.skip_cleanup:
-        reference.deleteFolder()
-    if reference.budget_exhausted:
+    kind = JobKind.COMPILE if arguments.compile_only else JobKind.CHECK
+    job = Job((), kind, configuration=correctness_config, repetitions=1)
+    result = executor.run(Stage("Reference of " + correctness_config, [job], deadline))[0]
+    if result.budget_exhausted:
         raise BudgetExhausted()
-    result = cast(ExecutionResult, reference.execution_result)
-    failure = reference_failure_reason(result)
+    failure = reference_failure_reason(result.execution)
     if failure is not None:
         raise ReferenceConfigurationFailed(
             "The correctness configuration "
-            + correctness_arguments.configuration
+            + correctness_config
             + " cannot be used for the ceiling-guided search: "
             + failure
             + ". Nothing was searched; fix it or choose another --correctness-config."
         )
-    return reference, max(3.0, result.wall_clock_runtime * 2), result.wall_clock_runtime
+    return max(3.0, result.execution.wall_clock_runtime * 2), result.execution.wall_clock_runtime
