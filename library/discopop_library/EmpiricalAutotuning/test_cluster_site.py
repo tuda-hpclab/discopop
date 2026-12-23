@@ -131,6 +131,28 @@ def test_a_search_goes_on_after_a_new_login(
     assert "discopop_cluster login lab" in printed and "Connected to lab again" in printed
 
 
+def test_the_preparation_goes_on_after_a_new_login(
+    project: Path, cluster: Cluster, fake_ssh: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    sync = RemoteProject.sync
+    (fake_ssh / "drop_later").touch()
+
+    def losing(remote: RemoteProject) -> None:
+        if (fake_ssh / "drop_later").exists():
+            (fake_ssh / "drop_later").rename(fake_ssh / "drop")
+        sync(remote)
+
+    monkeypatch.setattr(RemoteProject, "sync", losing)
+    login = _when(
+        lambda: not (fake_ssh / "drop_later").exists() and not (fake_ssh / "connected").exists(),
+        Connection(cluster).login,
+    )
+    executor = _executor(project, cluster)
+    login.join()
+    assert (fake_ssh / "log").read_text().count("login") == 2
+    assert [result.state for result in _run(executor)].count("valid") == 4
+
+
 def test_what_an_abandoned_search_left_is_removed_by_the_next(
     project: Path, cluster: Cluster, fake_ssh: Path, fake_slurm: Path, capsys: Any  # noqa: F811
 ) -> None:

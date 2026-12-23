@@ -92,16 +92,25 @@ class ClusterSite(Site):
         self._abandoned = False
         try:
             self._connection.login()
-            self._helper = prepare_helper(self._connection)
-            confirm_transfer(self._project, False)
-            tidy(self._connection, self._helper, self._project)
-            self._project.sync()
+            while not self._prepared():
+                self._wait_for_login()
         except BaseException:
             self._lock.release()
             raise
         run = time.strftime("%Y-%m-%d_%H-%M-%S_") + str(os.getpid())
         self._directory = self._project.exchange + "/" + run
         self.logs = cluster.name + ":" + self._directory
+
+    def _prepared(self) -> bool:
+        """Bring everything to the cluster; False if the connection was lost. Can be repeated."""
+        try:
+            self._helper = prepare_helper(self._connection)
+            confirm_transfer(self._project, False)
+            tidy(self._connection, self._helper, self._project)
+            self._project.sync()
+        except ConnectionLost:
+            return False
+        return True
 
     # ── requests ─────────────────────────────────────────────────────────────
 
