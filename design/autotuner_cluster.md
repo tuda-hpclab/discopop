@@ -43,7 +43,7 @@ local machine                                      cluster
 ```
 
 1. **Connect**: the user logs in once; everything uses this connection.
-2. **Prepare**: DiscoPoP and the project are synchronized to the cluster.
+2. **Prepare**: a small helper and the project are synchronized to the cluster.
 3. **Per stage**: send the packages, submit the array, fetch states and results until it has ended.
 4. **Collect**: results, records and the logs of failed packages are stored locally.
 5. **Clean up**: as configured for the cluster.
@@ -99,7 +99,7 @@ A cluster is described once per user, in `~/.discopop_config/clusters/<name>/clu
 |---|---|---|
 | host | | as for `ssh`: `user@host` or a name of `~/.ssh/config` |
 | directory | `~/discopop` | base directory on the cluster; has to be visible on the nodes |
-| python | `python3` | interpreter for DiscoPoP, with the commands that make it available (`module load python`) |
+| python | `python3` | interpreter for the helper, with the commands that make it available (`module load python`) |
 | clean-up | keep all | see section 7 |
 
 What depends on project and cluster is in `.discopop/project/clusters/<name>/`:
@@ -117,7 +117,7 @@ variable `DP_CLUSTER` (name of the cluster, unset locally).
 Below the base directory:
 
 ```
-<base>/runtime/<version>/        DiscoPoP's Python code and its environment
+<base>/helper/<version>/         the helper and its Python environment
 <base>/<project>-<id>/project/   working copy (the copies of candidates and the build trees are next to it, as today)
 <base>/<project>-<id>/exchange/  packages, states, results, logs
 <base>/<project>-<id>/owner.json marks the directory as DiscoPoP's; nothing without it is ever deleted
@@ -125,10 +125,21 @@ Below the base directory:
 
 `<id>` is a hash of the local machine and path, so that equally named projects do not share a directory.
 
-**DiscoPoP.** Both sides have to be the same version, so the code is always copied from the local machine, also for
-released versions; `<version>` is a hash of it. No profiler is needed. A package imports only four other packages
-(`filelock`, `networkx`, `termcolor`, `tqdm`), which are installed from PyPI into a virtual environment. Installing
-`discopop-library` as a whole would also bring the GUI (PySide6, about 250 MB).
+**Helper.** Something has to apply the suggestions, build, run, time and validate on the nodes. This is the existing
+Python code of the executor and the project manager (about 0.5 MB), without GUI, profiler and LLM parts. The tuner
+copies it from the local machine, also for released versions, and renews it by itself; `<version>` is a hash of it. It
+imports four other packages (`filelock`, `networkx`, `termcolor`, `tqdm`), which are installed from PyPI into a
+virtual environment.
+
+- *Not `pip install discopop-library`*: it requires `discopop-hotspot-detection`, which is only published as source
+  and needs LLVM to be built, and the GUI (PySide6, about 250 MB). Both sides also have to be the same version, and
+  development versions are not on PyPI.
+- *Not only a shell script*: incremental builds, time limits, timing and validation would exist twice and could behave
+  differently from local runs.
+- A small package of its own on PyPI could replace the copy for released versions later.
+
+The helper must not grow unnoticed: a test imports it with nothing but the copied files and these four packages. The
+one file it needs of the hotspot detection (`region_keys`) is copied, or its import is made lazy.
 
 **Project.** `rsync` transfers what a copy of the project holds today (`copy_exclusions.py`), including files git
 ignores, as these may be inputs. Modification times are kept, so builds on the cluster stay current. What was deleted
@@ -167,7 +178,7 @@ class Site(ABC):
     def close(self) -> None: ...
 ```
 
-- On the login node, a small program of the copied DiscoPoP answers each request (`submit`, `poll`, `cancel`,
+- On the login node, a small program of the helper answers each request (`submit`, `poll`, `cancel`,
   `discard`) and ends. It returns the queue, states and new results in one answer.
 - `poll` is sent every 10 s while something runs, and up to every 60 s while everything waits in the queue. Results
   are written by the nodes to files, so nothing depends on being asked in time.
@@ -212,8 +223,8 @@ were fetched. For the rest, each cluster has a setting (`--cluster-cleanup` for 
 | `keep-project` | kept | deleted | less space |
 | `all` | deleted | deleted | nothing of the project remains |
 
-DiscoPoP's own environment is kept in all cases. `--cluster-clean` and a button in the GUI delete everything of a
-project. If the connection is lost during the clean-up, it is made up for at the next login.
+The helper is kept in all cases, but only its latest versions. `--cluster-clean` and a button in the GUI delete
+everything of a project. If the connection is lost during the clean-up, it is made up for at the next login.
 
 ## 8. Use
 
@@ -225,7 +236,7 @@ discopop_auto_tuner -c large -A 0 -t 32 --executor cluster --cluster lab
 ```
 
 `check` tests in this order and names the first problem: login; second request without a new login; `rsync`; Python;
-base directory; Slurm; DiscoPoP's environment (created if missing); and, with `--submit`, a small Slurm job that shows
+base directory; Slurm; the helper (created if missing); and, with `--submit`, a small Slurm job that shows
 whether the nodes see the base directory and the environment.
 
 **GUI.** In the card *Execution*:
@@ -265,7 +276,7 @@ GUI serves the command line as well.
    pass.
 2. Connection, settings of a cluster, `discopop_cluster add / login / check`. **To be tried on the real cluster before
    going on.**
-3. Preparation: DiscoPoP and the project, clean-up.
+3. Preparation: helper and project, clean-up.
 4. `--executor cluster`: stages, pause and new login, cancelling, field `machine`.
 5. GUI: clusters, login window, *Run on*, machine in the reports.
 
@@ -279,7 +290,8 @@ the connection before and after the submission, during the transfer and during t
 Decided (user, 2026-12-23): the local machine controls everything, the cluster only builds and runs; a mode of its own
 besides `local` and `slurm`; one shared connection, no separate ones; a second factor has to be supported; the login
 node can reach PyPI; drops of the connection and sleep have to be survived, a restart not yet; working copy and build
-trees are kept by default, configurable; projects are built and profiled locally.
+trees are kept by default, configurable; projects are built and profiled locally; a helper is copied to the cluster
+instead of installing DiscoPoP.
 
 Open:
 
