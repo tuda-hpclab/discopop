@@ -77,6 +77,8 @@ class AutotunerArguments(GeneralArguments):
     # the name of the cluster, and what is kept there instead of what its settings say (Cluster/settings.py)
     cluster: str = ""
     cluster_cleanup: Optional[str] = None
+    # do not ask before the first transfer of the project
+    confirm_transfer: bool = False
     # ProjectManagerArguments.execution_records, set for a package
     execution_records: Optional[str] = None
     # Tuning knobs of the hotspot-guided region descent (-A 6). Defaults are chosen so

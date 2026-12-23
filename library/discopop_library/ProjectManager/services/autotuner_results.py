@@ -10,7 +10,7 @@
 
 import json
 import os
-from typing import List
+from typing import Any, Dict, List
 
 
 def autotuner_results_path(dot_dp_path: str) -> str:
@@ -26,9 +26,18 @@ def read_autotuner_applied_suggestions(dot_dp_path: str, configuration: str) -> 
 
     Empty when there are no results, they cannot be read, or they hold nothing for the configuration.
     """
+    return [str(s) for s in _read_result(dot_dp_path, configuration).get("applied_suggestions", [])]
+
+
+def read_autotuner_machine(dot_dp_path: str, configuration: str) -> str:
+    """The cluster the selection of ``configuration`` was measured on; empty: this computer (or no result)."""
+    return str(_read_result(dot_dp_path, configuration).get("machine", ""))
+
+
+def _read_result(dot_dp_path: str, configuration: str) -> Dict[str, Any]:
     try:
         with open(autotuner_results_path(dot_dp_path), "r") as f:
-            results = json.load(f)
-        return [str(s) for s in results.get(configuration, {}).get("applied_suggestions", [])]
+            result: Dict[str, Any] = json.load(f).get(configuration, {})
+        return result
     except (json.JSONDecodeError, OSError):
-        return []
+        return {}

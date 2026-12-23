@@ -83,6 +83,31 @@ def test_results_changed_refreshes_the_table(panel: ReportPanel) -> None:
     assert panel.table_stack.currentWidget() is panel.table
 
 
+def test_the_times_of_a_cluster_are_shown_on_their_own(
+    qtbot: QtBot, panel: ReportPanel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert panel.machine_row.isHidden()
+    write_results(panel)
+    directory = Path(panel.arguments.project_dir, "clusters", "lab")
+    directory.mkdir(parents=True)
+    measured = results()
+    measured["tiny"]["execute.sh"]["par_settings.json"].pop()
+    (directory / "execution_results.json").write_text(json.dumps(measured))
+    panel.update_display()
+    assert panel.table.rowCount() == 3 and not panel.machine_row.isHidden()
+    panel.machine_combo.setCurrentIndex(1)
+    assert panel.table.rowCount() == 2
+
+    reported: List[str] = []
+    monkeypatch.setattr(report_panel, "generate_full_report", lambda a: reported.append(a.report_cluster))
+    panel.generate_report()
+    qtbot.waitUntil(lambda: reported == ["lab"])
+    # they are gone, e.g. after a reset
+    (directory / "execution_results.json").unlink()
+    panel.project_state.publish(ResultsChanged())
+    assert panel.machine == "" and panel.machine_row.isHidden() and panel.table.rowCount() == 3
+
+
 def test_the_table_formats_its_values(panel: ReportPanel) -> None:
     write_results(panel)
     panel.project_state.publish(ResultsChanged())

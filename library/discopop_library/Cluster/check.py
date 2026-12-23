@@ -8,7 +8,6 @@
 
 """Whether a cluster can be used, step by step (``discopop_cluster check``)."""
 
-import os
 import shlex
 import tempfile
 import time
@@ -17,7 +16,7 @@ from typing import Callable, List, Tuple
 
 from discopop_library.Cluster.connection import Connection
 from discopop_library.Cluster.helper import IMPORT, prepare_helper
-from discopop_library.Cluster.settings import Cluster, ClusterError, clusters_directory
+from discopop_library.Cluster.settings import Cluster, ClusterError, cluster_directory
 from discopop_library.EmpiricalAutotuning.slurm_header import (
     Option,
     SlurmHeader,
@@ -88,7 +87,7 @@ def _job(connection: Connection, wait_seconds: float) -> str:
     """Submit a small job with the user's header, which shows what the nodes see."""
     cluster = connection.cluster
     output = cluster.directory + "/.check_job_" + uuid.uuid4().hex
-    header = read_header(os.path.join(clusters_directory(), cluster.name)) or SlurmHeader()
+    header = read_header(cluster_directory(cluster.name)) or SlurmHeader()
     required = [*required_options(False, 1, 1), Option("output", output), Option("error", output)]
     command = "echo NODE $(hostname)\n" + prepare_helper(connection).command(IMPORT) + " && echo OK"
     script = job_file(header, False, [], required, cluster.directory, output, command).text

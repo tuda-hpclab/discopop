@@ -11,11 +11,10 @@
 import sys
 from argparse import ArgumentParser, Namespace
 from dataclasses import replace
-from typing import Callable, List
+from typing import List
 
 from discopop_library.Cluster.check import check
-from discopop_library.Cluster.connection import Connection
-from discopop_library.Cluster.helper import prepare_helper
+from discopop_library.Cluster.connection import Connection, change_cluster
 from discopop_library.Cluster.project import RemoteProject, confirm_transfer
 from discopop_library.Cluster.settings import (
     CLEANUPS,
@@ -71,19 +70,6 @@ def build_parser() -> ArgumentParser:
     return parser
 
 
-def _change(remote: RemoteProject, connection: Connection, action: Callable[[], None]) -> None:
-    """Do ``action`` when no search uses the project any more, not even one that was killed."""
-    from discopop_library.EmpiricalAutotuning.cluster_site import tidy
-
-    lock = remote.lock()
-    try:
-        if remote.exists():
-            tidy(connection, prepare_helper(connection), remote)
-        action()
-    finally:
-        lock.release()
-
-
 def _report(step: str, succeeded: bool, text: str) -> None:
     print(("ok      " if succeeded else "FAILED  ") + step + ": " + text, flush=True)
 
@@ -104,8 +90,7 @@ def _run(arguments: Namespace) -> int:
         if command == "change":
             old = load_cluster(arguments.name)
             cluster = replace(old, **given)
-            if (cluster.host, cluster.ssh_options) != (old.host, old.ssh_options):
-                Connection(old).logout()
+            change_cluster(old, cluster)
         else:
             if arguments.name in cluster_names():
                 raise ClusterError("There is a cluster " + arguments.name + " already; use change.")
@@ -113,9 +98,11 @@ def _run(arguments: Namespace) -> int:
             if missing:
                 raise ClusterError("Missing: " + ", ".join("--" + option for option in missing))
             cluster = Cluster(name=arguments.name, **given)
-        save_cluster(cluster)
+            save_cluster(cluster)
         print("Saved. Next: discopop_cluster login " + cluster.name + " and discopop_cluster check " + cluster.name)
         return 0
+    from discopop_library.EmpiricalAutotuning.cluster_site import change_project
+
     cluster = load_cluster(arguments.name)
     connection = Connection(cluster)
     if command == "login":
@@ -130,13 +117,13 @@ def _run(arguments: Namespace) -> int:
     elif command == "sync":
         remote = RemoteProject(connection, arguments.project)
         confirm_transfer(remote, arguments.yes)
-        _change(remote, connection, remote.sync)
+        change_project(remote, connection, remote.sync)
         print("The working copy is up to date.")
     elif command == "clean":
         remote = RemoteProject(connection, arguments.project)
         cleanup = KEEP_PROJECT if arguments.keep_project else DELETE_ALL
         deleted: List[bool] = []
-        _change(remote, connection, lambda: deleted.append(remote.clean(cleanup)))
+        change_project(remote, connection, lambda: deleted.append(remote.clean(cleanup)))
         print("Deleted." if deleted[0] else "There is nothing of this project on the cluster.")
     elif command == "check":
         return 0 if check(connection, arguments.submit, arguments.wait, _report) else 1

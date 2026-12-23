@@ -147,6 +147,16 @@ def test_execute_and_report_count_runs(tmp_path: Path) -> None:
     assert result[STAGE_REPORT] == StageStatus(StageState.DONE, "3 execution results")
 
 
+def test_the_times_of_clusters_count_for_the_report_only(tmp_path: Path) -> None:
+    arguments = make_arguments(tmp_path)
+    results = {"A": {"execute.sh": {"s1": [{"time": 1}, {"time": 2}]}}}
+    for name in ("lab", "other"):
+        touch(os.path.join(arguments.project_dir, "clusters", name, "execution_results.json"), json.dumps(results))
+    result = statuses(arguments, "A")
+    assert result[STAGE_REPORT] == StageStatus(StageState.DONE, "4 execution results")
+    assert result[STAGE_EXECUTE].state != StageState.DONE
+
+
 def test_the_run_count_is_read_again_only_after_a_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     arguments = make_arguments(tmp_path)
     path = os.path.join(arguments.project_dir, "execution_results.json")

@@ -66,6 +66,8 @@ from discopop_library.ProjectManager.services.reports import (
     format_ratio,
     format_seconds,
     format_suggestion_ids,
+    measured_clusters,
+    results_path,
 )
 
 # chart types offered by the "+" button: a menu label and the stem of the tab title
@@ -98,6 +100,7 @@ TABLE_COLUMNS = (
 # the columns holding numbers (right-aligned): Threads, Time, Speedup, Efficiency, Amdahl ceiling, Amdahl limit
 _NUMERIC_COLUMNS = frozenset({6, 8, 9, 10, 11, 12})
 _LABEL_COLUMN = 3  # takes the width the other columns leave
+THIS_COMPUTER = "This computer"
 _EMPTY_TEXT = "No execution results yet — run a configuration in the Execute stage."
 _NOT_APPLIED_BG = "#f3e6f7"
 _BEST_BG = "#d6ebd5"
@@ -142,9 +145,9 @@ def dot_discopop_of(project_dir: str) -> str:
 
 
 def load_execution_records(
-    project_dir: str, on_regions_error: Optional[Callable[[Exception], None]] = None
+    project_dir: str, on_regions_error: Optional[Callable[[Exception], None]] = None, machine: str = ""
 ) -> List[ExecutionRecord]:
-    path = os.path.join(project_dir, "execution_results.json")
+    path = results_path(project_dir, machine)
     if not os.path.exists(path):
         return []
     try:
@@ -250,6 +253,13 @@ class ReportPanel(Panel):
             "Measured runs of all configurations: table and charts.",
             [self.view_report_button, self.reload_button, self.generate_report_button],
         )
+        # the times of different machines are never shown together, as they cannot be compared
+        self.machine_combo = QComboBox()
+        self.machine_combo.addItem(THIS_COMPUTER, "")
+        self.machine_combo.currentIndexChanged.connect(lambda _index: self.update_display())
+        self.machine_row = QWidget()
+        self.machine_row.setLayout(widgets.hbox(QLabel("Measured on:"), self.machine_combo))
+        self.header.add_action(self.machine_row, 0)
 
         # the results: a permanent Table tab and closable chart tabs, added from the "+" menu in the corner
         self.notebook = QTabWidget()
@@ -318,10 +328,31 @@ class ReportPanel(Panel):
         header.setSectionResizeMode(_LABEL_COLUMN, QHeaderView.ResizeMode.Stretch)
         return table
 
+    @property
+    def machine(self) -> str:
+        """The cluster whose times are shown; empty: this computer."""
+        return str(self.machine_combo.currentData() or "")
+
+    def _update_machines(self) -> None:
+        """Offer the clusters with times of the project."""
+        shown = self.machine
+        clusters = measured_clusters(self.arguments.project_dir)
+        offered = [self.machine_combo.itemData(index) for index in range(1, self.machine_combo.count())]
+        if offered != clusters:
+            self.machine_combo.blockSignals(True)
+            while self.machine_combo.count() > 1:
+                self.machine_combo.removeItem(1)
+            for name in clusters:
+                self.machine_combo.addItem("Cluster " + name, name)
+            self.machine_combo.setCurrentIndex(max(self.machine_combo.findData(shown), 0))
+            self.machine_combo.blockSignals(False)
+        self.machine_row.setVisible(bool(clusters))
+
     def _current_records_key(self) -> Tuple[Any, ...]:
         project_dir = self.arguments.project_dir
         return (
-            _file_identity(os.path.join(project_dir, "execution_results.json")),
+            self.machine,
+            _file_identity(results_path(project_dir, self.machine)),
             regions_stamp(dot_discopop_of(project_dir)),
         )
 
@@ -330,7 +361,7 @@ class ReportPanel(Panel):
         key = self._current_records_key()
         if key != self._records_key:
             self._records = load_execution_records(
-                self.arguments.project_dir, functools.partial(self._report_regions_error, key)
+                self.arguments.project_dir, functools.partial(self._report_regions_error, key), self.machine
             )
             self._records_key = key
         return self._records
@@ -347,6 +378,7 @@ class ReportPanel(Panel):
         Without ``force`` (an event that may have changed the results), the table and the charts are only redrawn
         when the results or the Amdahl inputs changed.
         """
+        self._update_machines()
         records = self.records()
         if force or self._records_key != self._shown_key:
             self._fill_table(records)
@@ -593,6 +625,7 @@ class ReportPanel(Panel):
         self._report_progress("Generating report...")
         arguments = copy.copy(self.arguments)
         arguments.show_report = False
+        arguments.report_cluster = self.machine
 
         def handle(event: WorkEvent) -> None:
             if not isinstance(event, WorkFinished):

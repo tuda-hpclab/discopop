@@ -21,22 +21,24 @@ import tempfile
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 from discopop_library.Cluster.connection import Connection, ConnectionLost
 from discopop_library.Cluster.helper import Helper, prepare_helper
 from discopop_library.Cluster.project import RemoteProject, confirm_transfer
-from discopop_library.Cluster.settings import KEEP, Cluster, ClusterError, clusters_directory
+from discopop_library.Cluster.settings import KEEP, Cluster, ClusterError, cluster_directory
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import project_manager_arguments
 from discopop_library.EmpiricalAutotuning.cluster_remote import ANSWER
 from discopop_library.EmpiricalAutotuning.executor import Job, print_line
+from discopop_library.EmpiricalAutotuning.output.progress import report_connection
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package
 from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError
 from discopop_library.EmpiricalAutotuning.slurm_header import HEADER_FILE
 from discopop_library.EmpiricalAutotuning.slurm_site import Site, Update, deferred_interrupt
 from discopop_library.ProjectManager.configurations.builds import BuildKey
 from discopop_library.ProjectManager.configurations.execution import merge_execution_records
+from discopop_library.ProjectManager.services.reports import results_directory
 
 logger = logging.getLogger("Autotuner")
 
@@ -75,6 +77,17 @@ def tidy(connection: Connection, helper: Helper, project: RemoteProject) -> None
         print_line("Cancelled the Slurm job " + job_id + " of an earlier search.")
 
 
+def change_project(remote: RemoteProject, connection: Connection, action: Callable[[], None]) -> None:
+    """Do ``action`` when no search uses the project any more, not even one that was killed."""
+    lock = remote.lock()
+    try:
+        if remote.exists():
+            tidy(connection, prepare_helper(connection), remote)
+        action()
+    finally:
+        lock.release()
+
+
 class ClusterSite(Site):
     def __init__(self, arguments: AutotunerArguments, cluster: Cluster) -> None:
         """Log in if necessary (``ssh`` asks for what it needs) and bring the project to the cluster."""
@@ -108,7 +121,7 @@ class ClusterSite(Site):
         """Bring everything to the cluster; False if the connection was lost. Can be repeated."""
         try:
             self._helper = prepare_helper(self._connection)
-            confirm_transfer(self._project, False)
+            confirm_transfer(self._project, self._arguments.confirm_transfer)
             tidy(self._connection, self._helper, self._project)
             self._project.sync()
         except ConnectionLost:
@@ -143,8 +156,10 @@ class ClusterSite(Site):
             "  The connection to " + name + " is lost. The search pauses; submitted Slurm jobs go on. To continue, log "
             "in from another terminal: discopop_cluster login " + name
         )
+        report_connection(name, False)
         while not self._connection.connected():
             time.sleep(LOGIN_POLL_SECONDS)
+        report_connection(name, True)
         print_line("  Connected to " + name + " again.")
 
     def _request_at_end(self, action: str, **values: Any) -> Optional[Dict[str, Any]]:
@@ -186,7 +201,7 @@ class ClusterSite(Site):
         self._next_query, self._states, self._known = 0.0, {}, set()
         self.poll_seconds = FIRST_POLL_SECONDS
         sent = [{**json.loads(p.to_json()), "arguments": self._remote_arguments(p.arguments)} for p in packages]
-        header = os.path.join(clusters_directory(), self._cluster.name, HEADER_FILE)
+        header = os.path.join(cluster_directory(self._cluster.name), HEADER_FILE)
         answer = self._request("submit", packages=sent, exclusive=exclusive, parallel=parallel, header_place=header)
         for warning in answer["warnings"]:
             logger.warning(warning)
@@ -231,7 +246,7 @@ class ClusterSite(Site):
             for path, text in zip(paths, records):
                 path.write_text(text)
             # apart from the executions on this computer, whose times cannot be compared with them
-            results = os.path.join(self._arguments.dot_dp_path, "project", "clusters", self._cluster.name)
+            results = results_directory(os.path.join(self._arguments.dot_dp_path, "project"), self._cluster.name)
             os.makedirs(results, exist_ok=True)
             merge_execution_records(
                 project_manager_arguments(self._arguments, None), [str(path) for path in paths], results

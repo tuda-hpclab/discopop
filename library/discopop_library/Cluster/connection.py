@@ -11,8 +11,8 @@
 Clusters ask for a second factor at every login, and block addresses with many of them. Therefore only :meth:`login`
 opens a connection. ``ssh`` would open another one by itself if the shared one is gone; a request prevents this with
 ``ProxyCommand=false`` and fails without reaching the server. Requests are sent one after the other, as a server may
-allow a single session per connection. Questions (password, code, host key) are asked by ``ssh`` itself: in the
-terminal, or through the program in ``SSH_ASKPASS``. This is the only module that starts ``ssh``.
+allow a single session per connection. Questions (password, code, host key) are asked by ``ssh`` itself, in the
+terminal; DiscoPoP does not see the answers. This is the only module that starts ``ssh``.
 """
 
 import base64
@@ -21,12 +21,13 @@ import os
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 from typing import List, Optional, Sequence
 
 from filelock import FileLock
 
-from discopop_library.Cluster.settings import Cluster, ClusterError
+from discopop_library.Cluster.settings import Cluster, ClusterError, save_cluster
 
 # what comes before it was printed by the user's shell profile on the cluster
 _BEGIN = "=== discopop ==="
@@ -76,6 +77,11 @@ class Connection:
 
     def login(self) -> None:
         """Open the connection, unless there is one. ``ssh`` asks what it needs to know."""
+        # a second login waits for the first
+        with FileLock(self._socket + ".login"):
+            self._log_in()
+
+    def _log_in(self) -> None:
         if self.connected():
             return
         # left behind by a connection that broke; ssh would not replace it
@@ -83,15 +89,21 @@ class Connection:
             os.unlink(self._socket)
         options = ["-o", "ControlMaster=yes", "-o", "ControlPersist=" + str(60 * self.cluster.idle_minutes)]
         command = [*self._login, *options, *_KEEP_ALIVE, "-o", "ConnectTimeout=30", self.cluster.host, "true"]
-        try:
-            # it asks in the terminal, and would take away what is meant for this program
-            answer = subprocess.run(command, stdin=subprocess.DEVNULL)
-        except OSError as error:
-            raise ClusterError("ssh cannot be started: " + str(error))
+        # a file: the process that keeps the connection could keep a pipe open. In a terminal, the user reads along
+        with tempfile.TemporaryFile("w+") as messages:
+            output = None if sys.stderr.isatty() else messages
+            try:
+                # it asks in the terminal, and would take away what is meant for this program
+                answer = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+            except OSError as error:
+                raise ClusterError("ssh cannot be started: " + str(error))
+            messages.seek(0)
+            text = messages.read().strip()
         if not self.connected():
             if answer.returncode == 0:
                 raise ClusterError("The login succeeded, but the connection cannot be shared (ControlMaster of ssh).")
-            raise ClusterError("The login on " + self.cluster.host + " failed, see the message of ssh.")
+            failed = "The login on " + self.cluster.host + " failed"
+            raise ClusterError(failed + ", see the message of ssh." if output is None else failed + ".\n" + text)
 
     def logout(self) -> bool:
         """Close the connection; False if there was none."""
@@ -145,3 +157,10 @@ class Connection:
         if command[0] == "ssh" and answer.returncode == 255 and _BEGIN not in answer.stdout:
             raise ClusterError(self.cluster.name + " refused the request: " + answer.stderr.strip())
         return answer
+
+
+def change_cluster(old: Cluster, new: Cluster) -> None:
+    """Store other settings of a cluster. Another host or other options are another connection."""
+    save_cluster(new)
+    if (new.host, new.ssh_options) != (old.host, old.ssh_options):
+        Connection(old).logout()

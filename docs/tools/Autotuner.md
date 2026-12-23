@@ -150,6 +150,7 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `--skip-removal-pass` | off | `-A 6`: skip the final removal pass; with `-s`: measure exactly the given selection |
 | `--local-workers N` | `1` | Build up to N candidates at the same time; runs are never parallel (see [Parallel builds](#parallel-builds)) |
 | `--executor local\|slurm\|cluster` | `local` | Where candidates are built and run: on this computer, as jobs of its [Slurm](#slurm), or on [a cluster reached via SSH](#cluster-via-ssh) |
+| `--confirm-transfer` | off | `--executor cluster`: do not ask before the first transfer of the project |
 | `--cluster NAME`, `--cluster-cleanup keep\|keep-project\|all` | the only one, its setting | `--executor cluster`: the cluster, and what is kept there. The options for `--executor slurm` below apply as well |
 | `--max-packages M` | `4` | `--executor slurm`: at most M Slurm jobs per stage |
 | `--jobs-per-package N` | | `--executor slurm`, instead of `--max-packages`: at most N candidates per Slurm job |
@@ -199,7 +200,7 @@ discopop_auto_tuner -c large -A 0 -t 32 --executor slurm --slurm-options="-p par
 - **Ctrl-C** cancels the Slurm jobs and ends the search; as on one computer, the best combination so far is then measured once more, which waits in the queue again. A second Ctrl-C skips that and reports the measurement of the search. If the tuner is killed (`kill -9`), the submitted Slurm jobs go on; cancel them with `scancel --name=discopop_autotuner`.
 - The tuner only submits and waits, so it can be started on a login node. `host` in `execution_results.json` names the node of each measurement.
 
-In the GUI, choose *Autotuning* → *Execution* → *Run on: Slurm cluster*, which is available if Slurm was found to be accessible.
+In the GUI, choose *Autotuning* → *Execution* → *Run on: Slurm*, which is available if Slurm was found to be accessible.
 
 ### Header of the job files
 The header consists of ordinary lines of a Slurm job file: `#SBATCH` options and commands that prepare the environment. DiscoPoP adds its own options and the program to start.
@@ -238,6 +239,8 @@ discopop_cluster login lab                 # ssh asks for password, key or secon
 discopop_cluster check lab --submit        # tests everything, including a small Slurm job
 discopop_auto_tuner -c large -A 0 -t 32 --executor cluster --cluster lab
 ```
+
+In the GUI, choose *Autotuning* → *Execution* → *Run on: Cluster (SSH)*. *Settings* → *Clusters…* describes and checks clusters. **Log in** opens a terminal in which `ssh` asks for your password or code; DiscoPoP does not see them. If no terminal is found, enter `discopop_cluster login lab` in one yourself: the GUI notices the connection. The number of threads has to be given, and the first transfer of a project is confirmed. If the connection is lost during a search, a banner with **Log in** appears. The *Report* stage shows the times of one machine at a time (*Measured on*), as does `discopop_project_manager --report --report-cluster lab`.
 
 - **Requirements.** On the cluster: Slurm, `rsync`, Python 3.11 or newer (`--python`, `--setup "module load python"`), access to PyPI from the login node, the compilers of the project, and a directory that is visible on the nodes, which the home directory not always is. DiscoPoP does not need to be installed there: the small part that runs on the nodes is copied. The project is profiled on your computer as usual.
 - **One login.** All requests share one connection, so a second factor is asked for once. DiscoPoP neither sees nor stores what you enter.

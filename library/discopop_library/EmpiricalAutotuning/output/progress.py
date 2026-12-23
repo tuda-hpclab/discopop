@@ -537,6 +537,14 @@ def get_active_reporter() -> Optional[ProgressReporter]:
     return _ACTIVE_REPORTER
 
 
+def report_connection(cluster: str, connected: bool) -> None:
+    """The search pauses, as the connection to the cluster is lost, or it goes on. Not part of ``progress.jsonl``: it
+    says nothing about a run that has ended. It may happen before there is a reporter."""
+    if not supports_redrawing(sys.stdout):
+        event = {"event": "connection", "cluster": cluster, "connected": connected}
+        print(PROGRESS_PREFIX + json.dumps(event, sort_keys=True), flush=True)
+
+
 class ProgressList(List[DebugStatEntry]):
     """A ``debug_stats`` list that emits a ``measurement`` event on append.
 

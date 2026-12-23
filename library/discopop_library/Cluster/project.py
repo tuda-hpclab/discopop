@@ -216,18 +216,26 @@ def _size(size: float) -> str:
     return str(round(size, 1)) + " GB"
 
 
+def transfer_text(remote: RemoteProject, first: bool) -> str:
+    """What is transferred; before the ``first`` transfer, all that the user should know."""
+    extent = remote.extent()
+    lines = [str(extent.files) + " files, " + _size(extent.size) + " -> " + remote.cluster.name + ":" + remote.project]
+    if extent.local_paths:
+        lines.append("These name a path of this computer: " + ", ".join(extent.local_paths))
+        lines[-1] += " (use $DP_PROJECT_ROOT_DIR)"
+    if first:
+        lines.append("Largest: " + ", ".join(entry + " (" + _size(size) + ")" for entry, size in extent.largest))
+        lines.append("Files git ignores are included. What is not needed can be listed in copy_exclude.json.")
+    return "\n".join(lines)
+
+
 def confirm_transfer(remote: RemoteProject, yes: bool) -> None:
     """Say what is transferred, and ask before the first transfer unless ``yes``."""
-    first = not remote.exists()
-    extent = remote.extent()
-    name = remote.cluster.name
-    print(str(extent.files) + " files, " + _size(extent.size) + " -> " + name + ":" + remote.project)
-    if extent.local_paths:
-        print("These name a path of this computer: " + ", ".join(extent.local_paths) + " (use $DP_PROJECT_ROOT_DIR)")
-    if not first or yes:
+    first = not remote.exists() and not yes
+    print(transfer_text(remote, first), flush=True)
+    if not first:
         return
-    print("Largest: " + ", ".join(entry + " (" + _size(size) + ")" for entry, size in extent.largest))
-    print("Files git ignores are included. What is not needed can be listed in copy_exclude.json.")
+    name = remote.cluster.name
     try:
         answer = input("Transfer the project to this cluster? [y/N] ")
     except EOFError:

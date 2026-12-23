@@ -69,8 +69,13 @@ def clusters_directory() -> str:
     return os.path.join(os.path.expanduser("~"), ".discopop_config", "clusters")
 
 
+def cluster_directory(name: str) -> str:
+    """The settings of a cluster and the header of its job files."""
+    return os.path.join(clusters_directory(), name)
+
+
 def _path(name: str) -> str:
-    return os.path.join(clusters_directory(), name, "cluster.json")
+    return os.path.join(cluster_directory(name), "cluster.json")
 
 
 def cluster_names() -> List[str]:
@@ -112,5 +117,6 @@ def save_cluster(cluster: Cluster) -> None:
 
 def delete_cluster(name: str) -> None:
     """Forget the settings, including the headers of the job files; nothing on the cluster is touched."""
-    load_cluster(name)
+    if name not in cluster_names():
+        raise ClusterError("There is no cluster " + name + ".")
     shutil.rmtree(os.path.dirname(_path(name)))

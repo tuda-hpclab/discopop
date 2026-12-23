@@ -115,6 +115,11 @@ def save_header(directory: str, header: SlurmHeader) -> None:
         os.replace(path + ".tmp", path)
 
 
+def with_setup(header: SlurmHeader, setup: str) -> SlurmHeader:
+    """With the commands that make the interpreter of a cluster available, which its jobs start."""
+    return SlurmHeader(header.measurement.rstrip("\n") + "\n" + setup + "\n", header.build) if setup else header
+
+
 def delete_header(directory: str) -> None:
     for name in (HEADER_FILE, BUILD_HEADER_FILE):
         if os.path.exists(os.path.join(directory, name)):

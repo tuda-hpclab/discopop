@@ -12,7 +12,7 @@ import json
 import math
 import os
 from enum import Enum
-from typing import Any, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 REPORT_PDF_NAME = "full_report.pdf"
 
@@ -37,10 +37,29 @@ def find_latest_report_pdf(project_dir: str) -> Tuple[Optional[str], Optional[Re
     return pdf_path, None
 
 
+def results_directory(project_dir: str, machine: str = "") -> str:
+    """Where ``execution_results.json`` with the times of ``machine`` is: the name of a cluster, or empty for this
+    computer. Times of different machines cannot be compared."""
+    return os.path.join(project_dir, "clusters", machine) if machine else project_dir
+
+
+def results_path(project_dir: str, machine: str = "") -> str:
+    return os.path.join(results_directory(project_dir, machine), "execution_results.json")
+
+
+def measured_clusters(project_dir: str) -> List[str]:
+    """The clusters with times of the project."""
+    try:
+        names = os.listdir(os.path.join(project_dir, "clusters"))
+    except OSError:
+        return []
+    return sorted(name for name in names if os.path.isfile(results_path(project_dir, name)))
+
+
 def has_execution_results(project_dir: str) -> bool:
     """Whether ``execution_results.json`` records at least one run, i.e. there is something to report."""
     try:
-        with open(os.path.join(project_dir, "execution_results.json"), "r") as f:
+        with open(results_path(project_dir), "r") as f:
             results: Any = json.load(f)
     except (OSError, ValueError):
         return False

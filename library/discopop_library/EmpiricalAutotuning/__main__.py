@@ -19,8 +19,8 @@ from discopop_library.Cluster.project import RemoteProject
 from discopop_library.Cluster.settings import (
     CLEANUPS,
     ClusterError,
+    cluster_directory,
     cluster_names,
-    clusters_directory,
     load_cluster,
 )
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import (
@@ -39,6 +39,7 @@ from discopop_library.EmpiricalAutotuning.slurm_header import (
     read_header,
     read_text,
     required_options,
+    with_setup,
 )
 from discopop_library.ProjectManager.configurations.execution_time import (
     DEFAULT_EXECUTION_TIME_REGEX,
@@ -153,6 +154,8 @@ def parse_args() -> AutotunerArguments:
     "with discopop_cluster add. Default: the only one")
     parser.add_argument("--cluster-cleanup", choices=CLEANUPS, default=None, help="[cluster] What is kept of "
     "the project on the cluster, instead of what its settings say")
+    parser.add_argument("--confirm-transfer", action="store_true", help="[cluster] Do not ask before the project is "
+    "transferred to the cluster for the first time")
     division = parser.add_mutually_exclusive_group()
     division.add_argument("--max-packages", type=int, default=None, metavar="M", help="[slurm, cluster] Divide the "
     "candidates of a stage into at most M Slurm jobs. Default: 4")
@@ -266,6 +269,7 @@ def parse_args() -> AutotunerArguments:
         slurm_build_header=header.build,
         cluster=arguments.cluster or "",
         cluster_cleanup=arguments.cluster_cleanup,
+        confirm_transfer=arguments.confirm_transfer,
         noise_threshold=arguments.noise_threshold,
         hs_min_share=arguments.hs_min_share,
         max_measurements=arguments.max_measurements,
@@ -292,7 +296,7 @@ def _slurm_header(arguments: Namespace) -> SlurmHeader:
     if arguments.slurm_header is not None:
         header = SlurmHeader(read_text(arguments.slurm_header))
     elif arguments.executor == "cluster":
-        header = read_header(os.path.join(clusters_directory(), arguments.cluster)) or SlurmHeader()
+        header = read_header(cluster_directory(arguments.cluster)) or SlurmHeader()
     else:
         header = load_header(os.path.join(arguments.dot_dp_path, "project"))[0]
     if arguments.slurm_build_header is not None:
@@ -300,10 +304,7 @@ def _slurm_header(arguments: Namespace) -> SlurmHeader:
     problems = header_problems(header)
     if problems:
         raise ValueError(os.linesep.join(["", *problems]))
-    if arguments.executor == "cluster" and (setup := load_cluster(arguments.cluster).setup):
-        # the jobs start the interpreter of the helper
-        header = replace(header, measurement=header.measurement.rstrip("\n") + "\n" + setup + "\n")
-    return header
+    return with_setup(header, load_cluster(arguments.cluster).setup) if arguments.executor == "cluster" else header
 
 
 def _print_slurm_jobs(arguments: AutotunerArguments) -> None:
@@ -356,8 +357,8 @@ def _check_slurm_options(arguments: Namespace) -> Optional[str]:
 
 def _check_cluster_options(arguments: Namespace) -> Optional[str]:
     if arguments.executor != "cluster":
-        if arguments.cluster is not None or arguments.cluster_cleanup is not None:
-            return "--cluster and --cluster-cleanup need --executor cluster"
+        if arguments.cluster is not None or arguments.cluster_cleanup is not None or arguments.confirm_transfer:
+            return "--cluster, --cluster-cleanup and --confirm-transfer need --executor cluster"
         return None
     if arguments.cluster is None:
         if len(cluster_names()) != 1:

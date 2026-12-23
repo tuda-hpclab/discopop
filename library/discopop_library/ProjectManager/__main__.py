@@ -23,6 +23,7 @@ from discopop_library.ProjectManager.configurations.repetitions import (
     DEFAULT_MEASURED_REPETITIONS,
     validate_repetitions,
 )
+from discopop_library.ProjectManager.services.reports import measured_clusters
 
 GUI_COMMAND = "discopop_gui"
 GUI_TOOLKITS = ("tk", "qt")
@@ -106,6 +107,8 @@ def _build_parser() -> ArgumentParser:
     parser.add_argument("--report", action="store_true", help="Generate and a report of the stored execution results.")
     parser.add_argument("--show-report", action="store_true", help="Show the generated report of the stored execution "
     "results.")
+    parser.add_argument("--report-cluster", default="", metavar="NAME", help="Report the times the autotuner measured "
+    "on this cluster (discopop_auto_tuner --executor cluster). Default: the times of this computer.")
     parser.add_argument("-r", "--reset", action="store_true", help="Reset the .discopop folder except configurations "
     "in project subdirectory.")
     parser.add_argument("-rx", "--reset-execution-results", action="store_true", help="Reset the observed execution "
@@ -195,6 +198,13 @@ def parse_args(force_gui: bool = False) -> ProjectManagerArguments:
         print("ERROR: --reuse-build needs a build of its own and cannot be combined with --inplace")
         sys.exit(1)
 
+    if arguments.report_cluster and arguments.report_cluster not in (
+        known := measured_clusters(os.path.join(arguments.project, ".discopop", "project"))
+    ):
+        text = "there are no times of " + arguments.report_cluster + " (known: " + (", ".join(known) or "none") + ")"
+        print("ERROR: --report-cluster: " + text)
+        sys.exit(1)
+
     return ProjectManagerArguments(
         project_root=arguments.project,
         full_execute=arguments.execute_full,
@@ -204,6 +214,7 @@ def parse_args(force_gui: bool = False) -> ProjectManagerArguments:
         skip_cleanup=arguments.skip_cleanup,
         generate_report=arguments.report,
         show_report=arguments.show_report,
+        report_cluster=arguments.report_cluster,
         initialize_directory=arguments.init,
         apply_suggestions=arguments.apply_suggestions,
         allow_patching_outside_project=arguments.allow_patching_outside_project,

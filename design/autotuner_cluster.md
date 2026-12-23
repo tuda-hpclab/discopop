@@ -63,9 +63,9 @@ Rules:
 - **Only the login opens a connection.** `ssh` opens a new one by itself if the shared one is gone. Requests therefore
   carry `BatchMode=yes` and `ProxyCommand=false`: without the shared connection they fail at once and reach no server.
 - **One request at a time.** A server may allow a single session per connection (`MaxSessions 1`).
-- **DiscoPoP never sees a stored secret.** On the command line, `ssh` asks in the terminal. In the GUI, it asks
-  through a small window (`SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=force`, OpenSSH >= 8.4) that shows the question of
-  `ssh`, including the one about an unknown host key, and hands over the answer without storing it.
+- **DiscoPoP never sees a password or code.** `ssh` asks in a terminal. The GUI has no input field for them: it
+  opens a terminal of the desktop with `discopop_cluster login`, and only looks whether there is a connection. Without
+  a terminal, it names the command. (A window of DiscoPoP's own through `SSH_ASKPASS` was dropped; user, 2026-12-23.)
 - **Keep-alive** (`ServerAliveInterval`) keeps firewalls from closing an idle connection and shows a lost one.
 - The connection outlives a search, so that the next one needs no login, until it is idle for a configurable time (30
   min) or the user disconnects.
@@ -214,7 +214,7 @@ none of them can mix the two by accident (a field `machine` in every entry was c
 tuner (`auto_tuner/results.json`) names the cluster as `machine`.
 
 - Within a search nothing changes: reference and candidates run on the same cluster.
-- Reports and plots let the user choose the machine (step 5).
+- The Report stage and `discopop_project_manager --report --report-cluster NAME` show one machine at a time.
 - *Execute* and other local runs keep working with the selection the tuner found; the GUI names the machine it was
   measured on.
 
@@ -253,21 +253,23 @@ whether the nodes see the base directory and the environment.
 
 **GUI.** In the card *Execution*:
 
-- *Run on*: **This computer**, **Slurm (this computer)**, **Cluster**, with a list of clusters and a chip for the
+- *Run on*: **This computer**, **Slurm**, **Cluster (SSH)**, with a list of clusters and a chip for the
   state (*connected* / *log in*). Unlike Slurm, the cluster is always selectable; without one, the choice leads to
   *Settings > Clusters*.
 - *Settings > Clusters* edits the settings and runs the check.
 - The rows for Slurm (packages, job file header, shared nodes) are the same for both; the header belongs to the
   cluster.
-- During a pause, the stage graph shows *Connection lost* with a button **Log in**; the states shown are the last
-  known.
+- During a pause, a banner above the stage graph says *Connection lost* and has a button **Log in**; the states shown
+  are the last known. The tuner reports it with the event `connection`, which is not part of `progress.jsonl`.
+- Before the first transfer, the GUI asks and passes the consent on (`--confirm-transfer`).
 
 As before, the GUI only starts the tuner and shows its events. The connection belongs to `ssh`, so the login of the
 GUI serves the command line as well.
 
 ## 9. Security
 
-- No password, code or key is stored or logged; the LLM configuration is never transferred.
+- Passwords and codes are only typed into the terminal `ssh` runs in; DiscoPoP does not get to see them.
+- The LLM configuration is never transferred.
 - The code of the project is transferred. The first transfer to a cluster is therefore confirmed, naming what is sent.
 - Answers of the cluster are data: JSON, checked, and names of files in them are never used as local paths.
 - Deletion on the cluster is limited to directories with `owner.json` below the base directory. They are renamed first,
@@ -293,7 +295,8 @@ GUI serves the command line as well.
 3. Preparation: helper and project, clean-up (**done**).
 4. `--executor cluster`: stages, pause and new login, cancelling, times per machine (**done**: `cluster_site.py`,
    `cluster_remote.py`).
-5. GUI: clusters, login window, *Run on*, machine in the reports.
+5. GUI: clusters, login in a terminal, *Run on*, machine in the reports (**done**: `qt_gui/clusters_dialog.py`,
+   `cluster_connection.py`, `execution_section.py`, `services/cluster_access.py`).
 
 Tests: a fake `ssh` and `rsync` that use a second local directory (like today's fake Slurm), so that they run in the
 CI; and two containers by hand, a login node with a second factor and `MaxSessions 1`, and the Slurm of the present
