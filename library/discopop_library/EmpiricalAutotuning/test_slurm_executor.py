@@ -237,7 +237,7 @@ def test_an_interrupt_cancels_the_jobs_and_leaves_nothing(
     threading.Thread(target=interrupt, daemon=True).start()
     with pytest.raises(KeyboardInterrupt):
         _run(_executor(project, shared_builds=shared_builds), Stage("s", jobs(JobKind.MEASURE)))
-    submitted = list(cluster.glob("job_*"))
+    submitted = sorted(cluster.glob("job_*"))
     assert submitted and (submitted[-1] / "cancelled").exists()
     intervals(project)  # no script is running
     assert _nothing_left(project)

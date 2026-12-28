@@ -25,7 +25,7 @@ def intervals(project: Path) -> List[Tuple[str, float, float]]:
         t, what, step, pid = line.split()
         if what == "start":
             started[pid] = (step, float(t))
-        else:
+        elif pid in started:  # otherwise killed before it wrote its start
             step, start = started.pop(pid)
             intervals.append((step, start, float(t)))
     assert not started, "a script did not end"
