@@ -17,8 +17,8 @@ from discopop_library.EmpiricalAutotuning.output.progress import ProgressReporte
 from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS
 
 _LOGGED = """#!/bin/bash
-echo "$(date +%s.%N) start {step} $BASHPID" >> "{log}"
 trap 'echo "$(date +%s.%N) end {step} $BASHPID" >> "{log}"' EXIT
+echo "$(date +%s.%N) start {step} $BASHPID" >> "{log}"
 {command}
 """
 
