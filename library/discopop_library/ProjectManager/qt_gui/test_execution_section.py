@@ -119,8 +119,10 @@ def test_a_cluster_is_always_selectable(
     section = ExecutionSection(str(tmp_path), open_clusters=lambda: opened.append(True))
     qtbot.addWidget(section)
     section.cluster_radio.click()
-    # there is none yet
-    assert opened and section.cluster == "" and section.hint.text() == execution_section.NO_CLUSTER_HINT
+    # there is none yet; only the button opens the dialog
+    assert not opened and section.cluster == "" and section.hint.text() == execution_section.NO_CLUSTER_HINT
+    section.clusters_button.click()
+    assert opened
     # Slurm, found later, does not take over
     qtbot.waitUntil(lambda: section._status is not None)
     assert section.place == execution_section.CLUSTER

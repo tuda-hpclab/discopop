@@ -245,8 +245,6 @@ class ExecutionSection(widgets.FormSection):
         self._wanted = self.place
         self._store()
         self._update()
-        if self.place == CLUSTER and not self.cluster:
-            self._open_clusters()
 
     def _update(self) -> None:
         self.set_row_visible(self.local_workers, not self.selected)
