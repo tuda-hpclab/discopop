@@ -11,6 +11,7 @@ nav_order: 12
 
 {: .note }
 The optimizer is experimental. It is not part of the [GUI](GUI.md) or [MCP server](MCP_server.md) pipeline; both use the [autotuner](Autotuner.md) to select suggestions.
+<!-- Known on example/example.cpp: -o 0 completes, but no pattern is imported into the optimization graph, and -o 3 stops with a ValueError -->
 
 ## Purpose
 - Build an optimization graph from the program execution graph and the patterns found by the [explorer](Explorer.md), and evaluate mappings of the patterns to the devices described in a system configuration.

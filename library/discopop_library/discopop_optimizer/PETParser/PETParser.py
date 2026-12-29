@@ -719,7 +719,9 @@ class PETParser(object):
                     while len(inner_queue) > 0:
                         inner_current = inner_queue.pop()
                         inner_current_data = data_at(self.graph, inner_current)
-                        if inner_current_data.original_cu_id is not None:
+                        # skip function exit nodes: they are not code, an update cannot be positioned at them
+                        cu_id = inner_current_data.original_cu_id
+                        if cu_id is not None and type(self.pet.node_at(cu_id)) is not Node:
                             last_original_cu_id = inner_current_data.original_cu_id
                             break
                         else:
