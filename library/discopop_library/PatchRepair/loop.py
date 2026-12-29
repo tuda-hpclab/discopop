@@ -28,7 +28,9 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -83,6 +85,36 @@ GATE_PRAGMAS = "pragmas"
 GATE_COMPILE = "compile"
 GATE_ACCEPTED = "accepted"
 
+# Seconds before a call is repeated that got no answer, doubled each time: with several
+# agents at once, the reason is often a rate limit.
+AGENT_ERROR_DELAY = 5.0
+
+
+class RepairLimitReached(Exception):
+    """``--max-repairs`` suggestions are repaired: this one is given up without a result."""
+
+
+@dataclass
+class SharedRun:
+    """What the suggestions repaired at the same time share."""
+
+    # Set when the run ends early: running agents and builds are stopped.
+    cancel: threading.Event = field(default_factory=threading.Event)
+    max_repairs: int = 0
+    # Held while a candidate is in patch_generator/ to be built. The autotuner's results and
+    # the compiler's output are shared files, so only one verification can run at a time.
+    build_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Candidates that built, counted under build_lock.
+    repaired: int = 0
+
+    def check(self) -> None:
+        """Raises when no further repair is wanted."""
+        if self.cancel.is_set():
+            raise llm_backends.Cancelled()
+        if self.max_repairs and self.repaired >= self.max_repairs:
+            raise RepairLimitReached()
+
+
 # Appended when a candidate applies to neither the pristine nor the patched code, so
 # the next turn is told about the distinction rather than left to guess at it again.
 _BASE_REMINDER = (
@@ -100,8 +132,13 @@ def repair_suggestion(
     outcome: CompileOutcome,
     reporter: ProgressReporter,
     profile: Dict[str, object],
+    shared: Optional[SharedRun] = None,
 ) -> SuggestionRecord:
-    """Try to repair one suggestion's patch set, and report what happened."""
+    """Try to repair one suggestion's patch set, and report what happened.
+
+    Raises :class:`RepairLimitReached` or ``llm_backends.Cancelled`` when the run ends before
+    there is a result.
+    """
     started = time.time()
     suggestion_id = candidate.suggestion_id
     record = SuggestionRecord(
@@ -132,9 +169,8 @@ def repair_suggestion(
         return record
 
     module = llm_backends.for_profile(profile)
-    _run_turns(arguments, context, original, record, module, profile, reporter, suggestion_id)
+    _run_turns(arguments, context, original, record, module, profile, reporter, suggestion_id, shared)
     record.duration_s = time.time() - started
-    reporter.suggestion(record)
     return record
 
 
@@ -147,6 +183,7 @@ def _run_turns(
     profile: Dict[str, object],
     reporter: ProgressReporter,
     suggestion_id: int,
+    shared: Optional[SharedRun] = None,
 ) -> SuggestionRecord:
     """Spend the budget on one suggestion, filling in ``record``.
 
@@ -154,6 +191,7 @@ def _run_turns(
     agent: which calls are charged to ``--prompts`` x ``--retries`` is the part of this
     module most likely to regress silently (see test_budget.py).
     """
+    shared = shared if shared is not None else SharedRun()
     # Two counters, because not every agent call is an attempt at repairing anything.
     # ``charged`` is what --prompts x --retries and --max-attempts bound: calls the
     # model actually answered. ``calls`` counts every invocation, answered or not, and
@@ -205,6 +243,7 @@ def _run_turns(
                     calls,
                     turn,
                     template,
+                    shared,
                 )
                 if answered:
                     charged += 1
@@ -224,6 +263,7 @@ def _run_turns(
                     )
                     record.status = STATUS_UNREACHABLE
                     return record
+                shared.cancel.wait(AGENT_ERROR_DELAY * 2 ** (unanswered - 1))
                 # A new conversation: the failed call may have left a half-started one
                 # behind, and there is no answer to follow up on in any case.
                 new_session = module.new_session_id()
@@ -261,6 +301,7 @@ def _one_turn(
     attempt: int,
     turn: int,
     template: str,
+    shared: SharedRun,
 ) -> Tuple[bool, str, Optional[PatchSet], bool]:
     """One agent call and the six gates.
 
@@ -275,6 +316,8 @@ def _one_turn(
         reporter.attempt(suggestion_id, attempt, turn, template, gate, detail)
         logger.info("Suggestion " + str(suggestion_id) + " attempt " + str(attempt) + " rejected at " + gate)
         return False, detail, None, answered
+
+    shared.check()
 
     _write_text(os.path.join(artifacts, "prompt.txt"), message)
 
@@ -294,6 +337,7 @@ def _one_turn(
             timeout=arguments.agent_timeout,
             session=session,
             new_session=new_session,
+            cancel=shared.cancel,
         )
     finally:
         shutil.rmtree(sandbox, ignore_errors=True)
@@ -354,7 +398,7 @@ def _one_turn(
 
     # -- gate 6: does it compile? The only gate that costs a build, so it runs last.
     try:
-        verification = _verify_by_building(arguments, original, canonical)
+        verification = _verify_by_building(arguments, original, canonical, shared)
     except CompileCheckError as error:
         return reject(GATE_COMPILE, "the verification build could not be performed: " + str(error))
 
@@ -371,7 +415,7 @@ def _one_turn(
 
 
 def _verify_by_building(
-    arguments: PatchRepairArguments, original: PatchSet, canonical: PatchSet
+    arguments: PatchRepairArguments, original: PatchSet, canonical: PatchSet, shared: Optional[SharedRun] = None
 ) -> Optional[CompileOutcome]:
     """Build ``canonical`` through the autotuner and return what the compiler said.
 
@@ -380,19 +424,30 @@ def _verify_by_building(
     the build or any other error -- puts ``patch_generator/<id>/`` back byte for byte,
     unless the candidate built. Under ``--dry-run`` even one that built is taken out
     again right away.
+
+    One verification at a time, from staging the candidate to putting the files back.
     """
+    shared = shared if shared is not None else SharedRun()
     suggestion_id = original.suggestion_id
-    snapshot = snapshot_patch_dir(arguments.patch_generator_path, suggestion_id)
-    keep = False
-    try:
-        _stage_for_verification(arguments, original, canonical)
-        report = run_compile_check(arguments, [suggestion_id])
-        verification = report.outcomes.get(suggestion_id)
-        keep = verification is not None and verification.built and not arguments.dry_run
-        return verification
-    finally:
-        if not keep:
-            restore_patch_dir(arguments.patch_generator_path, suggestion_id, snapshot)
+    with shared.build_lock:
+        # The run may have ended while this one waited for the others' builds.
+        shared.check()
+        snapshot = snapshot_patch_dir(arguments.patch_generator_path, suggestion_id)
+        keep = False
+        try:
+            _stage_for_verification(arguments, original, canonical)
+            report = run_compile_check(arguments, [suggestion_id], cancel=shared.cancel)
+            verification = report.outcomes.get(suggestion_id)
+            built = verification is not None and verification.built
+            if not built and shared.cancel.is_set():
+                # Interrupted together with the run, so it says nothing about the candidate.
+                raise llm_backends.Cancelled()
+            keep = built and not arguments.dry_run
+            shared.repaired += built
+            return verification
+        finally:
+            if not keep:
+                restore_patch_dir(arguments.patch_generator_path, suggestion_id, snapshot)
 
 
 def _build_context(
@@ -481,6 +536,16 @@ def _session_after(artifacts: str, session: Optional[str], new_session: Optional
         if text:
             return text
     return new_session
+
+
+def clear_attempts(arguments: PatchRepairArguments, suggestion_ids: List[int]) -> None:
+    """Remove the transcripts an earlier run left for these suggestions.
+
+    Before the first agent starts, not when a suggestion begins: every build copies the
+    project's ``.discopop``, and that copy fails when a directory disappears under it.
+    """
+    for suggestion_id in suggestion_ids:
+        shutil.rmtree(os.path.join(arguments.patch_repair_path, "attempts", str(suggestion_id)), ignore_errors=True)
 
 
 def _attempt_dir(arguments: PatchRepairArguments, suggestion_id: int, attempt: int) -> str:

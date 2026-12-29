@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from discopop_library.PatchRepair.llm_backends import claude, opencode
 from discopop_library.PatchRepair.llm_backends.base import (
     RESERVED_KEYS,
+    Cancelled,
     FieldSpec,
     Invocation,
     check_fields,
@@ -28,6 +29,7 @@ from discopop_library.PatchRepair.llm_backends.base import (
 
 __all__ = [
     "BACKENDS",
+    "Cancelled",
     "DEFAULT_BACKEND",
     "FieldSpec",
     "Invocation",
