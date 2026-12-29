@@ -26,10 +26,18 @@ Run the tool from inside the `.discopop` directory.
 
 ## Optional input
 - Overhead measurements of the target system obtained with the OpenMP microbenchmark suite ([OpenMP-Microbench](https://github.com/discopop-project/OpenMP-Microbench)), passed with `--doall-microbench-file` and `--reduction-microbench-file`. <!-- UNVERIFIED: the link was not checked -->
-- A system configuration file (`optimizer/system_configuration.json` by default). The optimizer creates a default one if the file does not exist. Only devices with `"enabled": true` (or without this property) are considered; the default file contains two GPUs as disabled examples. An existing file is never changed: delete it to get the current default.
+- A system configuration file (`optimizer/system_configuration.json` by default). The optimizer creates one if the file does not exist, with values measured on this machine if possible (see [below](#calibration)). Only devices with `"enabled": true` (or without this property) are considered; the default file contains two GPUs as disabled examples. An existing file is only changed by `--calibrate`.
   - `compute_init_delays[us]`: time to start a parallel loop (`doall`) and one with a reduction (`reduction`, the value of `doall` if missing). It decides which small loops are worth being parallelized, so it should fit the target system.
   - `hotspot_slowdown` (default: 20): how much longer a run with the instrumentation of the hotspot detection takes than a run of the optimized program. It relates the measured times to the start-up delays and does not have to be exact (measured: 43-50 for LULESH, 7-13 for miniFE).
 - [Hotspot detection](Hotspot_detection.md) results. Only the loops of hot functions (`YES`) and of the functions calling them are considered then, and `-o 1` selects the loops by their measured behavior (see below).
+
+## Calibration
+When the optimizer creates the system configuration file, it measures the CPU of the machine with the package `discopop-openmp-microbench` (about 2 seconds): the start-up delays of parallel loops (`compute_init_delays[us]`) and the `speedup` of a compute-bound loop, for `OMP_NUM_THREADS` threads or, if it is not set, all CPUs. The entry `calibration` of the file names the compiler and the number of threads.
+
+- Without the package or a usable compiler, the default delays are used and a warning tells the reason. `--no-calibrate` skips the measurement.
+- `--calibrate` repeats the measurement for the `threads` in an existing file. It replaces `compute_init_delays[us]`, `speedup` and `processors` of the host and keeps everything else. If the measurement fails, the optimizer stops and the file is not changed.
+- The delays depend on the OpenMP runtime, so measure with the compiler of the parallelized program: `$CXX` (unless it is a wrapper of DiscoPoP), otherwise `clang++` or the newest `clang++-<N>`.
+- Run it on the machine which executes the parallelized program, e.g. a compute node instead of a login node, and without other programs, as they lower the speedup considerably.
 
 ## Output
 The optimizer extends the original set of patterns with its results and stores them in `optimizer/patterns.json` (inside `.discopop`), next to the experiment data of the run.
@@ -55,6 +63,7 @@ discopop_patch_generator -a optimizer/patterns.json
 | `--doall-microbench-file` | none | Do-all microbenchmark results. |
 | `--reduction-microbench-file` | none | Reduction microbenchmark results. |
 | `--system-configuration` | `optimizer/system_configuration.json` | System configuration file. |
+| `--calibrate`, `--no-calibrate` | only for a new file | Measure the start-up delays and the speedup of this machine (see [below](#calibration)). |
 | `--pin-function-calls-to-host` | off | Force function calls on the host; prevents offloading of entire functions. |
 | `--profiling` | off | Profile the optimizer (writes `optimizer_profile.txt`). |
 | `--log` | `WARNING` | Log level. |

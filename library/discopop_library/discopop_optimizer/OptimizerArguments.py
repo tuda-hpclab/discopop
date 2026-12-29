@@ -7,6 +7,7 @@
 # directory for details.
 import os.path
 from dataclasses import dataclass
+from typing import Optional
 
 from discopop_library.ArgumentClasses.GeneralArguments import GeneralArguments
 
@@ -23,6 +24,7 @@ class OptimizerArguments(GeneralArguments):
     allow_nested_parallelism: bool
     plot: bool
     system_configuration_path: str
+    calibrate: Optional[bool]  # measure this machine. None: only to create a missing system configuration
     check_called_function_for_nested_parallelism: bool
     profiling: bool
     pruning_level: int

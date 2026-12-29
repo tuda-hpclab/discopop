@@ -81,6 +81,7 @@ def make_arguments() -> Callable[..., OptimizerArguments]:
             "allow_nested_parallelism": False,
             "plot": False,
             "system_configuration_path": "optimizer/system_configuration.json",
+            "calibrate": False,
             "check_called_function_for_nested_parallelism": True,
             "profiling": False,
             "pruning_level": 0,
@@ -148,6 +149,7 @@ def optimize(
 
         with monkeypatch.context() as context:
             context.chdir(directory)
+            context.setenv("OMP_NUM_THREADS", "16")  # otherwise, new configurations depend on the machine
             context.setattr(optimizer, "SymbolicEvaluator", make_evaluator)
             optimizer.run_passive_optimizer(make_arguments(**arguments))
         return experiments[0]

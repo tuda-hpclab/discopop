@@ -51,6 +51,10 @@ def parse_args() -> OptimizerArguments:
         "--system-configuration", type=str, default="optimizer/system_configuration.json",
         help="System configuration file"
     )
+    parser.add_argument("--calibrate", action=BooleanOptionalAction, default=None,
+        help="Measure the start-up delays and the speedup of this machine (requires discopop-openmp-microbench). By "
+        "default, only if the system configuration file does not exist. --calibrate also updates an existing file, "
+        "--no-calibrate uses the default values.")
     parser.add_argument("--profiling", action="store_true",
         help="Enable profiling.")
     parser.add_argument("--pin-function-calls-to-host", action="store_true", help="Force functions calls on the host "
@@ -89,6 +93,7 @@ def parse_args() -> OptimizerArguments:
         allow_nested_parallelism=arguments.allow_nested_parallelism,
         plot=arguments.plot,
         system_configuration_path=arguments.system_configuration,
+        calibrate=arguments.calibrate,
         check_called_function_for_nested_parallelism=arguments.check_called_function_for_nested_parallelism,
         profiling=arguments.profiling,
         pruning_level=arguments.p,

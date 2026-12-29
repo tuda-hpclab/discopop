@@ -31,7 +31,7 @@ from discopop_library.discopop_optimizer.Variables.ExperimentUtils import (
     export_to_json,
     initialize_free_symbol_ranges_and_distributions,
 )
-from discopop_library.discopop_optimizer.classes.system.system_utils import generate_default_system_configuration
+from discopop_library.discopop_optimizer.classes.system.calibration import prepare_system_configuration
 from discopop_library.discopop_optimizer.interactive.interactive_optimizer import run_interactive_optimizer
 from discopop_library.discopop_optimizer.optimization.evaluate_all_decision_combinations import (
     evaluate_all_decision_combinations,
@@ -101,8 +101,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
             + "\nExpected file: "
             + file_mapping_path
         )
-    if not os.path.exists(arguments.system_configuration_path):
-        generate_default_system_configuration(arguments.system_configuration_path)
+    prepare_system_configuration(arguments)
 
     # create a new session, load data from previous steps)
     if arguments.verbose:
@@ -158,7 +157,6 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         print("Done")
 
     # define System
-    # todo make system user-configurable, or detect it using a set of benchmarks
     system = System(arguments)
 
     # todo connections between devices might happen as update to host + update to second device.

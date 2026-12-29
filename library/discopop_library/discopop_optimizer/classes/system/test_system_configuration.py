@@ -40,6 +40,7 @@ _ARGUMENTS: Dict[str, Any] = {
     "reduction_microbench_file": "None",
     "allow_nested_parallelism": False,
     "plot": False,
+    "calibrate": False,
     "check_called_function_for_nested_parallelism": True,
     "profiling": False,
     "pruning_level": 0,
