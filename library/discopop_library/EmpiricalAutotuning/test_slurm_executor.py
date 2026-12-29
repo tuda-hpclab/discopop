@@ -330,6 +330,40 @@ def test_an_unanswered_submission_of_the_runs_is_not_repeated(
     assert _nothing_left(project)
 
 
+def test_an_interrupt_is_not_lost_with_a_refused_submission(
+    project: Path, cluster: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (cluster / "pending").touch()
+    submit = slurm.submit_array
+
+    def refused(script: str, *arguments: Any) -> slurm.JobArray:
+        if "_run" in script:
+            os.kill(os.getpid(), signal.SIGINT)
+            raise slurm.SlurmError("sbatch refused the job")
+        return submit(script, *arguments)
+
+    monkeypatch.setattr(slurm_site, "submit_array", refused)
+    with pytest.raises(KeyboardInterrupt):
+        _run(_executor(project), Stage("s", jobs(JobKind.MEASURE)))
+    assert (cluster / "cancels").read_text().split() == ["100"]
+    assert _nothing_left(project)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(slurm_header="#SBATCH -p main\n", slurm_build_header="#SBATCH --clusters=other\n"),
+        dict(slurm_build_options="-M other"),
+        dict(slurm_header="#SBATCH --clusters=a,b\n"),
+    ],
+)
+def test_no_dependency_across_clusters(project: Path, cluster: Path, overrides: Dict[str, str]) -> None:
+    results = _run(_executor(project, **overrides), Stage("s", jobs(JobKind.MEASURE)[:1]))
+    assert results[0].state == "valid"
+    build, run = _calls(cluster)
+    assert not any(option.startswith("--dependency") for option in run)
+
+
 def test_the_runs_are_cancelled_if_nothing_was_built(project: Path, cluster: Path) -> None:
     results = _run(_executor(project), Stage("s", [Job((3,), JobKind.MEASURE)]))
     assert [result.state for result in results] == ["failed"]

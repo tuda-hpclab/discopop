@@ -20,7 +20,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from discopop_library.EmpiricalAutotuning import package as package_module
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
@@ -159,12 +159,13 @@ class LocalSite(Site):
             directory.mkdir(parents=True)
             warnings: List[str] = []
             try:
-                array = self._submit(directory, phase, packages, exclusive, parallel, after, warnings)
+                array, clusters = self._submit(directory, phase, packages, exclusive, parallel, after, warnings)
             except Exception as error:  # noted for those who ask later
                 noted = {"error": str(error), "unknown": isinstance(error, SlurmUnknown)}
                 write(directory / SUBMITTED, json.dumps(noted))
                 raise
             noted = {"array": asdict(array), "logs": phase.logs, "warnings": warnings, "after": after}
+            noted["clusters"] = clusters
             write(directory / SUBMITTED, json.dumps(noted))
         return array
 
@@ -177,7 +178,8 @@ class LocalSite(Site):
         parallel: int,
         after: Optional[str],
         warnings: List[str],
-    ) -> JobArray:
+    ) -> Tuple[JobArray, str]:
+        """The array, and the clusters (--clusters) it asked for."""
         builds = None if after is None else self._array_of(after)
         if after is not None and builds is None:
             raise SlurmError("There is no Slurm job of the builds to wait for.")
@@ -204,9 +206,11 @@ class LocalSite(Site):
             required.append(Option("dependency", "afterany:" + builds.job_id))
         options = options_of(self._arguments, exclusive)
         file = job_file_of(self._arguments, exclusive, required, str(directory), command)
-        # a job id says nothing to another cluster
-        if builds is not None and _cluster_of(file, options) not in ("", builds.cluster):
-            raise SlurmError("A Slurm job cannot depend on one of another cluster.")
+        clusters = _cluster_of(file, options)
+        # a job id says nothing to another cluster; of several, sbatch may choose another one for each array
+        if builds is not None and after is not None:
+            if clusters != self.submitted(after)["clusters"] or clusters not in ("", builds.cluster):
+                raise SlurmError("A Slurm job cannot depend on one of another cluster.")
         script.write_text(file.text)
         for warning in file.warnings:
             warnings.append("Header of the job file: " + warning)
@@ -214,7 +218,7 @@ class LocalSite(Site):
         for path in file.logs:
             _create_folder(log_folder(path))
         phase.logs = ", ".join(file.logs)
-        return submit_array(str(script), required, options, self.header_place)
+        return submit_array(str(script), required, options, self.header_place), clusters
 
     def poll(self, phase: Phase) -> Update:
         directory = self._directory / phase.name
@@ -315,15 +319,16 @@ def options_of(arguments: AutotunerArguments, exclusive: bool) -> str:
 
 @contextmanager
 def deferred_interrupt() -> Iterator[None]:
-    """Hold back a Ctrl-C until the block has ended: it must not separate a submitted job from its id."""
+    """Hold back a Ctrl-C until the block has ended: it must not separate a submitted job from its id. It is raised
+    also if the block fails, as the caller may go on after the error."""
     received: List[int] = []
     previous = signal.signal(signal.SIGINT, lambda number, _frame: received.append(number))
     try:
         yield
     finally:
         signal.signal(signal.SIGINT, previous)
-    if received:
-        raise KeyboardInterrupt
+        if received:
+            raise KeyboardInterrupt
 
 
 def _create_folder(folder: str) -> None:
