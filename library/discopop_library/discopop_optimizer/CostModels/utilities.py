@@ -32,8 +32,12 @@ from discopop_library.discopop_optimizer.utilities.simple_utilities import data_
 
 
 def get_performance_models_for_functions(
-    experiment: Experiment, graph: nx.DiGraph, restrict_to_decisions: Optional[Set[int]] = None
+    experiment: Experiment,
+    graph: nx.DiGraph,
+    restrict_to_decisions: Optional[Set[int]] = None,
+    functions: Optional[List[int]] = None,
 ) -> Dict[FunctionRoot, List[CostModel]]:
+    """functions: the function nodes to consider, all if not specified"""
     performance_models: Dict[FunctionRoot, List[CostModel]] = dict()
     # get called FunctionRoots from cu ids
     all_function_nodes = [
@@ -41,7 +45,7 @@ def get_performance_models_for_functions(
         for fn_id in get_all_function_nodes(experiment.optimization_graph)
     ]
 
-    for node_id in graph.nodes:
+    for node_id in graph.nodes if functions is None else functions:
         node_data = graph.nodes[node_id]["data"]
         node_data.node_id = node_id  # fix potential mismatches due to node copying
 

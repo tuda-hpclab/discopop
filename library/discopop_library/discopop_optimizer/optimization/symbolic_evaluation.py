@@ -16,7 +16,7 @@ from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArgu
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.context.ContextObject import ContextObject
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
-from discopop_library.discopop_optimizer.optimization.evaluate import evaluate_configuration
+from discopop_library.discopop_optimizer.optimization.evaluate import FunctionResultCache, evaluate_configuration
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import get_available_decisions_for_functions
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
 
@@ -35,6 +35,7 @@ class SymbolicEvaluator(object):
         self.results: Dict[Tuple[int, ...], Tuple[Expr, ContextObject]] = dict()
 
         graph = experiment.optimization_graph
+        self.function_results = FunctionResultCache(graph)
         for decision_sets in get_available_decisions_for_functions(graph, arguments).values():
             for decision_set in decision_sets:
                 original = self.get_sequential_version(decision_set)
@@ -80,7 +81,9 @@ class SymbolicEvaluator(object):
                 # the evaluation modifies the substitutions
                 self.experiment.substitutions.clear()
                 self.experiment.substitutions.update(self.substitutions)
-                _, costs, context = evaluate_configuration(self.experiment, configuration, self.arguments)
+                _, costs, context = evaluate_configuration(
+                    self.experiment, configuration, self.arguments, self.function_results
+                )
                 self.results[key] = (sympy.expand(costs.evalf()), context)
             finally:
                 self.experiment.substitutions.clear()

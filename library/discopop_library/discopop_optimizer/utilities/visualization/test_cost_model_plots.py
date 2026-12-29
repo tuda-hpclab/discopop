@@ -83,7 +83,7 @@ def test_a_decision_shows_the_baseline_and_all_compared_options(
     )
     evaluated = []
 
-    def evaluate(_experiment: Any, configuration: List[int], _arguments: Any) -> Any:
+    def evaluate(_experiment: Any, configuration: List[int], _arguments: Any, _cache: Any) -> Any:
         evaluated.append(configuration)
         factor = 100 if configuration == [1] else 10
         return configuration, factor * _experiment.substitutions[iterations], None
@@ -94,6 +94,7 @@ def test_a_decision_shows_the_baseline_and_all_compared_options(
     monkeypatch.setattr(
         symbolic_evaluation, "get_available_decisions_for_functions", lambda *_: {"main": [[2, 1, 3, 4]]}
     )
+    monkeypatch.setattr(symbolic_evaluation, "FunctionResultCache", lambda _: None)
     monkeypatch.setattr(symbolic_evaluation, "evaluate_configuration", evaluate)
     evaluator = symbolic_evaluation.SymbolicEvaluator(experiment, cast(Any, None))
     plotter = plots.CostModelPlotter(evaluator)
