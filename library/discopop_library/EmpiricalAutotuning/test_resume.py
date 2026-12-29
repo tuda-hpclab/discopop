@@ -174,12 +174,16 @@ def test_a_selection_is_compared_again_if_its_copies_are_gone(project: Path, cou
         else:
             os.kill(search.pid, signal.SIGTERM)
         search.communicate(timeout=60)
+        results = [entry["result"] for entry in _entries(project) if entry["entry"] == "result"]
+        gone = [r for r in results if r["job"]["keep_tree"] and not os.path.isdir(r["root_path"])]
+        # leaving usually deletes them, but not if the signal arrives when the search is about to do so itself
+        assert not (killed and gone)
         resumed = _start(project, "--resume")
         said = resumed.communicate(timeout=60)[0]
     assert resumed.returncode == 0, said
     assert _outcome(project)[0]["cfg"]["applied_suggestions"] == ["1"]
-    # the copy a killed tuner left complete is used, not measured again
-    assert ("redo" in [entry["entry"] for entry in _entries(project)]) == (not killed and count > 2)
+    # complete copies are used, not measured again
+    assert ("redo" in [entry["entry"] for entry in _entries(project)]) == bool(gone)
     assert _next_to(project) == ["proj_discopop_builds"]
 
 
