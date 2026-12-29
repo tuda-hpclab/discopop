@@ -107,6 +107,20 @@ def __parse_region(entry: Dict[str, Any]) -> HotspotRegionInfo:
     )
 
 
+def has_loop_entries(dot_discopop_path: str) -> bool:
+    """Whether the hotspot data tells how often the loops were entered (data of older versions does not)."""
+    return any(is_loop_with_entries(region) for region in load_detailed_hotspots(dot_discopop_path))
+
+
+def is_loop_with_entries(region: HotspotRegionInfo) -> bool:
+    return (
+        region.node_type == HotspotNodeType.LOOP
+        and len(region.runs) > 0
+        and len(region.entries) == len(region.runs)
+        and None not in region.entries
+    )
+
+
 def hotspots_are_degenerate(regions: Sequence[HotspotRegionInfo]) -> bool:
     """True if the scaling ratio carries no information.
 

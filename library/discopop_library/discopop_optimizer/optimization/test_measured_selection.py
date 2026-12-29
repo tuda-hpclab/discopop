@@ -114,6 +114,43 @@ def test_without_entries_the_performance_models_are_compared(
     assert "Measure again" in output and "Greedy searching function" in output
 
 
+def test_data_of_an_older_version_holds_no_entries_at_all(
+    explored_program: Path, optimize: Optimize, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_hotspots(explored_program, [1.0, 10.0], {19: [(0.5, 1), (5.0, 1)]})
+    path = explored_program / "hotspot_detection" / "Hotspots.json"
+    data = json.loads(path.read_text())
+    for region in data["code_regions"]:
+        del region["entries"]
+    path.write_text(json.dumps(data))
+    (explored_program / "optimizer").mkdir()
+    (explored_program / "optimizer" / "selection.json").write_text("of an earlier run")
+
+    optimize(explored_program, optimization_level=1)
+
+    assert "Measure again" in capsys.readouterr().out
+    assert not (explored_program / "optimizer" / "selection.json").exists()
+
+
+def test_the_rated_loops_are_written_to_a_file(explored_program: Path, optimize: Optimize) -> None:
+    """The loop in line 6 excludes the one in line 7, the reduction does not pay off."""
+    _write_hotspots(explored_program, [10.0], {6: [(6.0, 1)], 7: [(3.0, 8)], 13: [(0.1, 1000000)], 19: [(2.0, 1)]})
+
+    experiment = optimize(explored_program, optimization_level=1)
+
+    selection = json.loads((explored_program / "optimizer" / "selection.json").read_text())
+    loops = {(loop["loop"], loop["selected"], *loop["excluded_by"]) for loop in selection["loops"]}
+    assert ("code.cpp:6 do_all", True) in loops and ("code.cpp:19 do_all", True) in loops
+    assert ("code.cpp:7 do_all", False, "code.cpp:6 do_all") in loops
+    assert ("code.cpp:13 reduction", False) in loops
+    shares = [loop["saved_share"] for loop in selection["loops"]]
+    assert shares == sorted(shares, reverse=True) and shares[-1] < 0 < shares[0] < 1
+    # the ids are those of the patches
+    output: Any = experiment.detection_result.patterns.optimizer_output[-1]
+    applied = {pattern["pattern_id"] for pattern in output.applied_patterns}
+    assert {loop["suggestion"] for loop in selection["loops"] if loop["selected"]} == applied
+
+
 def test_the_best_combination_is_found() -> None:
     """An outer loop has to save more than its inner loops together. Compared with all combinations."""
     conflicts = {1: {2, 3}, 2: {1}, 3: {1}}

@@ -10,6 +10,7 @@ import cProfile
 import os.path
 import pstats
 import warnings
+from pathlib import Path
 
 import jsonpickle  # type: ignore
 
@@ -39,6 +40,7 @@ from discopop_library.discopop_optimizer.optimization.evaluate_all_decision_comb
 from discopop_library.discopop_optimizer.optimization.evolutionary_algorithm import perform_evolutionary_search
 from discopop_library.discopop_optimizer.optimization.greedy import get_optimizer_output_pattern, greedy_search
 from discopop_library.discopop_optimizer.optimization.measured_selection import (
+    SELECTION_FILE,
     load_measurements,
     select_by_measurements,
 )
@@ -85,6 +87,8 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     setup_optimizer(os.getcwd())
 
     optimizer_dir = os.path.join(os.getcwd(), "optimizer")
+    # never leave the selection of an earlier run
+    Path(optimizer_dir, SELECTION_FILE).unlink(missing_ok=True)
     explorer_dir = os.path.join(os.getcwd(), "explorer")
     profiler_dir = os.path.join(os.getcwd(), "profiler")
     pattern_file_path = os.path.join(explorer_dir, "patterns.json")
@@ -258,7 +262,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         if arguments.optimization_level == 1:
             measurements = load_measurements(os.getcwd())
             if measurements is not None:
-                configuration = select_by_measurements(evaluator, measurements)
+                configuration = select_by_measurements(evaluator, measurements, optimizer_dir)
                 best_configuration = get_optimizer_output_pattern(
                     configuration, evaluator.evaluate(configuration)[1], optimizer_dir, experiment
                 )

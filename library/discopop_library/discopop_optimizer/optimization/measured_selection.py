@@ -15,14 +15,20 @@ and a run counts the more, the longer it takes.
 The result is meant to rank the combinations relative to the sequential program, not to predict execution times.
 """
 
+import json
 import logging
+import os
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Optional, Set, Tuple, cast
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, cast
 
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
-from discopop_library.HostpotLoader.detailed_hotspot_loader import HotspotRegionInfo, load_detailed_hotspots
+from discopop_library.HostpotLoader.detailed_hotspot_loader import (
+    HotspotRegionInfo,
+    is_loop_with_entries,
+    load_detailed_hotspots,
+)
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
@@ -30,6 +36,9 @@ from discopop_library.discopop_optimizer.utilities.MOGUtilities import apply_opt
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
 
 logger = logging.getLogger("Optimizer")
+
+# in the directory "optimizer": the rated loops, for the GUI (ProjectManager/services/optimizer_selection.py)
+SELECTION_FILE = "selection.json"
 
 
 @dataclass
@@ -64,7 +73,7 @@ def load_measurements(dot_discopop: str) -> Optional[Measurements]:
         return None
     loops: Dict[Tuple[int, int], Dict[int, Tuple[float, int]]] = dict()
     for region in regions:
-        if region.node_type == HotspotNodeType.LOOP and region.runs and None not in region.entries:
+        if is_loop_with_entries(region):
             loops[(region.file_id, region.start_line)] = _by_run(region)
     if not loops:
         return None
@@ -75,8 +84,8 @@ def _by_run(region: HotspotRegionInfo) -> Dict[int, Tuple[float, int]]:
     return {run: (time, cast(int, entries)) for run, time, entries in zip(region.runs, region.runtimes, region.entries)}
 
 
-def select_by_measurements(evaluator: SymbolicEvaluator, measurements: Measurements) -> List[int]:
-    """Returns the configuration with the largest savings."""
+def select_by_measurements(evaluator: SymbolicEvaluator, measurements: Measurements, optimizer_dir: str) -> List[int]:
+    """Returns the configuration with the largest savings, and writes the rated loops to SELECTION_FILE."""
     slowdown = evaluator.experiment.get_system().get_hotspot_slowdown()
     program = {run: time / slowdown for run, time in measurements.program.items()}
     print(
@@ -87,12 +96,14 @@ def select_by_measurements(evaluator: SymbolicEvaluator, measurements: Measureme
     )
     candidates, unrated = _get_candidates(evaluator, measurements, slowdown)
     worthwhile = {c.option: c for c in candidates if c.total > 0}
+    conflicts = _get_conflicts(evaluator, list(worthwhile.values()))
     selected = _find_best_combination(
-        {option: _get_rank(candidate) for option, candidate in worthwhile.items()},
-        _get_conflicts(evaluator, list(worthwhile.values())),
+        {option: _get_rank(candidate) for option, candidate in worthwhile.items()}, conflicts
     )
     selected = _ensure_validity(evaluator, sorted(selected, key=lambda option: -worthwhile[option].total))
     _print_savings(candidates, set(selected), unrated, program)
+    with open(os.path.join(optimizer_dir, SELECTION_FILE), "w") as f:
+        json.dump(_describe(evaluator, candidates, set(selected), conflicts, unrated, program), f, indent=4)
     return apply_options(evaluator.experiment.optimization_graph, evaluator.sequential, selected)
 
 
@@ -222,6 +233,31 @@ def _ensure_validity(evaluator: SymbolicEvaluator, options: List[int]) -> List[i
         else:
             logger.warning("Not combinable with the other selected loops: " + str(option))
     return kept
+
+
+def _describe(
+    evaluator: SymbolicEvaluator,
+    candidates: List[Candidate],
+    selected: Set[int],
+    conflicts: Dict[int, Set[int]],
+    unrated: List[str],
+    program: Dict[int, float],
+) -> Dict[str, Any]:
+    """The rated loops, the most beneficial first. excluded_by: the selected loops which can not be combined with a loop
+    that would save time as well."""
+    total = sum(program.values())
+    labels = {candidate.option: candidate.label for candidate in candidates}
+    loops = [
+        {
+            "suggestion": evaluator.experiment.node_id_to_suggestion_dict[candidate.option],
+            "loop": candidate.label,
+            "selected": candidate.option in selected,
+            "saved_share": candidate.total / total,
+            "excluded_by": sorted(labels[o] for o in conflicts.get(candidate.option, set()) & selected),
+        }
+        for candidate in sorted(candidates, key=lambda c: (-c.total, c.option))
+    ]
+    return {"loops": loops, "not_considered": list(dict.fromkeys(unrated))}
 
 
 def _print_savings(
