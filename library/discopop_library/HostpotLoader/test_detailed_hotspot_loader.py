@@ -58,6 +58,14 @@ class TestDetailedHotspotLoader(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual([], load_detailed_hotspots(tmp))
 
+    def test_the_entry_counts_are_loaded_and_missing_in_older_results(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            counted = {**_region(1, "YES", [1.0, 4.0]), "entries": [40, None], "runs": [0, 2]}
+            _write(tmp, [counted, _region(2, "NO", [1.0])])
+            new, old = load_detailed_hotspots(tmp)
+            self.assertEqual(([40, None], [0, 2]), (new.entries, new.runs))
+            self.assertEqual(([], []), (old.entries, old.runs))
+
     def test_every_field_survives_the_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _write(tmp, [_region(1, "YES", [1.0, 4.0])])

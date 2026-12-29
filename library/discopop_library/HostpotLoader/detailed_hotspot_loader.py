@@ -23,7 +23,7 @@ the GUI's merge bookkeeping into every consumer.
 import json
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType, get_HotspotNodeType_from_string
 from discopop_library.HostpotLoader.HotspotType import HotspotType, get_HotspotType_from_string
@@ -50,6 +50,10 @@ class HotspotRegionInfo:
     ratio: float = NEUTRAL_RATIO
     top_avr: bool = False
     top_ratio: bool = False
+    # parallel to ``runtimes``: how often the region was entered (None: unknown) and the number of the run. Both are
+    # empty for results of older versions; regions that did not run in every run have fewer elements than others.
+    entries: List[Optional[int]] = field(default_factory=list)
+    runs: List[int] = field(default_factory=list)
 
 
 def hotspots_json_path(dot_discopop_path: str) -> str:
@@ -98,6 +102,8 @@ def __parse_region(entry: Dict[str, Any]) -> HotspotRegionInfo:
         ratio=float(entry.get("ratio", NEUTRAL_RATIO)),
         top_avr=bool(entry.get("topAvr", False)),
         top_ratio=bool(entry.get("topRatio", False)),
+        entries=[None if count is None else int(count) for count in entry.get("entries", [])],
+        runs=[int(run) for run in entry.get("runs", [])],
     )
 
 

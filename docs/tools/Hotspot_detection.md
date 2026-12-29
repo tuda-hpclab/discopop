@@ -54,7 +54,7 @@ Run the instrumented program with different inputs, ideally with different probl
 ./a.out <input 2>
 ```
 
-Every run adds a file `hotspot_result_<N>.txt` to `.discopop/hotspot_detection/private/`. With a single run, every ratio is constant and the classification only reflects the average runtime.
+Every run adds a file `hotspot_result_<N>.txt` to `.discopop/hotspot_detection/private/`. Each line holds the id of a code region, its time in seconds and how often it was entered (`<id> <seconds> <entries>`). With a single run, every ratio is constant and the classification only reflects the average runtime.
 
 ### 3. Analyze
 Run the analyzer inside the `.discopop` directory:
@@ -90,6 +90,8 @@ The analyzer is not part of the project manager. The *Hotspot Detection* tab of 
     "lineNum": 20,
     "name": "",
     "runtimes": [0.000256, 0.000254],
+    "entries": [1, 1],
+    "runs": [0, 1],
     "level": 0,
     "hot": true,
     "hotness": "MAYBE",
@@ -109,7 +111,9 @@ The analyzer is not part of the project manager. The *Hotspot Detection* tab of 
 | `csid` | Id of the code region (unique within one build) |
 | `typ` | `LOOP` or `FUNCTION` |
 | `fid`, `lineNum`, `name` | File id (see [File mapping](../data/Filemapping.md)), line and, for functions, name |
-| `runtimes` | Time in seconds of the region in each run |
+| `runtimes` | Time in seconds of the region in each run in which it was executed |
+| `entries` | How often the region was entered in each of these runs. Like the time, only the outermost entry of a recursion counts. `null`: unknown (measured with an older version, or a region whose end was not recorded) |
+| `runs` | Number of the run each element of `runtimes` and `entries` belongs to, counted from 0 in the order of the analyzed runs |
 | `avr`, `sum`, `minVal`, `maxVal` | Average, sum, minimum and maximum of `runtimes` |
 | `ratio` | `1 / (minVal / maxVal + 1)`: 0.5 if all runs take equally long, towards 1 when the runtime varies strongly |
 | `topAvr`, `topRatio` | The region is at or above the middle value of all regions by average runtime (A) / by ratio (B) |

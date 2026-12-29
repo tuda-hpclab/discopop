@@ -72,6 +72,9 @@ class cs:
         self.lineNum = 0  # line number
         self.name = ""  # only for functions: name of function
         self.runtimes: List[float] = []
+        # parallel to runtimes: entries of the region (None: unknown) and number of the analyzed result file
+        self.entries: List[Optional[int]] = []
+        self.runs: List[int] = []
         self.level = 0
         self.hot = True
         self.hotness = "MAYBE"  # possible: YES, NO, MAYBE
@@ -88,8 +91,10 @@ class cs:
     def toJSON(self) -> str:
         return json.dumps(self.__dict__, indent=4)
 
-    def addData(self, runtime: float) -> None:
+    def addData(self, runtime: float, entries: Optional[int], run: int) -> None:
         self.runtimes.append(runtime)
+        self.entries.append(entries)
+        self.runs.append(run)
 
     def addInfo(self, tp: str, linN: int, filN: int, namN: str) -> None:
         self.typ = tp
@@ -250,7 +255,7 @@ def run(arguments: HotspotAnalyzerArguments) -> None:
                 temp.append(word)
             temp_cs = cs_index.get(int(temp[0]))
             if temp_cs:
-                temp_cs.addData(float(temp[1]))
+                temp_cs.addData(float(temp[1]), int(temp[2]) if len(temp) > 2 else None, result_num - 1)
         data_file.close()
 
     print("Done.")

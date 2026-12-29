@@ -18,7 +18,7 @@ import pytest
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.plots import hotspot_data
 from discopop_library.ProjectManager.plots.hotspot_data import MeasurementLog, MeasurementRun
-from discopop_library.ProjectManager.services import hotspot_session
+from discopop_library.ProjectManager.services import hotspot_import, hotspot_session
 from discopop_library.ProjectManager.services.hotspot_session import HOTSPOT_ANALYZER, HotspotSession
 from discopop_library.ProjectManager.services.jobs import WorkContext, WorkEvent, WorkOutput
 
@@ -78,7 +78,9 @@ def test_the_request_is_a_private_copy_with_the_timeouts(tmp_path: Path) -> None
 def test_the_log_round_trips_and_a_missing_one_is_empty(tmp_path: Path) -> None:
     session = make_session(tmp_path)
     assert session.load_log() == MeasurementLog()
-    log = MeasurementLog(compile_script="/x/compile.sh", runs=[MeasurementRun(0, "c", "t", 1.0, 0, {"k": 1.0})])
+    log = MeasurementLog(
+        compile_script="/x/compile.sh", runs=[MeasurementRun(0, "c", "t", 1.0, 0, {"k": 1.0}, {"k": 7})]
+    )
     session.save_log(log)
     assert session.load_log() == log
 
@@ -86,9 +88,48 @@ def test_the_log_round_trips_and_a_missing_one_is_empty(tmp_path: Path) -> None:
 def test_a_run_resolves_to_region_keys_and_drops_idle_regions(tmp_path: Path) -> None:
     session = make_session(tmp_path)
     keys = {1: hotspot_data.RegionKey("/p/a.cpp", 3, hotspot_data.KIND_LOOP)}
-    (tmp_path / "hotspot_result_4.txt").write_text("1 2.5\n2 1.0\n3 0\n")
-    assert session.resolve_run_regions(str(tmp_path), 4, keys) == {keys[1].serialize(): 2.5}
-    assert session.resolve_run_regions(str(tmp_path), 5, keys) == {}
+    (tmp_path / "hotspot_result_4.txt").write_text("1 2.5 40\n2 1.0 3\n3 0 0\n")
+    assert session.resolve_run_regions(str(tmp_path), 4, keys) == (
+        {keys[1].serialize(): 2.5},
+        {keys[1].serialize(): 40},
+    )
+    assert session.resolve_run_regions(str(tmp_path), 5, keys) == ({}, {})
+
+
+def test_the_entry_counts_reach_the_analyzer_input_through_import_and_log(tmp_path: Path) -> None:
+    """A run of a build is imported, logged, loaded again and merged with a run of an older version without counts."""
+    session = make_session(tmp_path)
+    root, dot = Path(session.arguments.project_root), Path(session.arguments.dot_dp)
+    tree = tmp_path / "tree"
+    run_private = tree / "run" / "hotspot_detection" / "private"
+    run_private.mkdir(parents=True)
+    (tree / "run" / "FileMapping.txt").write_text(f"1\t{tree}/a.cpp\n")
+    (run_private / "cs_id.txt").write_text("1 func 1 1 main\n2 loop 3 1\n3 loop 9 1\n")
+    # the loop in line 9 is left without its end: no count
+    (run_private / "hotspot_result_0.txt").write_text("1 2.500000 1\n2 1.500000 40\n3 0.500000\n")
+
+    log = MeasurementLog()
+    for item in hotspot_import.import_run(str(root), str(dot), str(tree), str(tree / "run")):
+        log.runs.append(MeasurementRun(item.index, "c", "t", 1.0, 0, item.regions, item.entries))
+    session.save_log(log)
+    private = Path(hotspot_data.private_dir(str(dot)))
+    assert (private / "hotspot_result_0.txt").read_text() == "1 2.500000000 1\n2 1.500000000 40\n3 0.500000000\n"
+    (private / "hotspot_result_1.txt").write_text("1 9.0\n2 8.0\n")
+
+    merged = tmp_path / "merged"
+    mapping = hotspot_data.parse_file_mapping((dot / "FileMapping.txt").read_text())
+    hotspot_data.write_merged_analysis_input(session.runs_for_analysis(), mapping, str(merged))
+    ids = {
+        key.line: csid
+        for csid, key in hotspot_data.resolve_keys(
+            hotspot_data.parse_cs_id((merged / "cs_id.txt").read_text()), mapping
+        ).items()
+    }
+    first = hotspot_data.parse_hotspot_entries((merged / "hotspot_result_0.txt").read_text())
+    assert first == {ids[1]: 1, ids[3]: 40}
+    second = (merged / "hotspot_result_1.txt").read_text()
+    assert hotspot_data.parse_hotspot_entries(second) == {}
+    assert hotspot_data.parse_hotspot_result(second) == {ids[1]: 9.0, ids[3]: 8.0}
 
 
 def test_without_settings_nothing_runs(tmp_path: Path) -> None:
