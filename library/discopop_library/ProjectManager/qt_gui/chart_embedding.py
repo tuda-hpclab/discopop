@@ -10,9 +10,9 @@
 
 from typing import Any, Optional, Tuple, cast
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSize
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QToolTip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QToolTip, QVBoxLayout, QWidget
 
 from discopop_library.ProjectManager.plots import interaction
 from discopop_library.ProjectManager.qt_gui import widgets
@@ -25,6 +25,7 @@ CHART_SPINE = "#b4b8be"
 CHART_LABEL = "#3c4048"
 CHART_TICK = "#5f6368"
 TOOLBAR_ICON_PX = 18
+_MIN_VISIBLE_PX = 120  # of a scrollable chart
 
 
 def create_canvas(
@@ -57,6 +58,32 @@ def create_canvas(
         layout.addWidget(nav)
     interaction.install_tooltip_presenter(canvas, _show_tooltip)
     return widget, figure, canvas, nav
+
+
+class ScrollableChart(QScrollArea):
+    """Shows a chart in full size if there is room for it, otherwise a part of it with scroll bars."""
+
+    def __init__(self, chart: QWidget, canvas: Any) -> None:
+        super().__init__()
+        self._canvas = canvas
+        self._chart = chart
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        # takes the room the other widgets leave
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.setMinimumHeight(_MIN_VISIBLE_PX)
+        self.setWidget(chart)
+        canvas.installEventFilter(self)
+
+    def set_needed_size(self, width: int, height: int) -> None:
+        self._chart.setMinimumSize(width, height)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._canvas and event.type() == QEvent.Type.Wheel:
+            # matplotlib's canvas keeps the wheel for itself
+            QCoreApplication.sendEvent(self.viewport(), event)
+            return True
+        return super().eventFilter(watched, event)
 
 
 def _show_tooltip(text: Optional[str]) -> None:

@@ -19,26 +19,28 @@ def _texts(axes: Any) -> List[str]:
 
 
 def test_the_selected_loops_come_first_and_the_rest_is_cut() -> None:
-    loops = [RatedLoop(str(i), f"a.cpp:{i} do_all", i in (3, 30), 0.5 - i / 50, ()) for i in range(40)]
+    loops = [RatedLoop(str(i), f"a.cpp:{i} do_all", i in (3, 30), 0.5 - i / 100, ()) for i in range(80)]
     shown = selection_chart.shown_loops(loops)
     assert [loop.suggestion for loop in shown[:3]] == ["3", "30", "0"] and len(shown) == selection_chart.MAX_LOOPS
     figure: Any = Figure()
     selection_chart.render(figure, Selection(tuple(loops), (), ("3", "30")), [])
     [axes] = figure.axes
-    assert "(15 of 40 loops)" in axes.get_title(loc="left") and axes.get_legend() is not None
+    assert "(60 of 80 loops)" in axes.get_title(loc="left")
+    few = Selection(tuple(loops[:2]), (), ())
+    assert selection_chart.needed_height(few, []) < selection_chart.needed_height(Selection(tuple(loops), (), ()), [])
 
 
 def test_the_measured_speedups_are_shown_next_to_the_prediction() -> None:
     loops = (RatedLoop("1", "a.cpp:1 do_all", True, 0.4, ()), RatedLoop("2", "a.cpp:2 do_all", False, -20.0, ()))
     measurements = [
-        SelectionMeasurement("large", "valid", 10.0, 5.0, True),
-        SelectionMeasurement("small", "valid", 1.0, 2.0, True),
-        SelectionMeasurement("wrong", "invalid", 1.0, 0.1, True),
+        SelectionMeasurement("large", "valid", 10.0, 5.0),
+        SelectionMeasurement("small", "valid", 1.0, 2.0),
+        SelectionMeasurement("wrong", "invalid", 1.0, 0.1),
     ]
     figure: Any = Figure()
     selection_chart.render(figure, Selection(loops, (), ("1",)), measurements)
-    prediction, validation = figure.axes
+    prediction, measured = figure.axes
     # a loop which gets much slower does not hide the others, the label tells the value
     assert min(bar.get_width() for bar in prediction.patches) == -100 and "-2000%" in _texts(prediction)
-    assert [bar.get_width() for bar in validation.patches] == [2.0, 0.5, 0.0]
-    assert _texts(validation)[:3] == ["2.00x", "0.50x", "wrong output"]
+    assert [bar.get_width() for bar in measured.patches] == [2.0, 0.5, 0.0]
+    assert _texts(measured)[:3] == ["2.00x", "0.50x", "wrong output"]

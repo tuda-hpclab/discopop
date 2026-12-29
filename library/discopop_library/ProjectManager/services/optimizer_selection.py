@@ -80,8 +80,6 @@ class SelectionMeasurement:
     status: str  # VALID or a key of FAILURES
     sequential: float  # seconds
     parallel: float
-    # whether the configuration has a validate.sh: otherwise only the return code was checked
-    output_checked: bool
 
     @property
     def speedup(self) -> float:
@@ -97,7 +95,7 @@ class SelectionMeasurement:
         text = f"sequential {self.sequential:.3g} s → {self.parallel:.3g} s ({self.speedup:.2f}x)"
         if not self.is_good:
             text += ", not faster"
-        return text + (", output correct" if self.output_checked else ", output not checked (no validate.sh)")
+        return text
 
 
 def _selection_path(dot_dp: str) -> str:
@@ -209,9 +207,7 @@ def store_measurement(dot_dp: str, measurement: SelectionMeasurement) -> None:
     write_json_atomically(_measurements_path(dot_dp), entries)
 
 
-def get_measurement(
-    progress: ProgressModel, configuration: str, project_config_dir: str
-) -> Optional[SelectionMeasurement]:
+def get_measurement(progress: ProgressModel, configuration: str) -> Optional[SelectionMeasurement]:
     """What a run of the autotuner with a fixed combination measured, None if it did not get that far."""
     sequential = [m for m in progress.measurements if not m.suggestions]
     selected = [m for m in progress.measurements if m.suggestions]
@@ -222,7 +218,6 @@ def get_measurement(
         selected[-1].status,
         float(sequential[0].runtime or 0),
         float(selected[-1].runtime or 0),
-        os.path.exists(os.path.join(project_config_dir, configuration, "validate.sh")),
     )
 
 

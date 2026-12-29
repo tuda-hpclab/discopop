@@ -84,7 +84,7 @@ def test_autotuner_options() -> None:
     assert evaluate[-2:] == ["-s", "2,3"]
     assert "--search-space" not in evaluate
     exact = autotuner_command(_autotuner(mode="evaluate", evaluate_ids=("2",), exact_combination=True), "d", "py")
-    assert exact[-3:] == ["-s", "2", "--skip-removal-pass"]
+    assert exact[-4:] == ["-s", "2", "--skip-removal-pass", "--skip-validation"]
     # nothing selected to evaluate: the search algorithm runs instead
     assert "-s" not in autotuner_command(_autotuner(mode="evaluate"), "d", "py")
 

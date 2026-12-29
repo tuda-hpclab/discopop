@@ -429,7 +429,7 @@ class CodeConfiguration(object):
         # first; that build happens here, after the timed run, so it can never
         # affect the measured runtime.
         result_valid = result_returncode == 0
-        if result_valid:
+        if result_valid and not arguments.skip_validation:
             if os.path.exists(os.path.join(config_path, "validate.sh")):
                 self.on_state("validating")
             validation = run_validation_phase(

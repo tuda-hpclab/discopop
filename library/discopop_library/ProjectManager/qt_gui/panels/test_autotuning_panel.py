@@ -835,8 +835,8 @@ def find(
         fixture.panel.find_button.click()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
         assert requests == []  # a prediction measures nothing
-        if fixture.panel.optimizer_section.validate_button.isEnabled():
-            fixture.panel.optimizer_section.validate_button.click()
+        if fixture.panel.optimizer_section.measure_button.isEnabled():
+            fixture.panel.optimizer_section.measure_button.click()
             qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     return requests
 
@@ -851,7 +851,7 @@ def test_the_search_is_hidden_until_the_user_asks_for_it(fixture: Fixture) -> No
     assert [panel.views.isTabVisible(index) for index in range(4)] == [True, True, False, False]
     assert panel.find_button.isVisible() and not panel.run_button.isVisible()
     assert not panel.splitter.settings_visible()
-    assert not section.apply_button.isEnabled() and not section.validate_button.isEnabled()
+    assert not section.apply_button.isEnabled() and not section.measure_button.isEnabled()
     QApplication.processEvents()
     for label in (section.predict_label, section.measure_label):
         assert label.height() >= label.heightForWidth(label.width())  # not cut off
@@ -884,13 +884,13 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     assert (request.algorithm, request.time_budget_s, request.repetitions) == ("0", 0.0, 4)
     section = panel.optimizer_section
     assert section.predict_label.text() == "1 of 3 rated loops selected, saving 40% compared to sequential execution"
-    assert section.measure_label.text() == "tiny: sequential 10 s → 5 s (2.00x), output not checked (no validate.sh)"
+    assert section.measure_label.text() == "tiny: sequential 10 s → 5 s (2.00x)"
     assert [section.table.model().index(row, 3).data() for row in range(3)] == [
         "selected",
         "excluded by a.cpp:3 do_all",
         "does not pay off",
     ]
-    assert panel.header.chip.text() == "Selection validated: 2.00x" and section.banner.isHidden()
+    assert panel.header.chip.text() == "Selection measured: 2.00x" and section.banner.isHidden()
     assert not panel.autotuning_shown() and not panel.find_button.is_running() and panel.run_button.isEnabled()
     assert fixture.events == [AutotuningFinished()]
     section.apply_button.click()
@@ -953,8 +953,8 @@ def test_the_other_inputs_are_measured_on_request(fixture: Fixture, qtbot: QtBot
     requests = find(fixture, qtbot, [rated(3)], {"tiny": 5.0, "small": 11.0})
 
     assert [request.configuration for request in requests] == ["small", "tiny"]
-    assert "small: sequential 10 s → 11 s (0.91x), not faster, output" in section.measure_label.text()
-    assert fixture.panel.header.chip.text() == "Selection validated: 2.00x, 0.91x"
+    assert "small: sequential 10 s → 11 s (0.91x), not faster" in section.measure_label.text()
+    assert fixture.panel.header.chip.text() == "Selection measured: 2.00x, 0.91x"
 
 
 def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
@@ -1001,8 +1001,8 @@ def test_an_unmeasured_or_outdated_selection(
     # as after a stop between the two steps
     (fixture.dot_dp / "optimizer" / "selection_measurements.json").unlink()
     panel.project_state.publish(PatternsChanged())
-    assert panel.header.chip.text() == "Selection predicted, not validated"
-    assert section.validate_button.objectName() == widgets.VARIANT_PRIMARY
+    assert panel.header.chip.text() == "Selection predicted, not measured"
+    assert section.measure_button.objectName() == widgets.VARIANT_PRIMARY
     applied: List[Any] = []
     panel._apply_selection = applied.append
     dialog_answers.answer("ask_yes_no", False)
@@ -1016,7 +1016,7 @@ def test_an_unmeasured_or_outdated_selection(
     assert "Out of date" in section.predict_label.text() and not section.apply_button.isEnabled()
 
 
-def test_the_settings_of_the_validation_open_next_to_the_prediction(
+def test_the_settings_of_the_measurement_open_next_to_the_prediction(
     fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder
 ) -> None:
     add_patches(fixture, "3")
@@ -1025,43 +1025,43 @@ def test_the_settings_of_the_validation_open_next_to_the_prediction(
     find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
     panel.show()
     panel.threads.setCurrentText("4")
-    assert section.run_label.text() == "Validated on this computer, 4 threads, 3 runs per program"
+    assert (
+        section.run_label.text()
+        == "Measured on this computer, 4 threads, 3 runs per program; the output is not checked"
+    )
     section.settings_button.click()
     # without the settings of the search
     assert panel.threads.isVisible() and panel.execution_section.isVisible()
     assert not panel.algorithm_combo.isVisible() and not panel.execution_section.local_workers.isVisible()
     panel.repetitions.setValue(5)
-    assert section.run_label.text().endswith("4 threads, 5 runs per program")
+    assert section.run_label.text().endswith("4 threads, 5 runs per program; the output is not checked")
     section.settings_button.click()
     assert not panel.threads.isVisible()
 
     # a missing setting is shown right there
     panel.execution_section.cluster_radio.click()
     assert "a cluster (none selected)" in section.run_label.text()
-    panel.validate_selection()
+    panel.measure_selection()
     assert dialog_answers.titles("show_error") == ["No Cluster Selected"]
     assert panel.execution_section.isVisible() and not panel.autotuning_shown() and not panel.running
 
 
-@pytest.mark.parametrize("runtime, previous_speedup, kept", [(5.0, 3.0, "7"), (5.0, 1.5, "3"), (11.0, 0.9, "7")])
-def test_the_result_of_a_better_search_is_kept(
-    fixture: Fixture, qtbot: QtBot, runtime: float, previous_speedup: float, kept: str
-) -> None:
+def test_the_result_of_an_earlier_search_is_kept(fixture: Fixture, qtbot: QtBot) -> None:
     add_patches(fixture, "3", "7")
     add_hotspots(fixture, "tiny")
     results = fixture.dot_dp / "auto_tuner" / "results.json"
     results.parent.mkdir(exist_ok=True)
-    results.write_text(json.dumps({"tiny": {"applied_suggestions": ["7"], "speedup": previous_speedup}}))
+    results.write_text(json.dumps({"tiny": {"applied_suggestions": ["7"], "speedup": 1.5}}))
     original = AutotuningPanel._launch_tuner
 
     def launch(panel: AutotuningPanel, *arguments: Any) -> None:
-        results.write_text(json.dumps({"tiny": {"applied_suggestions": ["3"], "speedup": 10 / runtime}}))
+        results.write_text(json.dumps({"tiny": {"applied_suggestions": ["3"], "speedup": 2.0}}))
         original(panel, *arguments)
 
     with mock.patch.object(AutotuningPanel, "_launch_tuner", launch):
-        find(fixture, qtbot, [rated(3)], {"tiny": runtime})
+        find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
 
-    assert json.loads(results.read_text())["tiny"]["applied_suggestions"] == [kept]
+    assert json.loads(results.read_text())["tiny"]["applied_suggestions"] == ["7"]
 
 
 def test_the_optimizer_predicts_for_the_threads_of_the_measurement(fixture: Fixture, qtbot: QtBot) -> None:
@@ -1087,15 +1087,15 @@ def test_the_optimizer_predicts_for_the_threads_of_the_measurement(fixture: Fixt
     assert systems == ["optimizer/system_configuration.json", "optimizer/system_configuration_4_threads.json"]
 
 
-def test_a_validation_that_could_not_run_keeps_the_selection(fixture: Fixture, qtbot: QtBot) -> None:
+def test_a_measurement_that_could_not_run_keeps_the_selection(fixture: Fixture, qtbot: QtBot) -> None:
     add_patches(fixture, "3")
     add_hotspots(fixture, "tiny")
     find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
     panel, section = fixture.panel, fixture.panel.optimizer_section
     with mock.patch.object(autotuning_panel, "autotuner_command", lambda *_arguments: program("print('refused')")):
-        section.validate_button.click()
+        section.measure_button.click()
         qtbot.waitUntil(lambda: not panel.running, timeout=20000)
-    assert panel.header.chip.text() == "Validation failed" and "patches were refused" in section.banner.text()
-    assert section.validate_button.isEnabled() and section.selection is not None and section.measurements == []
+    assert panel.header.chip.text() == "Measurement failed" and "patches were refused" in section.banner.text()
+    assert section.measure_button.isEnabled() and section.selection is not None and section.measurements == []
     # more measurements would fail as well
     assert section.continue_button.objectName() != widgets.VARIANT_PRIMARY

@@ -25,6 +25,7 @@ from discopop_library.ProjectManager.configurations.builds import ROLE_VALIDATE,
 from discopop_library.ProjectManager.configurations.project_environment import stale_directories_message
 from discopop_library.ProjectManager.plots import hotspot_data
 from discopop_library.ProjectManager.services import callpath_pruning, openmp_handling
+from discopop_library.ProjectManager.services.optimizer_selection import is_good, read_measurements
 from discopop_library.ProjectManager.services.source_changes import changed_after
 from discopop_library.ProjectManager.services.autotuner_results import autotuner_results_exist
 from discopop_library.ProjectManager.services.explorer_state import (
@@ -347,7 +348,7 @@ def _autotuning_status(arguments: ProjectManagerArguments) -> StageStatus:
         return StageStatus(StageState.LOCKED, "needs profiling data")
     if not has_patches(dot_dp):
         return StageStatus(StageState.LOCKED, "needs suggestions")
-    if autotuner_results_exist(dot_dp):
+    if autotuner_results_exist(dot_dp) or is_good(list(read_measurements(dot_dp).values())):
         return StageStatus(StageState.DONE, "")
     return StageStatus(StageState.NOT_RUN, "")
 

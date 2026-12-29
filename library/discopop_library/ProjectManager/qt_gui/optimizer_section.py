@@ -12,12 +12,13 @@ Shows what ``services/optimizer_selection.py`` reads from the disk; the panel ru
 table.
 """
 
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple, cast
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QGridLayout,
     QHeaderView,
     QLabel,
     QPushButton,
@@ -37,9 +38,14 @@ from discopop_library.ProjectManager.services.optimizer_selection import Selecti
 COLUMNS = ("ID", "Loop", "Predicted saving", "Result")
 CONTINUE = "Continue with Autotuning"
 HIDE = "Hide Autotuning"
-VALIDATE = "Validate Using Measurement"
+MEASURE = "Measure Speedup"
+MEASURE_TIP = "Compares the run time of the sequential program and of the selection. The output is not checked."
+LEGEND = f'<span style="color:{selection_chart.SELECTED_COLOR}">■</span> selected&nbsp;&nbsp; ' + (
+    f'<span style="color:{selection_chart.OTHER_COLOR}">■</span> not selected'
+)
+_CHART_WIDTH_PX = 560  # narrower, the titles are cut
 NOT_PREDICTED = "Not run yet: the optimizer predicts the most beneficial loops from the hotspot data."
-NOT_MEASURED = "Not run yet: compares the selection with the sequential program."
+NOT_MEASURED = "Not run yet: compares the run time of the selection with the sequential program."
 NO_CHART = "Predict a selection to see which loops pay off."
 OUTDATED = "Out of date: the suggestions, the hotspot data or the sources changed since."
 NOTHING_SELECTED = "The optimizer expects none of the rated loops to pay off."
@@ -61,7 +67,7 @@ class OptimizerSection(QWidget):
         self,
         dot_dp: str,
         apply_selection: Callable[[], None],
-        validate: Callable[[], None],
+        measure: Callable[[], None],
         stop: Callable[[], None],
         toggle_autotuning: Callable[[], None],
         change_settings: Callable[[], None],
@@ -75,39 +81,51 @@ class OptimizerSection(QWidget):
 
         self.predict_label = QLabel()
         self.measure_label = QLabel()
-        for label in (self.predict_label, self.measure_label):
-            label.setWordWrap(True)
-            # a form gives only expanding fields the full width; a wrapped label asks for a narrow one
-            policy = label.sizePolicy()
-            policy.setHorizontalPolicy(QSizePolicy.Policy.Expanding)
-            label.setSizePolicy(policy)
+        self.predict_label.setWordWrap(True)
+        self.measure_label.setWordWrap(True)
         self.all_inputs_check = QCheckBox()
         self.all_inputs_check.setToolTip(
             "A selection which is good for large inputs can be slower for small ones. Every input takes further runs."
         )
         self.banner = widgets.WarningBanner()
         self.apply_button = widgets.create_button("Apply Selection", apply_selection)
-        self.validate_button = widgets.RunStopButton(VALIDATE, validate, stop)
+        self.measure_button = widgets.RunStopButton(MEASURE, measure, stop)
+        self.measure_button.setToolTip(MEASURE_TIP)
         self.continue_button = widgets.create_button(CONTINUE, toggle_autotuning)
         self.run_label = widgets.caption_label("")
         self.run_label.setWordWrap(False)
         self.settings_button = widgets.create_button("Change…", change_settings)
 
         steps = widgets.FormSection("Predicted Selection")
-        steps.add_row("Prediction:", self.predict_label, stretch_field=True)
-        steps.add_row("Validation:", self.measure_label, stretch_field=True)
-        # how it is validated; while a search is set up, its settings say that
-        self.validation_settings = QWidget()
+        # a grid: the rows of a form are too low for wrapped labels
+        rows = QGridLayout()
+        rows.setColumnStretch(1, 1)
+        rows.setHorizontalSpacing(12)
+        top_right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
+        rows.addWidget(QLabel("Prediction:"), 0, 0, top_right)
+        rows.addWidget(self.predict_label, 0, 1)
+        rows.addWidget(QLabel("Measurement:"), 1, 0, top_right)
+        rows.addWidget(self.measure_label, 1, 1)
+        # how it is measured; while a search is set up, its settings say that
+        self.measurement_settings = QWidget()
         run_row = widgets.hbox(self.run_label, self.settings_button, None, spacing=10)
-        self.validation_settings.setLayout(widgets.vbox(run_row, self.all_inputs_check))
-        steps.add_row("", self.validation_settings, stretch_field=True)
-        actions = widgets.hbox(self.apply_button, self.validate_button, self.continue_button, None)
-        steps.add_widget(actions)
+        self.measurement_settings.setLayout(widgets.vbox(run_row, self.all_inputs_check))
+        rows.addWidget(self.measurement_settings, 2, 1)
+        actions = widgets.hbox(self.apply_button, self.measure_button, self.continue_button, None)
+        steps_layout = cast(QVBoxLayout, steps.layout())
+        steps_layout.addLayout(rows)
+        steps_layout.addLayout(actions)
 
         canvas_widget, self.figure, self.canvas, _toolbar = chart_embedding.create_canvas(toolbar=False)
         self.chart = QStackedWidget()
         self.chart.addWidget(widgets.empty_state_label(NO_CHART))
-        self.chart.addWidget(canvas_widget)
+        self.chart_area = chart_embedding.ScrollableChart(canvas_widget, self.canvas)
+        chart_page = QWidget()
+        # above the scrolled part, so it stays visible
+        page_layout = widgets.vbox(widgets.caption_label(LEGEND), self.chart_area)
+        page_layout.setStretchFactor(self.chart_area, 1)
+        chart_page.setLayout(page_layout)
+        self.chart.addWidget(chart_page)
 
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(list(COLUMNS))
@@ -126,12 +144,14 @@ class OptimizerSection(QWidget):
         layout.setSpacing(widgets.CARD_SPACING)
         layout.addWidget(steps)
         layout.addWidget(self.banner)
+        # the chart below gives way, not the buttons
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self.set_autotuning_shown(False)
         self.banner.hide()
 
     def set_autotuning_shown(self, shown: bool) -> None:
         self.continue_button.setText(HIDE if shown else CONTINUE)
-        self.validation_settings.setVisible(not shown)
+        self.measurement_settings.setVisible(not shown)
 
     def other_configurations(self, configuration: Optional[str]) -> List[str]:
         """The other configurations to be measured: those with hotspot data, if the user wants it."""
@@ -146,7 +166,7 @@ class OptimizerSection(QWidget):
         """What a running step does. The results of an earlier run are not valid any more."""
         self.banner.hide()
         self.apply_button.setEnabled(False)
-        self.validate_button.setEnabled(False)
+        self.measure_button.setEnabled(False)
         label = self.predict_label if step == 1 else self.measure_label
         label.setText(text)
         widgets.set_label_color(label, widgets.STATUS_BUSY)
@@ -155,7 +175,7 @@ class OptimizerSection(QWidget):
         """Show what is on the disk; ``error``: why the last step ended early."""
         others = self._get_others(configuration)
         self.all_inputs_check.setVisible(bool(others))
-        self.all_inputs_check.setText("Also validate the other inputs with hotspot data: " + ", ".join(others))
+        self.all_inputs_check.setText("Also measure the other inputs with hotspot data: " + ", ".join(others))
         self.selection = service.read_selection(self._dot_dp)
         measurements = service.read_measurements(self._dot_dp).values() if self.selection else []
         self.measurements = sorted(measurements, key=lambda m: m.configuration != configuration)
@@ -170,10 +190,10 @@ class OptimizerSection(QWidget):
             self.banner.set_message(error_title if error else "No good selection found", problem)
         selected = self.selection is not None and bool(self.selection.suggestions) and not outdated
         self.apply_button.setEnabled(selected and all(m.status == service.VALID for m in self.measurements))
-        self.validate_button.setEnabled(selected)
+        self.measure_button.setEnabled(selected)
         # what to do next is the primary action
         self._set_primary(self.apply_button, self.verdict == GOOD)
-        self._set_primary(self.validate_button, selected and self.verdict == OPEN)
+        self._set_primary(self.measure_button, selected and self.verdict == OPEN)
         self._set_primary(self.continue_button, self.verdict == BAD and not error)
         self._draw_chart()
 
@@ -182,6 +202,9 @@ class OptimizerSection(QWidget):
             self.chart.setCurrentIndex(0)
             return
         selection_chart.render(self.figure, self.selection, self.measurements)
+        # two charts next to each other once it was measured
+        width = _CHART_WIDTH_PX * (5 if self.measurements else 3) // 3
+        self.chart_area.set_needed_size(width, selection_chart.needed_height(self.selection, self.measurements))
         chart_embedding.redraw(self.canvas)
         self.chart.setCurrentIndex(1)
 
@@ -255,7 +278,7 @@ class OptimizerSection(QWidget):
             return widgets.CHIP_WARN, "No good selection found"
         if self.verdict == GOOD:
             speedups = [f"{m.speedup:.2f}x" for m in self.measurements]
-            return widgets.CHIP_OK, "Selection validated: " + ", ".join(speedups)
+            return widgets.CHIP_OK, "Selection measured: " + ", ".join(speedups)
         if self.selection is not None and not service.is_outdated(self._dot_dp):
-            return widgets.CHIP_IDLE, "Selection predicted, not validated"
+            return widgets.CHIP_IDLE, "Selection predicted, not measured"
         return None

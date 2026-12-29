@@ -10,7 +10,7 @@
 its search and its console.
 
 "Predict Selection" runs the optimizer, which selects the most beneficial loops. The user applies the selection,
-validates it, i.e. compares it with the sequential program (``optimizer_section.py``), or continues with the search of
+measures its speedup over the sequential program (``optimizer_section.py``), or continues with the search of
 the autotuner, which measures many combinations; its settings and charts are hidden until then.
 """
 
@@ -163,7 +163,7 @@ def _set_state_text(label: QLabel, text: str, active: bool) -> None:
 
 @dataclass
 class _SelectionRun:
-    """The validation of the predicted selection."""
+    """The measurement of the predicted selection."""
 
     request: AutotunerRequest
     # still to be measured, one after the other
@@ -223,7 +223,7 @@ class AutotuningPanel(Panel):
         self.optimizer_section = OptimizerSection(
             arguments.dot_dp,
             self.apply_selection,
-            self.validate_selection,
+            self.measure_selection,
             self.stop,
             lambda: self.show_autotuning(not self.autotuning_shown()),
             lambda: self.splitter.set_settings_visible(not self.splitter.settings_visible()),
@@ -318,7 +318,7 @@ class AutotuningPanel(Panel):
             "Repetitions:",
             self.repetitions,
             "Runs per candidate; the median decides its rank. Above 1 multiplies the tuning time. A predicted "
-            f"selection is validated with at least {optimizer_selection.MIN_REPETITIONS} runs.",
+            f"selection is measured with at least {optimizer_selection.MIN_REPETITIONS} runs.",
         )
         layout.addWidget(self.execution_section)
         layout.addWidget(measurement)
@@ -336,7 +336,9 @@ class AutotuningPanel(Panel):
         else:
             count = f"{optimizer_selection.get_local_threads(threads)} threads"
         runs = max(self.repetitions.value(), optimizer_selection.MIN_REPETITIONS)
-        self.optimizer_section.run_label.setText(f"Validated on {place}, {count}, {runs} runs per program")
+        self.optimizer_section.run_label.setText(
+            f"Measured on {place}, {count}, {runs} runs per program; the output is not checked"
+        )
 
     def _build_settings(self) -> QWidget:
         self.hotspot_type_checks: Dict[str, QCheckBox] = {}
@@ -490,12 +492,16 @@ class AutotuningPanel(Panel):
         widgets.set_label_color(self.warning_label, mode_style.status_color(mode_style.NOT_APPLIED_STATUS))
         self.warning_label.hide()
 
-        canvas_widget, self.figure, self.canvas, _toolbar = chart_embedding.create_canvas()
+        canvas_widget, self.figure, self.canvas, toolbar = chart_embedding.create_canvas()
+        chart_area = chart_embedding.ScrollableChart(canvas_widget, self.canvas)
+        chart_area.set_needed_size(520, 260)
+        chart_page = QWidget()
+        chart_page.setLayout(widgets.vbox(chart_area, toolbar))  # the toolbar does not scroll
         # before the first event there is nothing to plot: a caption says what to do
         self.plot_empty_label = widgets.empty_state_label(NO_PLOT_TEXT)
         self.plot_stack = QStackedWidget()
         self.plot_stack.addWidget(self.plot_empty_label)
-        self.plot_stack.addWidget(canvas_widget)
+        self.plot_stack.addWidget(chart_page)
 
         plot_tab = QWidget()
         plot_layout = QVBoxLayout(plot_tab)
@@ -832,9 +838,9 @@ class AutotuningPanel(Panel):
         """Start the search of the autotuner."""
         self._run_if_possible(self._start)
 
-    def validate_selection(self) -> None:
+    def measure_selection(self) -> None:
         """Compare the predicted selection with the sequential program."""
-        self._run_if_possible(self._start_validation)
+        self._run_if_possible(self._start_measurement)
 
     def _can_start(self) -> bool:
         if self.running or self._preparing:
@@ -928,7 +934,7 @@ class AutotuningPanel(Panel):
             return
         self._predicting = True
         self.optimizer_section.show_step(1, "The optimizer rates the loops…")
-        # predicted for the threads of the validation; the nodes of a cluster are not known here
+        # predicted for the threads of the measurement; the nodes of a cluster are not known here
         remote = self.execution_section.selected
         threads = optimizer_selection.get_local_threads("auto" if remote else self.threads.value())
         command = optimizer_command(optimizer_selection.get_system_configuration(dot_dp, threads))
@@ -937,7 +943,7 @@ class AutotuningPanel(Panel):
         self.console.set_text("")
         self.console.append_text(f"Predicting the most beneficial selection for {threads} threads...\n")
         if remote:
-            self.console.append_text("The prediction assumes this computer, the validation uses the cluster.\n")
+            self.console.append_text("The prediction assumes this computer, the measurement uses the cluster.\n")
         self._start_job(JobSpec(command, dot_dp, CancelPolicy.SIGTERM_GROUP, env, new_session=True))
 
     def _end_prediction(self, returncode: Optional[int], cancelled: bool) -> None:
@@ -957,7 +963,7 @@ class AutotuningPanel(Panel):
         self.header.chip.set_status(widgets.CHIP_ERROR, title, error)
         self.status.set(title, widgets.STATUS_FAIL, reset_ms=3000)
 
-    def _start_validation(self, request: AutotunerRequest) -> None:
+    def _start_measurement(self, request: AutotunerRequest) -> None:
         section = self.optimizer_section
         if section.selection is None or not section.selection.suggestions:
             return
@@ -969,22 +975,21 @@ class AutotuningPanel(Panel):
         self._selection_run = _SelectionRun(
             request, [*others, request.configuration], PreviousResults(dot_dp), section.selection.suggestions
         )
-        self._begin(section.validate_button, "Validating the selection...", "Validating…")
+        self._begin(section.measure_button, "Measuring the speedup...", "Measuring…")
         self.views.setCurrentWidget(section.chart)
         self.console.set_text("")
         self._measure_next(self._selection_run)
 
-    def _continue_validation(self, run: _SelectionRun, returncode: Optional[int], cancelled: bool) -> None:
+    def _continue_measurement(self, run: _SelectionRun, returncode: Optional[int], cancelled: bool) -> None:
         """One configuration was measured. ``returncode``: None if the tuner could not be started."""
         measurement: Optional[SelectionMeasurement] = None
         if returncode == 0 and not cancelled:
-            configs = self.arguments.project_config_dir
-            measurement = optimizer_selection.get_measurement(self.progress_model, run.measuring, configs)
-        run.previous_results.restore_unless_better(run.measuring, measurement is not None and measurement.is_good)
+            measurement = optimizer_selection.get_measurement(self.progress_model, run.measuring)
+        run.previous_results.restore(run.measuring)
         if cancelled:
-            self._end_validation("", stopped=True)
+            self._end_measurement("", stopped=True)
         elif measurement is None:
-            self._end_validation(
+            self._end_measurement(
                 "The configuration " + run.measuring + " was not measured: the sequential program does not compile or "
                 "run, or the patches were refused. The output below tells the reason."
             )
@@ -993,7 +998,7 @@ class AutotuningPanel(Panel):
             if run.configurations:
                 self._measure_next(run)
             else:
-                self._end_validation("")
+                self._end_measurement("")
 
     def _measure_next(self, run: _SelectionRun) -> None:
         dot_dp = self.arguments.dot_dp
@@ -1022,17 +1027,17 @@ class AutotuningPanel(Panel):
             run.request.slurm is not None,
         )
 
-    def _end_validation(self, error: str, stopped: bool = False) -> None:
+    def _end_measurement(self, error: str, stopped: bool = False) -> None:
         self._selection_run = None
-        self._end_run(self.optimizer_section.validate_button)
+        self._end_run(self.optimizer_section.measure_button)
         if error:
-            self._show_failure("Validation failed", error)
+            self._show_failure("Measurement failed", error)
             return
         self.project_state.publish(AutotuningFinished())
         if stopped:
             self.status.set("Stopped", widgets.STATUS_IDLE, reset_ms=3000)
         else:
-            self.status.set("Validated the selection", widgets.STATUS_OK, reset_ms=6000)
+            self.status.set("Measured the speedup", widgets.STATUS_OK, reset_ms=6000)
             if self.optimizer_section.verdict == GOOD:
                 self.run_succeeded.emit()
 
@@ -1070,7 +1075,7 @@ class AutotuningPanel(Panel):
         button.set_running(True)
         self.update_tab_state()
         self.optimizer_section.apply_button.setEnabled(False)
-        self.optimizer_section.validate_button.setEnabled(False)
+        self.optimizer_section.measure_button.setEnabled(False)
         self.set_busy(True)
         if button is self.run_button:
             self.output_requested.emit()  # the other steps are short, and their chart needs the room
@@ -1118,7 +1123,7 @@ class AutotuningPanel(Panel):
             if self._predicting:
                 self._end_prediction(event.returncode, event.cancelled)
             elif self._selection_run is not None:
-                self._continue_validation(self._selection_run, event.returncode, event.cancelled)
+                self._continue_measurement(self._selection_run, event.returncode, event.cancelled)
             elif event.cancelled:
                 # the tuner keeps what it measured until the stop, whatever its exit code
                 self.console.append_text("\nAutotuning stopped.\n")
@@ -1135,7 +1140,7 @@ class AutotuningPanel(Panel):
             if self._predicting:
                 self._end_prediction(None, False)
             elif self._selection_run is not None:
-                self._continue_validation(self._selection_run, None, False)
+                self._continue_measurement(self._selection_run, None, False)
             else:
                 self._on_complete(error=True)
 
@@ -1275,7 +1280,7 @@ class AutotuningPanel(Panel):
         if self._job is not None:
             self._job.cancel()
         tuning = not self._predicting and self._selection_run is None
-        for button in (self.find_button, self.optimizer_section.validate_button, self.run_button):
+        for button in (self.find_button, self.optimizer_section.measure_button, self.run_button):
             button.set_stopping()  # only the running one
         self.project_state.publish(ResultsChanged())
         self.status.set("Stopping autotuning..." if tuning else "Stopping...", widgets.STATUS_STOP)

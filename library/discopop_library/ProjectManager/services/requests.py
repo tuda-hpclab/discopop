@@ -74,7 +74,7 @@ class AutotunerRequest:
     correctness_config: str = ""
     # None: on this computer
     slurm: Optional[SlurmRequest] = None
-    # "evaluate" only: measure exactly evaluate_ids, without the refinement which drops slow suggestions
+    # "evaluate" only: only measure the speedup of exactly evaluate_ids: no refinement, no validate.sh
     exact_combination: bool = False
 
 

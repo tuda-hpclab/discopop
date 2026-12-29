@@ -101,7 +101,7 @@ def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optio
         if request.evaluate_ids:
             command += ["-s", ",".join(request.evaluate_ids)]
             if request.exact_combination:
-                command.append("--skip-removal-pass")
+                command += ["--skip-removal-pass", "--skip-validation"]
     elif request.search_space_ids is not None:
         command += ["--search-space", ",".join(request.search_space_ids)]
     return command

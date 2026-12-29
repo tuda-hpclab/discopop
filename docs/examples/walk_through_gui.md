@@ -123,11 +123,11 @@ Choose the "Hotspot Types" to consider (YES, MAYBE, NO; NO is off by default) in
 ## Step 10: Autotuning
 The stage **Autotuning** measures which suggestions, or which combination of them, really speed the program up.
 
-Click "Predict Selection" first: the [optimizer](../tools/Optimizer.md) predicts the best selection from the hotspot data. "Validate Using Measurement" compares it with the sequential program, and "Apply Selection" takes it to the stage Apply Suggestions. To let the autotuner search among all suggestions, click "Continue with Autotuning", which shows the following settings:
+Click "Predict Selection" first: the [optimizer](../tools/Optimizer.md) predicts the best selection from the hotspot data. "Measure Speedup" compares its run time with the sequential program, and "Apply Selection" takes it to the stage Apply Suggestions. To let the autotuner search among all suggestions, click "Continue with Autotuning", which shows the following settings:
 
 ![Autotuning stage with the live plot](../assets/screenshots/gui_autotuning.svg)
 
-- In the cards "Execution" and "Measurement": where the programs run, "Threads" and "Repetitions" (runs per candidate; the median decides). They also apply to the validation.
+- In the cards "Execution" and "Measurement": where the programs run, "Threads" and "Repetitions" (runs per candidate; the median decides). They also apply to "Measure Speedup".
 - In the card "Settings": "Hotspot types" (YES by default) and the "Algorithm": "No combination (measure only)", "Linear combination", "Evolutionary combination", "Greedy combination", "Coordinate descent combination" and "Hotspot-guided region descent" (default; needs hotspot results, a red hint tells when they are missing).
 - In the card "Suggestion Selection": "Search for best combination" (with the suggestions the algorithm may explore) or "Evaluate a specific combination" (apply the chosen ids together and compare them to the baseline).
 - In "Advanced": "Log Level".
