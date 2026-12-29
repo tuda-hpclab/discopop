@@ -323,7 +323,7 @@ Everything is stored in the `.discopop` directory of the project:
 | `profiler/` | Profiling data of the `dp` mode |
 | `hotspot_detection/` | Hotspot runs and `Hotspots.json` |
 | `explorer/`, `patch_generator/` | Detected patterns and patches |
-| `auto_tuner/` | Results of the autotuner |
+| `auto_tuner/` | Results of the autotuner, and the record with which an [unfinished search](Autotuner.md#files-of-an-unfinished-search) is resumed |
 | `blocker_resolution/` | Results of the blocker resolution, the approved patches and the transcripts |
 | `patch_repair/` | Results of patch repair |
 

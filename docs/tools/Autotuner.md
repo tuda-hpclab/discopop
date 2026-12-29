@@ -93,7 +93,7 @@ The tuner does not modify your sources and, by default, keeps no code copy. Resu
 | `results.json` | Per configuration: `applied_suggestions`, `speedup`, `efficiency`, `time` (and `not_applied_count` if patches could not be applied) of the best combination. With `-A 7` also `search_complete` (false if the time budget, `--max-measurements` or an interrupt stopped the search: the result is the best so far), `stop_reason`, `time_budget_s` and `tuning_time_s` (the whole run). `parallel_fraction`, `amdahl_ceiling` and `amdahl_limit` (null where unknown) follow the ceiling model above; `amdahl_regions` lists `{"share", "iterations"}` of the regions that count after nesting (iterations null without data), from which the ceiling at another thread count follows (`share * ceil(k / n) / k` per region, `share / n` without `k`, plus `1 - p`). Not written with `--compile-only`. |
 | `measurements.json`, `progress.jsonl` | All measured combinations and the progress events (used by the [GUI](GUI.md)'s live plot) |
 | `compile_results.json` | With `--compile-only`: whether each configuration compiles |
-| `run.jsonl` | The record of the search, with which it can be [resumed](#resuming-a-search) |
+| `run.jsonl`, `run.jsonl.lock` | The record of the search, with which it can be [resumed](#resuming-a-search), and the lock of the running tuner; see [Files of an unfinished search](#files-of-an-unfinished-search) |
 | `ceiling_search.json` | With `-A 7`: candidates, exclusions with reasons, accepted set, warnings, budget and stop reason |
 
 Further files are `.discopop/measurements.csv` and `.discopop/dp_autotuner_statistics.dot` / `.svg`. On the console, the tuner prints its stages (see below) and a summary with the selected suggestions, the speedup, the parallel efficiency and the optimization time. The summary names the copy of the project that contains the best configuration; this copy only exists if you pass `--skip-cleanup`, otherwise it is deleted when the tuner exits.
@@ -142,6 +142,40 @@ discopop_auto_tuner --discard-unfinished  # give it up: cancel its Slurm jobs, d
 - `--compile-only` runs are not recorded.
 
 In the GUI, the *Autotuning* stage shows an unfinished search with **Resume** and **Discard**.
+
+### Files of an unfinished search
+Do not edit or delete these files while a search is unfinished; `--discard-unfinished` removes what is no longer needed and cancels the Slurm jobs, which deleting the files does not.
+
+| Path | Content |
+|---|---|
+| `.discopop/auto_tuner/run.jsonl` | One JSON object per line, appended when something happens (see below). The search is unfinished as long as there is no `end` entry. The file stays after the search; the next one replaces it. |
+| `.discopop/auto_tuner/run.jsonl.lock` | Held while a tuner runs, so that a search is not resumed twice. The empty file stays; the lock itself ends with the tuner, also after a crash. |
+| `.discopop/project/builds/slurm/<start>_<pid>/` | `--executor slurm`: the files the tuner exchanges with its Slurm jobs, in one directory per job array (e.g. `stage_2_build`, `stage_2_run`). Deleted when the search ends, unless candidates have no result: then it stays because of its logs. |
+| `<cluster directory>/<project>-<id>/exchange/<start>_<pid>/` | the same on a cluster (`--executor cluster`) |
+
+The entries of `run.jsonl` (field `entry`):
+
+| Entry | Meaning |
+|---|---|
+| `run` | the arguments of the search and the fingerprint of its inputs |
+| `stage` | a [stage](#stages) began: number, name, jobs |
+| `result` | a job ended: its measurement, and the time `t` in seconds the search had been active |
+| `interrupt` | the user stopped the search during this stage |
+| `copy`, `copies` | ids of the copies of the project the search created |
+| `exchange` | name of the directory for the exchange with the Slurm jobs |
+| `phase`, `submitted`, `stored` | a job array is about to be submitted; was submitted; its times are in `execution_results.json` |
+| `renew` | the jobs without a result are submitted again, as their job arrays cannot be found any more |
+| `redo` | this stage and the following ones are measured again |
+| `end` | the search ended: `finished`, `stopped`, `failed` (the reference) or `discarded` |
+
+The directory of a job array contains:
+
+| File | Content |
+|---|---|
+| `package_<n>`, `package.sh` | the candidates of the Slurm job `n`, and the job file |
+| `submitted` | the id of the job array, or why Slurm refused it |
+| `state_<i>`, `result_<i>` | what candidate `i` is doing, and its measurement |
+| `records_<n>`, `done_<n>` | the entries for `execution_results.json`; the Slurm job `n` has ended |
 
 ## Options
 
