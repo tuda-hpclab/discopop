@@ -65,5 +65,5 @@ Experimental options:
 | Option | Description |
 |--------|-------------|
 | `--allow-nested-parallelism` | Allow nested parallelism suggestions. The cost estimation may be inaccurate. |
-| `--check-called-function-for-nested-parallelism` | Extend the nesting check to called functions. Can increase the run time significantly. |
+| `--check-called-function-for-nested-parallelism`, `--no-check-called-function-for-nested-parallelism` | Extend the nesting check to called functions (on by default). Turning it off can reduce the run time, but allows nested parallelism across function calls. |
 | `--plot` | Plot the internal graph. |

@@ -5,7 +5,7 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-from argparse import ArgumentParser
+from argparse import ArgumentParser, BooleanOptionalAction
 from discopop_library.GlobalLogger.setup import setup_logger
 
 from discopop_library.discopop_optimizer.optimizer import run
@@ -69,9 +69,10 @@ def parse_args() -> OptimizerArguments:
         help="Allow the creation of nested parallelism suggestions. "
         + "WARNING: Cost estimations may not be accurrate due to potentially"
         + "high overhead introduced by entering nested parallelism!")
-    experimental_parser.add_argument("--check-called-function-for-nested-parallelism", action="store_true",
-        help="Extend the check for nested parallelism to called functions."
-        + "WARNING: Execution time may increase significantly!")
+    experimental_parser.add_argument("--check-called-function-for-nested-parallelism",
+        action=BooleanOptionalAction, default=True,
+        help="Extend the check for nested parallelism to called functions. Enabled by default. "
+        + "Disabling it may reduce the execution time, but allows nested parallelism across function calls.")
 
     experimental_parser.add_argument("--plot", action="store_true",
         help="Plot the internal graph.")
