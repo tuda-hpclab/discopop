@@ -37,7 +37,11 @@ from discopop_library.discopop_optimizer.optimization.evaluate_all_decision_comb
     evaluate_all_decision_combinations,
 )
 from discopop_library.discopop_optimizer.optimization.evolutionary_algorithm import perform_evolutionary_search
-from discopop_library.discopop_optimizer.optimization.greedy import greedy_search
+from discopop_library.discopop_optimizer.optimization.greedy import get_optimizer_output_pattern, greedy_search
+from discopop_library.discopop_optimizer.optimization.measured_selection import (
+    load_measurements,
+    select_by_measurements,
+)
 from discopop_library.discopop_optimizer.suggestions.optimizers.main import optimize_suggestions
 from discopop_library.discopop_optimizer.utilities.insert_device_switch_nodes import (  # noqa: F401  used by the commented-out code
     insert_device_switch_nodes,
@@ -254,9 +258,21 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         available_decisions = get_available_decisions_for_functions(experiment.optimization_graph, arguments)
 
         if arguments.optimization_level == 1:
-            best_configuration = greedy_search(
-                experiment, available_decisions, arguments, optimizer_dir, evaluator, plotter
-            )
+            measurements = load_measurements(os.getcwd())
+            if measurements is not None:
+                configuration = select_by_measurements(evaluator, measurements)
+                best_configuration = get_optimizer_output_pattern(
+                    configuration, evaluator.evaluate(configuration)[1], optimizer_dir, experiment
+                )
+            else:
+                if hotspot_functions:
+                    print(
+                        "The hotspot data does not hold how often the loops were entered (measured by an older "
+                        "version). Measure again to select the loops by their behavior in the measured runs."
+                    )
+                best_configuration = greedy_search(
+                    experiment, available_decisions, arguments, optimizer_dir, evaluator, plotter
+                )
         elif arguments.optimization_level == 2:
             # perform evolutionary search
             best_configuration = perform_evolutionary_search(

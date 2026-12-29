@@ -52,7 +52,7 @@ def test_a_collapsed_loop_can_be_selected(
         (OUTER_COLLAPSED, INNER_COLLAPSED): outer_costs,
     }
     monkeypatch.setattr(greedy, "check_configuration_validity", lambda _, __, c: tuple(sorted(c)) in costs)
-    monkeypatch.setattr(greedy, "__get_optimizer_output_pattern", lambda selection, *_: selection)
+    monkeypatch.setattr(greedy, "get_optimizer_output_pattern", lambda selection, *_: selection)
     decision_sets = [[OUTER, OUTER_PARALLEL, OUTER_COLLAPSED], [INNER, INNER_PARALLEL, INNER_COLLAPSED]]
     if inner_first:
         decision_sets.reverse()

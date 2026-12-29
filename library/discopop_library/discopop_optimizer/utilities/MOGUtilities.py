@@ -745,3 +745,18 @@ def __parallel_get_decisions_from_node(function_node: int) -> Tuple[int, List[Li
 #            return tmp_result
 
 # return function_node, get_decisions_from_node(function_node, [])
+
+
+def apply_options(graph: nx.DiGraph, sequential: List[int], options: List[int]) -> List[int]:
+    """Replace the sequential versions of loops by the given options and the versions they require."""
+    chosen = list(options)
+    for node_id in chosen:  # grows during the iteration
+        chosen += [r for r in get_requirements(graph, node_id) if r not in chosen]
+    result = []
+    for original in sequential:
+        # mutually exclusive nodes are versions of the same loop
+        alternatives = [
+            node_id for node_id in chosen if node_id == original or original in get_out_mutex_edges(graph, node_id)
+        ]
+        result.append(alternatives[0] if alternatives else original)
+    return result

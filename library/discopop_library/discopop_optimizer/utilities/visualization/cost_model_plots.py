@@ -20,7 +20,7 @@ from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
-    get_out_mutex_edges,
+    apply_options,
     get_requirements,
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
@@ -79,14 +79,14 @@ class CostModelPlotter(object):
         for original, options in options_by_loop.items():
             labeled_costs_by_loop[original] = []
             for option in options:
-                configuration = _apply(self.experiment, self.evaluator.sequential, [option])
+                configuration = apply_options(self.experiment.optimization_graph, self.evaluator.sequential, [option])
                 if check_configuration_validity(self.experiment, self.arguments, configuration):
                     labeled_costs_by_loop[original].append((self.__get_label(option), self.get_costs(configuration)))
                 else:
                     print("Not plotted, as the optimizer regards it as invalid: " + self.__get_label(option))
         selection_costs: List[Tuple[str, Expr]] = []
         if len(selection) > 1:
-            configuration = _apply(self.experiment, self.evaluator.sequential, selection)
+            configuration = apply_options(self.experiment.optimization_graph, self.evaluator.sequential, selection)
             selection_costs = [("entire selection", self.get_costs(configuration))]
 
         # compare the options for the profiled input
@@ -142,25 +142,6 @@ class CostModelPlotter(object):
         print(_describe_models(labeled_costs, curves, symbol))
         print(_draw_curves(curves, samples, x_values, self.evaluator.profiled_iterations[symbol]))
         return True
-
-
-def _apply(experiment: Experiment, sequential: List[int], options: List[int]) -> List[int]:
-    """Replace the sequential versions by the given options and the versions they require."""
-    chosen = list(options)
-    for node_id in chosen:  # grows during the iteration
-        chosen += [r for r in get_requirements(experiment.optimization_graph, node_id) if r not in chosen]
-    result = []
-    for decision_set_representative in sequential:
-        alternatives = [
-            node_id for node_id in chosen if _are_versions(experiment, node_id, decision_set_representative)
-        ]
-        result.append(alternatives[0] if alternatives else decision_set_representative)
-    return result
-
-
-def _are_versions(experiment: Experiment, node_id: int, other_id: int) -> bool:
-    """Mutually exclusive nodes are versions of the same loop."""
-    return node_id == other_id or other_id in get_out_mutex_edges(experiment.optimization_graph, node_id)
 
 
 def _get_position(experiment: Experiment, node_id: int) -> str:

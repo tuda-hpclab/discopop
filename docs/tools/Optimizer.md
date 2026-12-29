@@ -27,11 +27,16 @@ Run the tool from inside the `.discopop` directory.
 ## Optional input
 - Overhead measurements of the target system obtained with the OpenMP microbenchmark suite ([OpenMP-Microbench](https://github.com/discopop-project/OpenMP-Microbench)), passed with `--doall-microbench-file` and `--reduction-microbench-file`. <!-- UNVERIFIED: the link was not checked -->
 - A system configuration file (`optimizer/system_configuration.json` by default). The optimizer creates a default one if the file does not exist. Only devices with `"enabled": true` (or without this property) are considered; the default file contains two GPUs as disabled examples. An existing file is never changed: delete it to get the current default.
+  - `compute_init_delays[us]`: time to start a parallel loop (`doall`) and one with a reduction (`reduction`, the value of `doall` if missing). It decides which small loops are worth being parallelized, so it should fit the target system.
+  - `hotspot_slowdown` (default: 20): how much longer a run with the instrumentation of the hotspot detection takes than a run of the optimized program. It relates the measured times to the start-up delays and does not have to be exact (measured: 43-50 for LULESH, 7-13 for miniFE).
+- [Hotspot detection](Hotspot_detection.md) results. Only the loops of hot functions (`YES`) and of the functions calling them are considered then, and `-o 1` selects the loops by their measured behavior (see below).
 
 ## Output
 The optimizer extends the original set of patterns with its results and stores them in `optimizer/patterns.json` (inside `.discopop`), next to the experiment data of the run.
 
-The greedy search (`-o 1`) shows for every decision the performance models of the compared options and plots the predicted execution time of the program over the iterations of the loop, next to the entirely sequential program. After saving the results, the optimizer plots the predicted execution times in the terminal: the parallelization options compared for the profiled input, and how they scale with the iterations of their loops next to the sequential version. It considers the selected loops, or all loops with options if nothing is selected (e.g. `-o 0`). The plots can be interrupted with Ctrl+C.
+If hotspot data with entry counts exists, `-o 1` selects the combination of loops which saves the most time in the measured runs. In every run, a parallel loop saves a share of its measured time and costs its start-up delay for every entry; the savings are summed over all runs, so longer runs count more. No assumption is made about how the inputs of the runs differ, so measure inputs which represent the intended use. Loops which exclude each other (e.g. nested loops) are compared as entire combinations: an outer loop has to save more than its inner loops together. The optimizer prints the saved share per loop and run. The shares are meant to rank the options, not to predict execution times. A loop is not collapsed by this selection unless only the collapsed version exists, as the measurements do not show a difference.
+
+Without such data (none, or measured by an older version), `-o 1` is a greedy search based on performance models for the input of the dependence profiling. It shows for every decision the performance models of the compared options and plots the predicted execution time of the program over the iterations of the loop, next to the entirely sequential program. After saving the results, the optimizer plots the predicted execution times in the terminal: the parallelization options compared for the profiled input, and how they scale with the iterations of their loops next to the sequential version. It considers the selected loops, or all loops with options if nothing is selected (e.g. `-o 0`). The plots can be interrupted with Ctrl+C.
 
 The [patch generator](Patch_generator.md) does not read this file by default. To create patches for it, run:
 ```bash
@@ -44,7 +49,7 @@ discopop_patch_generator -a optimizer/patterns.json
 |--------|---------|-------------|
 | `-v`, `--verbose` | off | Enable verbose output. |
 | `-p` | `0` | Program path pruning: `0` none, `1` prune to the paths that cover 80% of the observed decisions per path split, `2` prune to the most likely path. |
-| `-o` | `0` | Optimization level: `0` none, `1` greedy, `2` evolutionary, `3` exhaustive. |
+| `-o` | `0` | Optimization level: `0` none, `1` by the hotspot measurements or greedy, `2` evolutionary, `3` exhaustive. |
 | `-opt-2-params <population_size> <generations>` | `50 5` | Parameters of the evolutionary optimization (`-o 2`). |
 | `-s`, `--single-suggestions` | off | Generate individual suggestions for device mappings. |
 | `--doall-microbench-file` | none | Do-all microbenchmark results. |

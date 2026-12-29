@@ -160,7 +160,7 @@ def greedy_search(
         return None
 
     # return the selected configuration
-    return __get_optimizer_output_pattern(
+    return get_optimizer_output_pattern(
         __get_dicision_list(made_decisions), made_decisions_context, optimizer_dir, experiment
     )
 
@@ -246,7 +246,7 @@ def __get_score(param_tuple: Dict[int, List[List[int]]]) -> Tuple[Dict[int, List
     return configuration, result, context
 
 
-def __get_optimizer_output_pattern(
+def get_optimizer_output_pattern(
     selection: List[int], context: ContextObject, optimizer_dir: str, experiment: Experiment
 ) -> Optional[OptimizerOutputPattern]:
     best_configuration = None
