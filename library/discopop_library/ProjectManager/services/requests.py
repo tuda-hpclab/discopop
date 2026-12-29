@@ -35,6 +35,18 @@ class ExplorerRequest:
 
 
 @dataclass(frozen=True)
+class SlurmRequest:
+    """How the autotuner uses a Slurm cluster (``--executor slurm``)."""
+
+    # Slurm jobs per stage; not used if the candidates per Slurm job are given
+    max_packages: int
+    jobs_per_package: Optional[int]
+    # Slurm jobs running at the same time, if the candidates per Slurm job are given (0: no limit)
+    max_parallel: int
+    shared_builds: bool = True
+
+
+@dataclass(frozen=True)
 class AutotunerRequest:
     configuration: str
     hotspot_types: str
@@ -52,10 +64,14 @@ class AutotunerRequest:
     # compile the seq / par candidates one after the other in the kept build tree of their mode (False: a copy of
     # the project per candidate, --no-kept-build-trees)
     kept_build_trees: bool = True
+    # how many candidates are built at the same time (--local-workers)
+    local_workers: int = 1
     # algorithm 7 (ceiling-guided batch search) only: wall clock budget of the whole search in seconds (0: unlimited)
     # and the configuration the correctness is checked on (empty: the tuning configuration)
     time_budget_s: float = 0.0
     correctness_config: str = ""
+    # None: on this computer
+    slurm: Optional[SlurmRequest] = None
 
 
 @dataclass(frozen=True)

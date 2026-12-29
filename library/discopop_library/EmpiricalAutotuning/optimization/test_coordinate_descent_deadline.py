@@ -58,7 +58,7 @@ def _run(deadline: Optional[float] = None) -> None:
         SimpleNamespace(hotspot_types="yes,maybe"),  # type: ignore[arg-type]
         30.0,
         [],
-        lambda: 0,
+        None,  # type: ignore[arg-type]
         deadline=deadline,
     )
 

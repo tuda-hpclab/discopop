@@ -25,6 +25,12 @@ Event kinds (field ``event``):
   could not be applied, in which case no runtime was measured at all.
 * ``generation``  -- one evolutionary generation summary (evolutionary only).
 * ``result``      -- the final best configuration + run statistics.
+* ``stage_started`` / ``job_state`` / ``stage_finished`` -- the stages of the search and the states of their jobs, see
+  :mod:`discopop_library.EmpiricalAutotuning.executor`. A job is identified by the number of its ``stage`` and its
+  position ``job`` in the list ``jobs`` of ``stage_started``; it is waiting until its first ``job_state``. States:
+  ``preparing``, ``building``, ``waiting`` (built, until no other candidate is built or run; --local-workers only),
+  ``running``, ``validating``, then one of ``valid``, ``built`` (--compile-only), ``invalid``, ``failed``,
+  ``not_applied``. ``t`` is the time in seconds since the start of the tuner.
 
 The ceiling-guided search (``-A 7``) adds ``ceiling_plan``, ``compile_check``, ``correctness_check``, ``ceiling_batch``,
 ``ceiling_suspects`` and ``ceiling_stop`` (see optimization/ceiling_guided_combination.py). Only the timed runs on the
@@ -54,6 +60,7 @@ combination) unchanged -- they already append every measured configuration to
 from __future__ import annotations
 
 import json
+import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -65,7 +72,9 @@ from discopop_library.Amdahl.model import (
     set_ceiling,
     set_limit,
 )
+from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
+from discopop_library.StatusReporting.console import supports_redrawing
 
 PROGRESS_PREFIX = "@@AT_PROGRESS "
 
@@ -109,7 +118,10 @@ class ProgressReporter:
     def _emit(self, obj: Dict[str, Any]) -> None:
         obj.setdefault("config", self.configuration)
         line = json.dumps(obj, sort_keys=True)
-        print(PROGRESS_PREFIX + line, flush=True)
+        # for a program that reads the output (the GUI); on an interactive console the lines would tear the progress
+        # bars apart, and the stages are printed as text
+        if not supports_redrawing(sys.stdout):
+            print(PROGRESS_PREFIX + line, flush=True)
         if self._fh is not None:
             self._fh.write(line + "\n")
             self._fh.flush()
@@ -202,6 +214,62 @@ class ProgressReporter:
         if generation is not None:
             obj["generation"] = int(generation)
         self._emit(obj)
+
+    def _elapsed(self) -> float:
+        return round(time.time() - self._start, 3)
+
+    def stage_started(self, stage: int, name: str, jobs: List[Dict[str, Any]]) -> None:
+        """A stage is entered. ``jobs``: ``kind`` and ``suggestions`` of each job, and the ``configuration`` and
+        ``settings`` it uses if they are not those of the search."""
+        self._emit(
+            {
+                "event": "stage_started",
+                "stage": stage,
+                "name": name,
+                "jobs": jobs,
+                "t": self._elapsed(),
+            }
+        )
+
+    def job_state(
+        self,
+        stage: int,
+        job: int,
+        state: str,
+        execution: Optional[ExecutionResult] = None,
+        comparable: bool = True,
+        host: Optional[str] = None,
+    ) -> None:
+        """A job entered ``state``. ``execution``: its result, if it has ended. ``comparable``: it ran what the
+        reference ran, so its runtime gives a speedup (not on another configuration or with instrumentation).
+        ``host``: the computer that executed it, if it was another one."""
+        obj: Dict[str, Any] = {
+            "event": "job_state",
+            "stage": stage,
+            "job": job,
+            "state": state,
+            "t": self._elapsed(),
+        }
+        if host is not None:
+            obj["host"] = host
+        if execution is not None and state != "lost":
+            measured = not (execution.application_failed or execution.compilation_failed or execution.compiled_only)
+            obj["return_code"] = int(execution.return_code)
+            obj["compilation_failed"] = execution.compilation_failed
+            obj["runtime"] = round(execution.runtime, 4) if measured else None
+            obj["speedup"] = self._speedup(execution.runtime) if measured and comparable else None
+        self._emit(obj)
+
+    def packages(self, stage: int, phase: str, running: int, waiting: int, reason: str) -> None:
+        """Slurm runs and queues this many packages of the stage. ``phase``: "build" or "run"."""
+        self._emit(
+            {"event": "packages", "stage": stage, "phase": phase, "running": running, "waiting": waiting}
+            | ({"reason": reason} if reason else {})
+        )
+
+    def stage_finished(self, stage: int, cancelled: bool) -> None:
+        """All jobs of the stage have ended, or it was ended early (``cancelled``)."""
+        self._emit({"event": "stage_finished", "stage": stage, "cancelled": cancelled, "t": self._elapsed()})
 
     def generation(
         self,

@@ -133,6 +133,23 @@ def test_a_sigint_to_the_group_stops_what_the_job_started(tmp_path: Path) -> Non
             os.kill(grandchild, signal.SIGKILL)
 
 
+def test_a_job_is_asked_to_stop_once(tmp_path: Path) -> None:
+    """Closing the window after Stop must not interrupt what the job does at its end."""
+    # ready once it handles the signal
+    code = "import time\ntry:\n    print('ready', flush=True)\n    time.sleep(60)\n"
+    code += "except KeyboardInterrupt:\n    time.sleep(0.5)\n"
+    events: "queue.Queue[JobEvent]" = queue.Queue()
+    spec = _python(code + "print('tidy', flush=True)", tmp_path, cancel_policy=CancelPolicy.SIGINT)
+    runner = JobRunner(spec, events)
+    runner.start()
+    assert events.get(timeout=20) == JobOutput("ready")
+    for _ in range(3):
+        runner.cancel()
+        time.sleep(0.1)
+    assert events.get(timeout=20) == JobOutput("tidy")
+    assert events.get(timeout=20) == JobFinished(0, True)
+
+
 def test_a_cancel_before_the_process_exists_still_stops_it(tmp_path: Path) -> None:
     events: "queue.Queue[JobEvent]" = queue.Queue()
     runner = JobRunner(_python("import time; time.sleep(60)", tmp_path, cancel_policy=CancelPolicy.TERMINATE), events)

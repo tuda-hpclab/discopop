@@ -25,10 +25,11 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -89,6 +90,9 @@ class BuildKey:
     suggestions: Tuple[str, ...] = ()
     # what the build is for: "" (the runs of the mode) or ROLE_VALIDATE (the validation build, compile_validate.sh)
     role: str = ""
+    # which of several trees of the same configuration, mode and role: 0 is the kept tree of the project manager, the
+    # others belong to the parallel builds of an autotuner run, which deletes them when it ends (delete_kept_tree)
+    slot: int = 0
 
     @property
     def build_id(self) -> str:
@@ -96,9 +100,12 @@ class BuildKey:
         if self.suggestions:
             digest = hashlib.sha1(",".join(sorted(self.suggestions)).encode()).hexdigest()[:8]
             build_id += "_s" + digest
-        if self.role:
-            build_id += "_" + self.role
-        return build_id
+        return build_id + _suffix_of(self)
+
+
+def _suffix_of(key: BuildKey) -> str:
+    """The end of the ids of all builds in the tree of ``key``."""
+    return ("_" + key.role if key.role else "") + ("_w" + str(key.slot) if key.slot else "")
 
 
 ROLE_VALIDATE = "validate"
@@ -125,12 +132,14 @@ class BuildRecord:
     role: str = ""
     # how the tree was compiled last: "full" (compile.sh) or "incremental" (compile_incremental.sh)
     build_kind: str = "full"
+    # BuildKey.slot
+    slot: int = 0
 
 
 def key_of(record: BuildRecord) -> BuildKey:
     """The key of the build ``record`` describes. The one place that turns a manifest back into a key, so that a
     field added to :class:`BuildKey` cannot be forgotten by its callers."""
-    return BuildKey(record.configuration, record.mode, tuple(record.suggestions), record.role)
+    return BuildKey(record.configuration, record.mode, tuple(record.suggestions), record.role, record.slot)
 
 
 @dataclass
@@ -253,9 +262,9 @@ def build_tree_path_of(project_root: PATH, key: BuildKey) -> PATH:
 
 
 def tree_key(key: BuildKey) -> BuildKey:
-    """The key whose kept tree the build ``key`` is compiled in: one tree per configuration, mode and role holds the
-    builds of every set of suggestions, one at a time (``configurations/tree_sync.py``)."""
-    return BuildKey(key.configuration, key.mode, (), key.role)
+    """The key whose kept tree the build ``key`` is compiled in: one tree per configuration, mode, role and slot holds
+    the builds of every set of suggestions, one at a time (``configurations/tree_sync.py``)."""
+    return replace(key, suggestions=())
 
 
 def kept_tree_path_of(project_root: PATH, key: BuildKey) -> PATH:
@@ -826,6 +835,7 @@ def make_record(
         compile_script=os.path.abspath(compile_script),
         fingerprint_parts=parts,
         role=key.role,
+        slot=key.slot,
         build_kind=build_kind,
     )
 
@@ -989,6 +999,36 @@ def _delete_build_locked(
     remove_build_files(arguments.project_dir, key)
     if record is not None and _same_path(record.tree, kept_tree_path_of(arguments.project_root, key)):
         remove_tree_state(arguments.project_dir, tree_key(key).build_id)
+
+
+def delete_kept_tree(arguments: ProjectManagerArguments, key: BuildKey) -> None:
+    """Delete the kept tree of ``key`` with everything recorded about it, whether or not a build in it succeeded."""
+    lock = FileLock(build_lock_path_of(arguments.project_dir, key))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        raise BuildInUseError(tree_key(key).build_id)
+    try:
+        for record in list_builds(arguments.project_dir):
+            if tree_key(key_of(record)) == tree_key(key):
+                _delete_build_locked(
+                    arguments, key_of(record), record, manifest_path_of(arguments.project_dir, key_of(record))
+                )
+        tree = kept_tree_path_of(arguments.project_root, key)
+        for path in (tree, tree + ".scratch"):
+            shutil.rmtree(path, ignore_errors=True)
+        remove_tree_state(arguments.project_dir, tree_key(key).build_id)
+        # the locks of the manifests, also of the builds that other builds in the tree replaced
+        prefix, suffix = (re.escape(part) for part in (key.configuration + "_" + key.mode, _suffix_of(key)))
+        for name in os.listdir(builds_dir_of(arguments.project_dir)):
+            if re.fullmatch(prefix + "(_s[0-9a-f]{8})?" + suffix + r"\.json\.lock", name):
+                os.remove(os.path.join(builds_dir_of(arguments.project_dir), name))
+    finally:
+        lock.release()
+    try:
+        os.remove(build_lock_path_of(arguments.project_dir, key))
+    except OSError:
+        pass
 
 
 def delete_builds(arguments: ProjectManagerArguments, build_ids: Optional[Sequence[str]] = None) -> List[str]:

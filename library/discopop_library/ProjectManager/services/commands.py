@@ -69,6 +69,17 @@ def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optio
         command += ["-xr", str(request.repetitions)]
     if not request.kept_build_trees:
         command.append("--no-kept-build-trees")
+    if request.local_workers > 1:
+        command += ["--local-workers", str(request.local_workers)]
+    if request.slurm is not None:
+        command += ["--executor", "slurm"]
+        if request.slurm.jobs_per_package is None:
+            command += ["--max-packages", str(request.slurm.max_packages)]
+        else:
+            command += ["--jobs-per-package", str(request.slurm.jobs_per_package)]
+            command += ["--max-parallel", str(request.slurm.max_parallel)]
+        if not request.slurm.shared_builds:
+            command.append("--no-shared-builds")
     # the ceiling-guided batch search (7) only; unset options keep the autotuner's defaults
     if request.algorithm == "7":
         if request.time_budget_s > 0:

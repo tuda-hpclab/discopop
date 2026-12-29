@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 )
 
 from discopop_library.ProjectManager.qt_gui import widgets
+from discopop_library.ProjectManager.qt_gui.badges import draw_badge
 from discopop_library.ProjectManager.services.workflow_status import StageState, StageStatus
 
 # item data roles
@@ -52,9 +53,9 @@ _SPINNER_STEP = 30
 _SPINNER_INTERVAL_MS = 80
 RUNNING_TEXT = "running…"
 
-# glyph and color of the badge; a stage that was not run gets an outlined circle, a locked one an outlined circle
-# crossed out at 45 degrees (drawn, not a glyph: a lock emoji needs an emoji font on the host running the GUI, which
-# e.g. a host reached by X forwarding often lacks), the others a filled one
+# symbol (drawn by badges.draw_badge) and color of the badge; a stage that was not run gets an outlined circle, a locked
+# one an outlined circle crossed out at 45 degrees (drawn, not a glyph: a lock emoji needs an emoji font on the host
+# running the GUI, which e.g. a host reached by X forwarding often lacks), the others a filled one
 BADGES: Dict[Optional[StageState], Tuple[str, str]] = {
     StageState.DONE: ("✓", widgets.STATUS_OK),
     StageState.STALE: ("!", widgets.STATUS_STOP),
@@ -176,15 +177,7 @@ class _StageDelegate(QStyledItemDelegate):
                     QPointF(center.x() - offset, center.y() - offset), QPointF(center.x() + offset, center.y() + offset)
                 )
             elif badge:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(color)
-                painter.drawEllipse(circle)
-                badge_font = QFont(font)
-                badge_font.setBold(True)
-                badge_font.setPointSize(max(font.pointSize() - 1, 7))
-                painter.setFont(badge_font)
-                painter.setPen(QColor("white"))
-                painter.drawText(circle, int(Qt.AlignmentFlag.AlignCenter), badge)
+                draw_badge(painter, QRectF(circle), color, badge)
             else:
                 pen = QPen(text_color if selected else color)
                 pen.setWidthF(1.6)

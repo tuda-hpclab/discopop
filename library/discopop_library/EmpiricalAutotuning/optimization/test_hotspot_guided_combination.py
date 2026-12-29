@@ -10,22 +10,22 @@
 
 These cover the measurement-free parts of the algorithm: ranking, candidate
 selection, the nesting forest, the mutual-exclusion map and the two search passes
-(driven through an injected evaluator). Anything that actually compiles or executes
-code is out of scope -- ``_evaluate`` is the only piece that does, and it is replaced
-by a lookup table here.
+(driven through an injected evaluator). Nothing is compiled or executed here: the
+executor answers every job from a table of runtimes.
 """
 
 import json
 import logging
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, cast
+from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple, cast
 
 import pytest
 
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
+from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, JobResult, ResultCallback, Stage, StateCallback
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
-from discopop_library.PatchApplicator.PatchApplicationResult import PatchApplicationResult
 from discopop_library.EmpiricalAutotuning.optimization import hotspot_guided_combination as hgc
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
 from discopop_library.HostpotLoader.HotspotType import HotspotType
@@ -654,40 +654,29 @@ def test_improves_requires_more_than_the_threshold() -> None:
 # -- driver --------------------------------------------------------------------------
 
 
-class _StubConfiguration:
-    """A CodeConfiguration that reports runtimes from a table instead of compiling."""
+class _Executor(Executor):
+    """Answers every job from a table of runtimes instead of compiling."""
 
-    def __init__(
-        self,
-        runtimes: Dict[Tuple[int, ...], float],
-        baseline: float,
-        unpatchable: Optional[Set[Tuple[int, ...]]] = None,
-    ) -> None:
+    def __init__(self, runtimes: Dict[Tuple[int, ...], float], unpatchable: Collection[Tuple[int, ...]] = ()) -> None:
+        super().__init__(_arguments())
         self.runtimes = runtimes
-        self.unpatchable = unpatchable or set()
-        self.root_path = "/stub"
-        self.execution_result: Optional[ExecutionResult] = ExecutionResult(baseline, 0, True, True)
-        self.applied: Tuple[int, ...] = tuple()
-        self.deleted = 0
+        self.unpatchable = unpatchable
 
-    def create_copy(self, arguments: Any, settings_name: str, get_new_configuration_id: Any) -> "_StubConfiguration":
-        copy = _StubConfiguration(self.runtimes, 0.0, self.unpatchable)
-        copy.execution_result = None
-        return copy
+    def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
+        for index, job in enumerate(stage.jobs):
+            if job.suggestions in self.unpatchable:
+                execution = ExecutionResult(
+                    0.0, 0, False, False, application_failed=True, failed_suggestions=list(job.suggestions)
+                )
+            else:
+                execution = ExecutionResult(self.runtimes.get(job.suggestions, 1000.0), 0, True, True)
+            on_result(index, JobResult(job, execution, "/stub"))
 
-    def apply_suggestions(self, arguments: Any, suggestion_ids: List[int]) -> PatchApplicationResult:
-        self.applied = hgc.canonical_configuration(suggestion_ids)
-        requested = [str(id) for id in self.applied]
-        if self.applied in self.unpatchable:
-            return PatchApplicationResult(requested=requested, failed=requested)
-        return PatchApplicationResult(requested=requested, applied=requested)
 
-    def execute(self, arguments: Any, timeout: Optional[float], thread_count: int, is_initial: bool = False) -> None:
-        runtime = self.runtimes.get(self.applied, 1000.0)
-        self.execution_result = ExecutionResult(runtime, 0, True, True)
-
-    def deleteFolder(self) -> None:
-        self.deleted += 1
+def _reference(runtime: float) -> CodeConfiguration:
+    configuration = CodeConfiguration("/stub", "/stub/.discopop", "par_settings.json")
+    configuration.execution_result = ExecutionResult(runtime, 0, True, True)
+    return configuration
 
 
 def _hotspots_on_disk(directory: Any, regions: Sequence[Dict[str, Any]]) -> None:
@@ -731,11 +720,11 @@ def _run_driver(
         {},
         logger,
         0,
-        cast(Any, _StubConfiguration(runtimes, baseline)),
+        _reference(baseline),
         _arguments(dot_dp_path=str(tmp_path), **argument_overrides),
         30.0,
         cast(Any, debug_stats),
-        lambda: 1,
+        _Executor(runtimes),
     )
     return debug_stats
 
@@ -810,18 +799,17 @@ def test_an_unpatchable_configuration_is_recorded_as_failed(tmp_path: Any) -> No
     """A conflicting patch must not be measured as if it had been applied."""
     _hotspots_on_disk(tmp_path, [_json_region(1, 100, "YES", [1.0, 50.0])])
     debug_stats: List[DebugStatEntry] = []
-    stub = _StubConfiguration({(1,): 1.0}, 10.0, unpatchable={(1,)})
 
     hgc.execute_hotspot_guided_combination(
         _detection_result([_FakePattern(1, 1, 100, 110)]),
         {},
         logger,
         0,
-        cast(Any, stub),
+        _reference(10.0),
         _arguments(dot_dp_path=str(tmp_path)),
         30.0,
         cast(Any, debug_stats),
-        lambda: 1,
+        _Executor({(1,): 1.0}, unpatchable=[(1,)]),
     )
 
     assert [(entry[0], entry[2], entry[3]) for entry in debug_stats] == [([1], 1, False)]

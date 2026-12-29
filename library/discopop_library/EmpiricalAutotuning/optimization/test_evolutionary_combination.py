@@ -16,10 +16,13 @@ that compiles or executes code is out of scope here (that is covered end-to-end)
 import itertools
 import logging
 import random
-from typing import Dict, Iterator, List, Tuple
+from types import SimpleNamespace
+from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
 
+from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, JobResult, ResultCallback, Stage, StateCallback
 from discopop_library.EmpiricalAutotuning.optimization import evolutionary_combination as ec
 from discopop_library.HostpotLoader.HotspotType import HotspotType
 
@@ -31,6 +34,7 @@ __initialize = getattr(ec, "_" + "_initialize")
 __fill_population = getattr(ec, "_" + "_fill_population")
 __crossover = getattr(ec, "_" + "_crossover")
 __mutate = getattr(ec, "_" + "_mutate")
+__calculate_fitness = getattr(ec, "_" + "_calculate_fitness")
 
 logger = logging.getLogger("test_evolutionary_combination")
 
@@ -279,3 +283,30 @@ def test_nearest_neighbour_order_changes_few_suggestions_between_candidates() ->
     assert sorted(ordered) == sorted(population)
     assert ordered == [(1,), (1, 2), (1, 2, 3), (4,), (4, 5)]
     assert nearest_neighbour_order([]) == []
+
+
+# -- the stage of a generation -------------------------------------------------------
+
+
+def test_a_generation_is_one_stage_of_the_unknown_chromosomes() -> None:
+    stages: List[Stage] = []
+
+    class _Executor(Executor):
+        def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
+            stages.append(stage)
+            for index, job in enumerate(stage.jobs):
+                built = 3 not in job.suggestions
+                execution = ExecutionResult(5.0 if built else 0.1, 0 if built else 1, built, built)
+                on_result(index, JobResult(job, execution, "copy"))
+
+    arguments: Any = SimpleNamespace(configuration="tiny", compile_only=False)
+    reference: Any = SimpleNamespace(execution_result=ExecutionResult(10.0, 0, True, True))
+    _measure((1,), 8.0, True)
+    ec.fitness_cache[(1,)] = 1.25
+    population = [(1,), (3,), (1, 2), (3,), (2,)]
+    evaluated = __calculate_fitness(logger, population, reference, arguments, 20.0, _Executor(arguments), 4)
+
+    assert [stage.name for stage in stages] == ["Generation 4"]
+    assert [job.suggestions for job in stages[0].jobs] == evaluated == [(2,), (1, 2), (3,)]
+    assert all(job.timeout == 20.0 for job in stages[0].jobs)
+    assert ec.fitness_cache == {(1,): 1.25, (2,): 2.0, (1, 2): 2.0, (3,): 0.0}

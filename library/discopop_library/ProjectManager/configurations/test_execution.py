@@ -19,6 +19,7 @@ from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManag
 from discopop_library.ProjectManager.configurations.execution import (
     NOT_EXECUTED_RETURN_CODE,
     _store_execution_result,
+    merge_execution_records,
     record_skipped_execution,
 )
 
@@ -27,7 +28,9 @@ def _arguments(project_dir: str, label_prefix: str = "") -> ProjectManagerArgume
     """A stand-in exposing only what the results writer reads."""
     return cast(
         ProjectManagerArguments,
-        SimpleNamespace(project_dir=project_dir, label_prefix=label_prefix, apply_suggestions=None),
+        SimpleNamespace(
+            project_dir=project_dir, label_prefix=label_prefix, apply_suggestions=None, execution_records=None
+        ),
     )
 
 
@@ -125,3 +128,20 @@ def test_an_equivalent_rerun_still_replaces_the_previous_entry(tmp_path: Path) -
     )
     entries = _entries(str(tmp_path))
     assert len(entries) == 1 and entries[0]["time"] == 4.0
+
+
+def test_entries_collected_elsewhere_are_merged_like_direct_ones(tmp_path: Path) -> None:
+    project_dir = str(tmp_path)
+    names = ("tiny", "execute.sh", "par_settings.json")
+    _store_execution_result(_arguments(project_dir), *names, [1], None, _measurement(5.0))
+
+    collecting = _arguments(project_dir)
+    collecting.execution_records = str(tmp_path / "records")
+    for suggestion, time in ((1, 2.0), (2, 3.0)):
+        _store_execution_result(collecting, *names, [suggestion], None, _measurement(time))
+    assert len(_entries(project_dir)) == 1
+    with open(tmp_path / "records", "a") as f:
+        f.write('["tiny", "exec')  # the process was killed while writing
+    merge_execution_records(_arguments(project_dir), [str(tmp_path / "records")])
+    assert [(e["applied_suggestions"], e["time"]) for e in _entries(project_dir)] == [([1], 2.0), ([2], 3.0)]
+    assert all(e["host"] for e in _entries(project_dir))

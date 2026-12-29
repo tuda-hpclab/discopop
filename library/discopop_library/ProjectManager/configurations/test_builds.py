@@ -35,6 +35,9 @@ from discopop_library.ProjectManager.configurations.builds import (
     build_tree_path_of,
     combine_fingerprint,
     delete_builds,
+    delete_kept_tree,
+    kept_tree_path_of,
+    key_of,
     list_builds,
     manifest_path_of,
     read_build,
@@ -1373,3 +1376,34 @@ def test_a_full_build_in_the_kept_tree_does_not_take_restored_outputs_for_curren
 
 
 OLD_TIME = 1_000_000_000
+
+
+def test_a_slot_is_a_tree_of_its_own_that_can_be_deleted_as_a_whole(project: Dict[str, Path]) -> None:
+    """The trees of parallel builds (the autotuner's --local-workers)."""
+    arguments = _arguments(project["root"])
+    key = BuildKey("cfg", "seq", slot=2)
+    assert _build(project).result == BuildResult.BUILT
+
+    def build() -> BuildOutcome:
+        settings = str(project["configs"] / "seq_settings.json")
+        with build_lock(arguments, key):
+            return ensure_build(
+                arguments, key, str(project["configs"] / "cfg"), settings, str(project["compile"]), 1, BuildPolicy.AUTO
+            )
+
+    outcome = build()
+    assert outcome.result == BuildResult.BUILT and outcome.record is not None and outcome.tree is not None
+    assert os.path.basename(outcome.tree) == outcome.record.build_id == "cfg_seq_w2"
+    assert key_of(outcome.record) == key
+    assert build().result == BuildResult.REUSED
+    # the records of the builds, which other builds may be writing, are not copied into a tree
+    assert not (Path(outcome.tree) / ".discopop" / "project" / "builds").exists()
+
+    # a tree whose last compilation failed has no manifest
+    project["compile"].write_text("#!/bin/bash\nexit 1\n")
+    assert build().result == BuildResult.COMPILE_FAILED
+    delete_kept_tree(arguments, key)
+    assert not os.path.exists(outcome.tree)
+    assert not [path for path in (Path(_project_dir(project)) / "builds").rglob("*") if "_w2" in path.name]
+    assert [record.build_id for record in list_builds(_project_dir(project))] == ["cfg_seq"]
+    assert os.path.isdir(kept_tree_path_of(arguments.project_root, KEY))

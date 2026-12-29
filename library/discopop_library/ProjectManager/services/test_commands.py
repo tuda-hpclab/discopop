@@ -19,6 +19,7 @@ from discopop_library.ProjectManager.services.commands import (
 )
 from discopop_library.ProjectManager.services.requests import (
     AutotunerRequest,
+    SlurmRequest,
     ExplorerRequest,
     PatchRepairRequest,
     BlockerResolutionRequest,
@@ -201,6 +202,22 @@ def test_the_interpreter_bin_is_put_on_the_path_once() -> None:
     environment = environment_with_interpreter_on_path({"PATH": "/usr/bin"})
     assert environment["PATH"] == interpreter_bin + os.pathsep + "/usr/bin"
     assert environment_with_interpreter_on_path(environment)["PATH"] == environment["PATH"]
+
+
+def test_autotuner_command_with_parallel_builds() -> None:
+    assert "--local-workers" not in autotuner_command(_autotuner(), "d", "py")
+    command = autotuner_command(_autotuner(local_workers=3), "d", "py")
+    assert command[command.index("--local-workers") + 1] == "3"
+
+
+def test_autotuner_command_for_slurm() -> None:
+    assert "--executor" not in autotuner_command(_autotuner(), "d", "py")
+    jobs = SlurmRequest(max_packages=3, jobs_per_package=None, max_parallel=4)
+    command = autotuner_command(_autotuner(slurm=jobs), "d", "py")
+    assert command[-4:] == ["--executor", "slurm", "--max-packages", "3"]
+    candidates = SlurmRequest(max_packages=3, jobs_per_package=2, max_parallel=0, shared_builds=False)
+    command = autotuner_command(_autotuner(slurm=candidates), "d", "py")
+    assert command[-5:] == ["--jobs-per-package", "2", "--max-parallel", "0", "--no-shared-builds"]
 
 
 def test_autotuner_command_without_kept_build_trees() -> None:

@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from discopop_library.EmpiricalAutotuning.output import progress
 from discopop_library.EmpiricalAutotuning.output.progress import (
     PROGRESS_PREFIX,
     DebugStatEntry,
@@ -195,3 +196,15 @@ def test_ceiling_events_carry_config_and_contract_fields(tmp_path: Path) -> None
     batch = by_kind["ceiling_batch"]
     assert batch["measured_gain"] is None and batch["expected_gain"] == 1.5 and batch["suspects"] == []
     assert stops[0]["excluded"] == {"compile": [3]} and stops[0]["spent_s"] == 12.35
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_the_events_are_not_printed_on_an_interactive_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], interactive: bool
+) -> None:
+    monkeypatch.setattr(progress, "supports_redrawing", lambda _stream: interactive)
+    reporter = ProgressReporter("tiny", str(tmp_path / "progress.jsonl"))
+    reporter.baseline(1.0, True, 2)
+    reporter.close()
+    assert (PROGRESS_PREFIX in capsys.readouterr().out) != interactive
+    assert "baseline" in (tmp_path / "progress.jsonl").read_text()

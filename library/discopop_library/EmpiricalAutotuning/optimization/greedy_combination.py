@@ -7,13 +7,14 @@
 # directory for details.
 
 from logging import Logger
-from typing import Callable, Dict, List, Tuple, cast
+from typing import Dict, List, Tuple, cast
 
 from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, Stage, candidate_job
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
@@ -32,7 +33,7 @@ def execute_greedy_combination(
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
 ) -> None:
     logger.info("Executing greedy combination.")
 
@@ -68,48 +69,30 @@ def execute_greedy_combination(
         for suggestion in search_bar(ordered_suggestions, desc="Greedy search"):
             candidate = current_config + [suggestion]
 
-            tmp_config = reference_configuration.create_copy(
-                arguments, "par_settings.json", get_unique_configuration_id
-            )
-            tmp_config.apply_suggestions(arguments, candidate)
-            tmp_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-            if not arguments.skip_cleanup:
-                tmp_config.deleteFolder()
+            result = executor.run(Stage("Greedy search", [candidate_job(arguments, candidate, timeout_after)]))[0]
+            debug_stats.append(result.stat_entry())
+            runtime = result.execution.runtime
 
-            exec_res = cast(ExecutionResult, tmp_config.execution_result)
-            debug_stats.append(
-                (
-                    list(candidate),
-                    exec_res.runtime,
-                    exec_res.return_code,
-                    exec_res.result_valid,
-                    exec_res.thread_sanitizer,
-                    tmp_config.root_path,
-                    cast(ExecutionResult, tmp_config.execution_result).failed_suggestions,
-                )
-            )
-
-            is_valid = exec_res.return_code == 0 and exec_res.result_valid and exec_res.thread_sanitizer
-            if is_valid and exec_res.runtime < current_runtime:
+            if result.valid and runtime < current_runtime:
                 logger.info(
                     "Accepted suggestion "
                     + str(suggestion)
                     + ": "
                     + str(round(current_runtime, 3))
                     + "s -> "
-                    + str(round(exec_res.runtime, 3))
+                    + str(round(runtime, 3))
                     + "s"
                 )
                 current_config = candidate
-                current_runtime = exec_res.runtime
+                current_runtime = runtime
             else:
                 logger.info(
                     "Rejected suggestion "
                     + str(suggestion)
                     + " (valid="
-                    + str(is_valid)
+                    + str(result.valid)
                     + ", runtime="
-                    + str(round(exec_res.runtime, 3))
+                    + str(round(runtime, 3))
                     + "s)"
                 )
 

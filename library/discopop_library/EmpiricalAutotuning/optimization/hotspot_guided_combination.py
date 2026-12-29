@@ -39,6 +39,7 @@ from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combin
 )
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.executor import Executor, Stage, candidate_job
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
@@ -468,10 +469,11 @@ def _evaluate(
     reference_configuration: CodeConfiguration,
     arguments: AutotunerArguments,
     timeout_after: float,
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
     debug_stats: List[DebugStatEntry],
     logger: Logger,
     deadline: Optional[float],
+    stage_name: str,
 ) -> Tuple[float, bool]:
     """Compile and run one configuration. Returns (runtime, is_valid)."""
     configuration = canonical_configuration(suggestion_ids)
@@ -491,44 +493,21 @@ def _evaluate(
     if deadline is not None and time.time() > deadline:
         raise SearchBudgetExhausted()
 
-    tmp_config = reference_configuration.create_copy(arguments, "par_settings.json", get_unique_configuration_id)
+    result = executor.run(Stage(stage_name, [candidate_job(arguments, configuration, timeout_after)]))[0]
     # A conflicting patch would otherwise be measured as if it had been applied, which
     # would make a rejected suggestion look merely useless instead of inapplicable.
-    patch_result = tmp_config.apply_suggestions(arguments, list(configuration))
-    if patch_result is not None and patch_result.failure:
+    if result.execution.application_failed:
         logger.info(
-            "Could not apply suggestions "
-            + str(list(configuration))
-            + ". "
-            + patch_result.summary()
-            + " Treating the configuration as failed."
+            "Could not apply suggestions " + str(list(configuration)) + ". Treating the configuration as failed."
         )
-        failed_suggestions = patch_result.unapplied_ids
-        debug_stats.append((list(configuration), 0.0, 1, False, False, tmp_config.root_path, failed_suggestions))
-        if not arguments.skip_cleanup:
-            tmp_config.deleteFolder()
+        failed_suggestions = result.execution.failed_suggestions
+        debug_stats.append((list(configuration), 0.0, 1, False, False, result.root_path, failed_suggestions))
         cache.store(configuration, 0.0, False)
         return 0.0, False
 
-    tmp_config.execute(arguments, timeout=timeout_after, thread_count=arguments.thread_count)
-    if not arguments.skip_cleanup:
-        tmp_config.deleteFolder()
-
-    exec_res = cast(ExecutionResult, tmp_config.execution_result)
-    debug_stats.append(
-        (
-            list(configuration),
-            exec_res.runtime,
-            exec_res.return_code,
-            exec_res.result_valid,
-            exec_res.thread_sanitizer,
-            tmp_config.root_path,
-            exec_res.failed_suggestions,
-        )
-    )
-    is_valid = exec_res.return_code == 0 and exec_res.result_valid and exec_res.thread_sanitizer
-    cache.store(configuration, exec_res.runtime, is_valid)
-    return exec_res.runtime, is_valid
+    debug_stats.append(result.stat_entry())
+    cache.store(configuration, result.execution.runtime, result.valid)
+    return result.execution.runtime, result.valid
 
 
 def execute_hotspot_guided_combination(
@@ -540,7 +519,7 @@ def execute_hotspot_guided_combination(
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
 ) -> None:
     logger.info("Executing hotspot-guided region descent.")
 
@@ -569,7 +548,7 @@ def execute_hotspot_guided_combination(
             arguments,
             timeout_after,
             debug_stats,
-            get_unique_configuration_id,
+            executor,
         )
         return
     if hotspots_are_degenerate(hotspot_regions):
@@ -602,7 +581,7 @@ def execute_hotspot_guided_combination(
             arguments,
             timeout_after,
             debug_stats,
-            get_unique_configuration_id,
+            executor,
         )
         return
     __log_region_overview(logger, regions, arguments.hs_min_share)
@@ -621,6 +600,8 @@ def execute_hotspot_guided_combination(
     excluded: Set[SUGGESTION_ID] = set()
     deadline = time.time() + time_limit_s if time_limit_s > 0 else None
 
+    stage_name = "Hotspot descent"
+
     def evaluate(config: Sequence[SUGGESTION_ID]) -> Tuple[float, bool]:
         return _evaluate(
             config,
@@ -628,10 +609,11 @@ def execute_hotspot_guided_combination(
             reference_configuration,
             arguments,
             timeout_after,
-            get_unique_configuration_id,
+            executor,
             debug_stats,
             logger,
             deadline,
+            stage_name,
         )
 
     logger.info(
@@ -661,6 +643,7 @@ def execute_hotspot_guided_combination(
 
     # -- Phase 5: removal refinement -------------------------------------------------
     if accepted and not stopped_early and not arguments.skip_removal_pass:
+        stage_name = "Removal pass"
         try:
             accepted, best_runtime = __removal_pass(accepted, best_runtime, evaluate, arguments, logger)
         except SearchBudgetExhausted:
@@ -794,7 +777,7 @@ def __fall_back_to_coordinate_descent(
     arguments: AutotunerArguments,
     timeout_after: float,
     debug_stats: List[DebugStatEntry],
-    get_unique_configuration_id: Callable[[], int],
+    executor: Executor,
 ) -> None:
     """Run the hotspot-free search in place of the descent, and say so.
 
@@ -827,7 +810,7 @@ def __fall_back_to_coordinate_descent(
         arguments,
         timeout_after,
         debug_stats,
-        get_unique_configuration_id,
+        executor,
     )
 
 
