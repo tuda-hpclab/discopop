@@ -844,7 +844,7 @@ def test_the_search_is_hidden_until_the_user_asks_for_it(fixture: Fixture) -> No
         assert label.height() >= label.heightForWidth(label.width())  # not cut off
     section.continue_button.click()
     assert panel.run_button.isVisible() and panel.splitter.isVisible() and not section.details.isVisible()
-    assert section.continue_button.text() == "Hide Autotuning"
+    assert section.continue_button.text() == "Back to Prediction"
     section.continue_button.click()
     assert not panel.run_button.isVisible() and section.continue_button.text() == "Continue with Autotuning"
 
@@ -857,6 +857,7 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     add_patches(fixture, "3", "4", "5")
     add_hotspots(fixture, "tiny")
     panel.show_autotuning(True)
+    panel.run_settings.set_expanded(True)
     panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
     panel.budget_minutes.setValue(5)
     panel.repetitions.setValue(4)
@@ -876,7 +877,8 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
         "does not pay off",
     ]
     assert panel.header.chip.text() == "Selection measured: 2.00x" and section.banner.isHidden()
-    assert not panel.autotuning_shown() and not panel.find_button.is_running() and panel.run_button.isEnabled()
+    assert not panel.autotuning_shown() and not panel.run_settings.is_expanded()
+    assert not panel.find_button.is_running() and panel.run_button.isEnabled()
     assert fixture.events == [AutotuningFinished()]
     section.apply_button.click()
     assert applied == [["3"]]
@@ -996,21 +998,33 @@ def test_an_unmeasured_or_outdated_selection(
     assert "Out of date" in section.predict_label.text() and not section.apply_button.isEnabled()
 
 
-def test_the_hidden_settings_of_the_measurement_are_named(
-    fixture: Fixture, dialog_answers: DialogRecorder, monkeypatch: pytest.MonkeyPatch
+def test_the_run_settings_are_shared_by_the_selection_and_the_search(
+    fixture: Fixture, dialog_answers: DialogRecorder
 ) -> None:
-    panel, label = fixture.panel, fixture.panel.optimizer_section.settings_label
-    assert label.text().startswith("Measured on this computer, threads: CPU count / 2, 3 runs per program.")
+    panel = fixture.panel
+    panel.show()
+    settings = panel.run_settings
+    with mock.patch("os.cpu_count", return_value=12):
+        settings.refresh_summary()
+    assert settings.toggle.text() == "▸ Run settings — this computer, 6 threads, 3 runs per program"
+    assert not panel.threads.isVisible()
+    settings.toggle.click()
+    # without opening the search, whose settings are left out
+    assert not panel.execution_section.local_workers.isVisible()
+    assert panel.threads.isVisible() and panel.execution_section.isVisible() and not panel.autotuning_shown()
     panel.threads.setCurrentText("4")
-    panel.repetitions.setValue(5)
-    assert "threads: 4, 5 runs per program" in label.text()
+    panel.show_autotuning(True)
+    assert panel.threads.isVisible() and panel.execution_section.local_workers.isVisible()
+    settings.toggle.click()
+    assert settings.toggle.text().endswith("this computer, 4 threads, 1 run per program")
+    panel.show_autotuning(False)
 
-    # a setting that keeps the steps from starting is shown
+    # a missing setting is shown right there
     panel.execution_section.cluster_radio.click()
-    assert "on a cluster (none selected)" in label.text()
+    assert "no cluster selected" in settings.toggle.text()
     panel.find_selection()
     assert dialog_answers.titles("show_error") == ["No Cluster Selected"]
-    assert panel.autotuning_shown() and not panel.running
+    assert panel.execution_section.isVisible() and not panel.autotuning_shown() and not panel.running
 
 
 @pytest.mark.parametrize("runtime, previous_speedup, kept", [(5.0, 3.0, "7"), (5.0, 1.5, "3"), (11.0, 0.9, "7")])

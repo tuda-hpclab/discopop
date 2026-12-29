@@ -9,7 +9,7 @@
 """The Autotuning tab: the predicted selection and its measurement, the options of the autotuner, the live progress of
 its search and its console.
 
-"Find Best Selection" runs the optimizer, which predicts a selection, and compares it with the sequential program
+"Predict and Measure" runs the optimizer, which predicts a selection, and compares it with the sequential program
 (``optimizer_section.py``). The search of the autotuner, which measures many combinations, only runs on request; its
 settings and charts are hidden until then.
 
@@ -21,12 +21,17 @@ import queue
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QRadioButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QTabWidget,
@@ -138,7 +143,7 @@ _MAX_BUDGET_MINUTES = 100000
 DEFAULT_ALGORITHM = "Hotspot-guided region descent"
 HOTSPOT_TYPES = ("yes", "maybe", "no")
 DESCRIPTION = "Finds a fast combination of suggestions: predicted first, then measured."
-FIND = "Find Best Selection"
+FIND = "Predict and Measure"
 UNMEASURED_TEXT = (
     "The selection is only a prediction: neither its speedup nor the correctness of the results was checked. Continue?"
 )
@@ -154,6 +159,7 @@ RESUME_LATER = "Resume Later"
 END_SEARCH = "End the Search"
 
 _MAX_REPETITIONS = 1000
+_RUN_SETTINGS_MIN_HEIGHT = 130
 _OPTIONS_MIN_WIDTH = 480
 
 
@@ -165,7 +171,7 @@ def _set_state_text(label: QLabel, text: str, active: bool) -> None:
 
 @dataclass
 class _SelectionRun:
-    """The steps after "Find Best Selection"."""
+    """The steps after "Predict and Measure"."""
 
     request: AutotunerRequest
     # still to be measured, one after the other
@@ -241,9 +247,11 @@ class AutotuningPanel(Panel):
         self.unfinished_banner.add_action(self.resume_button)
         self.unfinished_banner.add_action(self.discard_button)
 
-        self.splitter = widgets.SettingsSplitter(self._build_left_side(), self._build_right_side(), _OPTIONS_MIN_WIDTH)
         # the search of the autotuner, hidden until the user asks for it
         self.autotuning_area = QWidget()
+        self.autotuning_area.hide()
+        self.run_settings = self._build_run_settings()
+        self.splitter = widgets.SettingsSplitter(self._build_left_side(), self._build_right_side(), _OPTIONS_MIN_WIDTH)
         area_layout = QVBoxLayout(self.autotuning_area)
         area_layout.setContentsMargins(0, 0, 0, 0)
         area_layout.addLayout(
@@ -255,15 +263,13 @@ class AutotuningPanel(Panel):
         layout.addWidget(self.header)
         layout.addWidget(self.prerequisites_banner)
         layout.addWidget(self.unfinished_banner)
+        layout.addWidget(self.run_settings)
         layout.addWidget(self.optimizer_section)
         layout.addWidget(self.autotuning_area, 1)
         layout.addStretch(0)
         self.show_autotuning(False)
 
-        self.threads.currentTextChanged.connect(lambda _text: self._show_run_settings())
-        self.repetitions.valueChanged.connect(lambda _value: self._show_run_settings())
-        self.execution_section.changed.connect(self._show_run_settings)
-        self._show_run_settings()
+        self.execution_section.changed.connect(self._update_algorithm_hint)
         self._update_mode_widgets()
         self._update_algorithm_hint()
         self._update_ui()
@@ -283,14 +289,8 @@ class AutotuningPanel(Panel):
         """Show the settings, the charts and the Run button of the autotuner's search."""
         self.autotuning_area.setVisible(shown)
         self.optimizer_section.set_autotuning_shown(shown)
-
-    def _show_run_settings(self) -> None:
-        section = self.execution_section
-        if section.place == CLUSTER:
-            place = "on the cluster " + section.cluster if section.cluster else "on a cluster (none selected)"
-        else:
-            place = "on this computer" + (" with Slurm" if section.selected else "")
-        self.optimizer_section.set_run_settings(place, self.threads.value(), self.repetitions.value())
+        self.execution_section.set_search(shown)
+        self.run_settings.refresh_summary()
 
     def autotuning_shown(self) -> bool:
         return not self.autotuning_area.isHidden()
@@ -301,15 +301,14 @@ class AutotuningPanel(Panel):
         options = QWidget()
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
-        self.execution_section = ExecutionSection(self.arguments.project_dir, open_clusters=self._open_clusters)
-        self.execution_section.changed.connect(self._update_algorithm_hint)
         options_layout.addWidget(self._build_settings())
-        options_layout.addWidget(self.execution_section)
         options_layout.addWidget(self._build_selection())
         options_layout.addWidget(self._build_advanced())
         return options
 
-    def _build_settings(self) -> QWidget:
+    def _build_run_settings(self) -> widgets.CollapsibleSection:
+        """Where and how programs are measured, for the predicted selection and the search alike."""
+        self.execution_section = ExecutionSection(self.arguments.project_dir, open_clusters=self._open_clusters)
         self.threads = widgets.ThreadSelector()
         # Kept apart from the count used for the measured runs (Execute tab): the search performs one program
         # execution per candidate, so repeating every one of them multiplies the tuning time. It changes the
@@ -317,7 +316,55 @@ class AutotuningPanel(Panel):
         self.repetitions = QSpinBox()
         self.repetitions.setRange(1, _MAX_REPETITIONS)
         self.repetitions.setValue(DEFAULT_TUNING_REPETITIONS)
+        measurement = widgets.FormSection("Measurement")
+        measurement.add_row("Threads:", self.threads, "auto = CPU count / 2; custom counts can be typed.")
+        measurement.add_row(
+            "Repetitions:",
+            self.repetitions,
+            "Runs per candidate; the median decides its rank. Above 1 multiplies the tuning time. A predicted "
+            f"selection is compared with at least {optimizer_selection.MIN_REPETITIONS} runs.",
+        )
+        content = QWidget()
+        cards = QHBoxLayout(content)
+        cards.setContentsMargins(0, 0, 0, 0)
+        cards.setSpacing(widgets.CARD_SPACING)
+        for card in (self.execution_section, measurement):
+            cards.addWidget(card, 1, Qt.AlignmentFlag.AlignTop)
+        # as high as the cards, but they scroll rather than making the window higher than the screen
+        area = QScrollArea()
+        area.setObjectName(widgets.CLEAR_SCROLL_NAME)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setSizeAdjustPolicy(QScrollArea.SizeAdjustPolicy.AdjustToContents)
+        area.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        area.setMinimumHeight(_RUN_SETTINGS_MIN_HEIGHT)
+        area.setWidget(content)
+        section = widgets.CollapsibleSection("Run settings", area)
+        section.set_summary_provider(self._summarize_run_settings)
+        self.threads.currentTextChanged.connect(lambda _text: section.refresh_summary())
+        self.repetitions.valueChanged.connect(lambda _value: section.refresh_summary())
+        self.execution_section.changed.connect(section.refresh_summary)
+        return section
 
+    def _summarize_run_settings(self) -> str:
+        execution, threads = self.execution_section, self.threads.value()
+        if execution.place == CLUSTER:
+            place = "cluster " + execution.cluster if execution.cluster else "no cluster selected"
+        else:
+            place = "Slurm" if execution.selected else "this computer"
+        if threads != widgets.THREAD_AUTO:
+            count = threads + " threads"
+        elif execution.place == CLUSTER:
+            count = "number of threads missing"
+        else:
+            count = f"{optimizer_selection.get_local_threads(threads)} threads"
+        runs = self.repetitions.value()
+        if not self.autotuning_shown():
+            runs = max(runs, optimizer_selection.MIN_REPETITIONS)
+        return f"{place}, {count}, " + ("1 run" if runs == 1 else f"{runs} runs") + " per program"
+
+    def _build_settings(self) -> QWidget:
         self.hotspot_type_checks: Dict[str, QCheckBox] = {}
         for hotspot_type in HOTSPOT_TYPES:
             check = QCheckBox(hotspot_type.upper())
@@ -354,12 +401,6 @@ class AutotuningPanel(Panel):
             "Correctness on:",
             self.correctness_combo,
             "Correctness is checked on this configuration; a smaller one than the tuning configuration saves time.",
-        )
-        section.add_row("Threads:", self.threads, "auto = CPU count / 2; custom counts can be typed.")
-        section.add_row(
-            "Repetitions:",
-            self.repetitions,
-            "Runs per candidate; the median decides its rank. Above 1 multiplies the tuning time.",
         )
         section.add_row(
             "Hotspot types:",
@@ -842,12 +883,13 @@ class AutotuningPanel(Panel):
         if self.execution_section.place != CLUSTER:
             start(self._snapshot_request())
         elif not self.execution_section.cluster:
-            self.show_autotuning(True)
+            self.run_settings.set_expanded(True)
             dialogs.show_error(self, "No Cluster Selected", "Set up a cluster in the card Execution first.")
         elif self.threads.value() == widgets.THREAD_AUTO:
-            self.show_autotuning(True)
+            self.run_settings.set_expanded(True)
             text = "Enter the number of threads: the nodes of the cluster differ from this computer."
             dialogs.show_error(self, "Number of Threads", text)
+            self.threads.setFocus()
         else:
             self._prepare(self._snapshot_request(), self.execution_section.cluster, start)
 
@@ -1015,6 +1057,7 @@ class AutotuningPanel(Panel):
         self.running = True
         self._update_unfinished()
         button.set_running(True)
+        self.run_settings.set_expanded(False)  # room for the results
         self.update_tab_state()
         self.set_busy(True)
         self.output_requested.emit()

@@ -32,9 +32,9 @@ from discopop_library.ProjectManager.services.optimizer_selection import Selecti
 
 COLUMNS = ("ID", "Loop", "Predicted saving", "Result")
 CONTINUE = "Continue with Autotuning"
-HIDE = "Hide Autotuning"
-NOT_PREDICTED = "Not run yet. The optimizer predicts the most beneficial loops from the hotspot data."
-NOT_MEASURED = "Not run yet. The selection is compared with the sequential program."
+BACK = "Back to Prediction"
+NOT_PREDICTED = "Not run yet: the optimizer predicts the most beneficial loops from the hotspot data."
+NOT_MEASURED = "Not run yet: the selection is compared with the sequential program."
 OUTDATED = "Out of date: the suggestions, the hotspot data or the sources changed since."
 NOTHING_SELECTED = "The optimizer expects none of the rated loops to pay off."
 COVERAGE = (
@@ -83,11 +83,9 @@ class OptimizerSection(QWidget):
         self.apply_button = widgets.create_button("Apply Selection", apply_selection)
         self.continue_button = widgets.create_button(CONTINUE, toggle_autotuning)
 
-        steps = widgets.FormSection("Best Selection")
+        steps = widgets.FormSection("Predicted Selection")
         steps.add_row("1. Predict:", self.predict_label, stretch_field=True)
         steps.add_row("2. Measure:", self.measure_label, stretch_field=True)
-        self.settings_label = widgets.caption_label("")
-        steps.add_widget(self.settings_label)
         steps.add_widget(self.all_inputs_check)
         self.steps = steps
 
@@ -119,17 +117,8 @@ class OptimizerSection(QWidget):
         self.banner.hide()
 
     def set_autotuning_shown(self, shown: bool) -> None:
-        self.continue_button.setText(HIDE if shown else CONTINUE)
+        self.continue_button.setText(BACK if shown else CONTINUE)
         self.details.setVisible(not shown)
-
-    def set_run_settings(self, place: str, threads: str, repetitions: int) -> None:
-        """The settings of the autotuning used by the measurement: they are hidden, but decide where programs run."""
-        count = "CPU count / 2" if threads == widgets.THREAD_AUTO else threads
-        runs = max(repetitions, service.MIN_REPETITIONS)
-        self.settings_label.setText(
-            f"Measured {place}, threads: {count}, {runs} runs per program. "
-            "To change this, continue with the autotuning."
-        )
 
     def other_configurations(self, configuration: Optional[str]) -> List[str]:
         """The other configurations to be measured: those with hotspot data, if the user wants it."""
