@@ -78,6 +78,11 @@ class Phase:
     next_query: float = 0.0
 
 
+def new_exchange_name() -> str:
+    """The name of the directory in which a search exchanges files with its Slurm jobs."""
+    return time.strftime("%Y-%m-%d_%H-%M-%S_") + str(os.getpid())
+
+
 class Site(ABC):
     """A place with Slurm."""
 
@@ -110,6 +115,14 @@ class Site(ABC):
         """Add the executions of a phase to those of the project."""
 
     @abstractmethod
+    def usable(self, names: Sequence[str]) -> bool:
+        """Whether a stage can go on with its phases ``names``, submitted by an earlier process: everything about them
+        is still there. If the last one was refused, it can be submitted again."""
+
+    def leave(self) -> None:
+        """Instead of :meth:`close`: another process goes on with the search."""
+
+    @abstractmethod
     def delete_copy(self, job: Job, copy_id: int) -> None:
         """Delete the copy of the project a job may have left behind."""
 
@@ -122,12 +135,17 @@ class LocalSite(Site):
     """This computer can submit Slurm jobs and shares its files with the nodes."""
 
     def __init__(
-        self, arguments: AutotunerArguments, warn: Callable[[str], None], directory: Optional[Path] = None
+        self,
+        arguments: AutotunerArguments,
+        warn: Callable[[str], None],
+        directory: Optional[Path] = None,
+        run: str = "",
     ) -> None:
-        """``directory`` is where files are exchanged with the nodes, by default a new one in the project."""
+        """``directory`` is where files are exchanged with the nodes, by default one in the project that is named
+        ``run``."""
         self._arguments = arguments
         self._warn = warn
-        run = time.strftime("%Y-%m-%d_%H-%M-%S_") + str(os.getpid())
+        run = run or new_exchange_name()
         builds = builds_dir_of(os.path.abspath(arguments.project_path) + "/.discopop/project")
         self._directory = directory or Path(builds, "slurm", run)
         self.poll_seconds = POLL_SECONDS
@@ -154,7 +172,14 @@ class LocalSite(Site):
         parallel: int,
         after: Optional[str] = None,
     ) -> JobArray:
+        """An array that an earlier process submitted is not submitted again."""
         directory = self._directory / phase.name
+        noted = self.submitted(phase.name)
+        if "error" in noted:
+            raise (SlurmUnknown if noted["unknown"] else SlurmError)(noted["error"])
+        if noted:
+            phase.logs = noted["logs"]
+            return JobArray(**noted["array"])
         with deferred_interrupt():
             directory.mkdir(parents=True)
             warnings: List[str] = []
@@ -248,6 +273,20 @@ class LocalSite(Site):
             _cancel_arrays([array for _, array in submitted])
         return [phase for phase, _ in submitted]
 
+    def usable(self, names: Sequence[str]) -> bool:
+        last = self._directory / names[-1]
+        if not all((self._directory / name / SUBMITTED).exists() for name in names[:-1]):
+            return False
+        if not last.exists():
+            return len(names) > 1
+        if not (last / SUBMITTED).exists():
+            # killed while submitting: a job nobody knows ends at once without its files
+            shutil.rmtree(last)
+            return False
+        if "error" in self.submitted(names[-1]):
+            shutil.rmtree(last)
+        return True
+
     def store_records(self, phase: Phase) -> None:
         records = sorted(str(path) for path in (self._directory / phase.name).glob("records_*"))
         merge_execution_records(project_manager_arguments(self._arguments, None), records)
@@ -319,16 +358,21 @@ def options_of(arguments: AutotunerArguments, exclusive: bool) -> str:
 
 @contextmanager
 def deferred_interrupt() -> Iterator[None]:
-    """Hold back a Ctrl-C until the block has ended: it must not separate a submitted job from its id. It is raised
-    also if the block fails, as the caller may go on after the error."""
+    """Hold back a Ctrl-C and what leaves the search (leaving.py) until the block has ended, also with an error: they
+    must not separate a submitted job from its id."""
     received: List[int] = []
-    previous = signal.signal(signal.SIGINT, lambda number, _frame: received.append(number))
+    numbers = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    previous = {number: signal.getsignal(number) for number in numbers}
+    for number in numbers:
+        if previous[number] != signal.SIG_IGN:
+            signal.signal(number, lambda number, _frame: received.append(number))
     try:
         yield
     finally:
-        signal.signal(signal.SIGINT, previous)
-        if received:
-            raise KeyboardInterrupt
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        for received_number in received:
+            os.kill(os.getpid(), received_number)
 
 
 def _create_folder(folder: str) -> None:

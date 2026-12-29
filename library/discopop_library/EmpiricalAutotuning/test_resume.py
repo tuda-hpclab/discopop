@@ -17,21 +17,28 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
+
+from discopop_library.Cluster.conftest import fake_ssh  # noqa: F401
+from discopop_library.Cluster.settings import Cluster, save_cluster
 
 SUGGESTIONS = (1, 2, 3, 4, 5)
 
 # The tuner with a detection result of one do-all per suggestion, which would otherwise need the explorer.
 _TUNER = """
 from types import SimpleNamespace
-from discopop_library.EmpiricalAutotuning import Autotuner
+from discopop_library.EmpiricalAutotuning import Autotuner, cluster_site, slurm_executor, slurm_site
 from discopop_library.EmpiricalAutotuning.__main__ import main
 from discopop_library.EmpiricalAutotuning.optimization.test_hotspot_guided_combination import (
     _detection_result, _FakePattern
 )
 Autotuner.load_detection_result = lambda _path: _detection_result([_FakePattern(i, i, 1, 3) for i in range(1, 6)])
+# the waiting of a real cluster
+slurm_site.POLL_SECONDS, slurm_site.QUERY_SECONDS, slurm_executor.GRACE_SECONDS = 0.05, 0.2, 0.5
+for name in ("FIRST_POLL_SECONDS", "RUNNING_POLL_SECONDS", "WAITING_POLL_SECONDS", "LOGIN_POLL_SECONDS"):
+    setattr(cluster_site, name, 0.05)
 main()
 """
 
@@ -76,7 +83,9 @@ def _hotspots() -> Dict[str, Any]:
     return {"code_regions": regions}
 
 
-def _start(project: Path, *options: str, hash_seed: int = 0) -> "subprocess.Popen[str]":
+def _start(
+    project: Path, *options: str, hash_seed: int = 0, directory: Optional[Path] = None
+) -> "subprocess.Popen[str]":
     environment = {
         **os.environ,
         "PYTHONPATH": os.pathsep.join(path for path in sys.path if path),
@@ -84,7 +93,7 @@ def _start(project: Path, *options: str, hash_seed: int = 0) -> "subprocess.Pope
     }
     return subprocess.Popen(
         [sys.executable, "-c", _TUNER, *options],
-        cwd=project / ".discopop",
+        cwd=directory or project / ".discopop",
         env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -335,3 +344,186 @@ def test_a_closed_gui_leaves_or_ends_the_search_as_chosen(project: Path, number:
         resumed = _start(project, "--resume")
         said = resumed.communicate(timeout=60)[0]
         assert resumed.returncode == 0, said
+
+
+@pytest.mark.parametrize("options", [["-A", "0"], ["-A", "3"], ["-A", "4"]], ids=" ".join)
+def test_a_stop_during_the_replay_keeps_what_is_recorded(project: Path, options: List[str]) -> None:
+    search = _start(project, *_search(*options))
+    _wait_for_results(project, search, 4)
+    os.kill(search.pid, signal.SIGTERM)
+    assert search.wait(60) == 143
+    recorded = _results(project)
+    resumed = _start(project, "--resume")
+    assert resumed.stdout is not None
+    said = ""
+    while '"event": "stage_started"' not in said:  # the replay of the first stage
+        said = resumed.stdout.readline()
+    os.killpg(resumed.pid, signal.SIGINT)
+    said = resumed.communicate(timeout=60)[0]
+    assert resumed.returncode == 0, said
+    results, measurements, _ = _outcome(project)
+    if options != ["-A", "3"]:  # which lists only its result there
+        # and the best combination, if it was not stopped as well
+        assert recorded <= len(measurements) <= recorded + 1
+    assert "1" in results["cfg"]["applied_suggestions"]
+
+
+def test_directories_that_are_not_of_the_search_are_kept(project: Path) -> None:
+    """E.g. the copies of an earlier one with --skip-cleanup, whose ids start at 1 as well."""
+    foreign = [project.parent / f"cfg_par_settings.json_proj_{number}" for number in range(1, 12)]
+    for directory in foreign:
+        directory.mkdir()
+    _left_search(project, "--local-workers", "2")
+    assert _start(project, "--resume").wait(60) == 0
+    _reset(project)
+    _left_search(project, "--local-workers", "2")
+    assert _start(project, "--discard-unfinished").wait(60) == 0
+    assert all(directory.is_dir() for directory in foreign)
+
+
+def test_the_current_directory_can_be_the_project(project: Path) -> None:
+    """What the tuner writes there must not count as a changed source."""
+    options = [*_search("-A", "0"), "--dot-dp-path", str(project / ".discopop")]
+    search = _start(project, *options, directory=project)
+    _wait_for_results(project, search, 2)
+    os.kill(search.pid, signal.SIGTERM)
+    assert search.wait(60) == 143
+    resumed = _start(project, "--resume", *options[-2:], directory=project)
+    said = resumed.communicate(timeout=60)[0]
+    assert resumed.returncode == 0, said
+
+
+# ── Slurm jobs ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(params=["slurm", "cluster"])
+def place(request: pytest.FixtureRequest, tmp_path: Path, fake_ssh: Path, fake_slurm: Path) -> List[str]:  # noqa: F811
+    """The options for a search with Slurm jobs, submitted here or on a login node."""
+    if request.param == "slurm":
+        return ["--executor", "slurm", "--max-packages", "2"]
+    save_cluster(Cluster("lab", "me@login", str(tmp_path / "base"), python="cluster_python", setup="export SETUP=1"))
+    return ["--executor", "cluster", "--confirm-transfer", "--max-packages", "2"]
+
+
+def _submitted(project: Path) -> int:
+    return Counter(entry["entry"] for entry in _entries(project))["submitted"]
+
+
+def _all_ended(fake_slurm: Path) -> bool:
+    queues = [job / "queue" for job in fake_slurm.glob("job_*")]
+    return all(queue.exists() and not queue.read_text() for queue in queues)
+
+
+def _nothing_left(project: Path) -> bool:
+    exchanged = [*project.glob(".discopop/project/builds/slurm/*"), *project.parent.glob("base/*/exchange/*")]
+    copies = [name for name in _next_to(project) if name.startswith("cfg_")]
+    return exchanged == [] and copies == [] and list(project.parent.glob("base/*/cfg_*")) == []
+
+
+@pytest.mark.parametrize("options", [["-A", "0"], ["-A", "0", "--no-shared-builds"], ["-A", "5"]], ids=" ".join)
+def test_slurm_jobs_are_picked_up(project: Path, place: List[str], fake_slurm: Path, options: List[str]) -> None:
+    """The tuner is killed again and again, whatever it is doing. Nothing is built or run twice."""
+    if place[1] == "cluster" and options == ["-A", "5"]:
+        pytest.skip("its many small stages take more than a minute with the login node")
+    command = _search(*options, *place)
+    search = _start(project, *command)
+    said = search.communicate(timeout=100)[0]
+    assert search.returncode == 0, said
+    expected, runs, jobs = _outcome(project), _log(project), len(list(fake_slurm.glob("job_*")))
+    assert _nothing_left(project)
+
+    _reset(project)
+    kills = 0
+    # to log in and to look at the working copy takes a while each time
+    step = 5 if "cluster" in place else 2
+    search = _start(project, *command)
+    while search.poll() is None:
+        # some entries later, but in most cases not when one was just written
+        seen = len(_entries(project))
+        while len(_entries(project)) < max(seen, 4) + step + kills % 3 and search.poll() is None:
+            time.sleep(0.01)
+        time.sleep(0.07 * (kills % 4))
+        # a tuner killed during sbatch does not know the job (on a cluster, the login node notes it)
+        entries = Counter(entry["entry"] for entry in _entries(project))
+        submitting = place[1] == "slurm" and entries["phase"] > entries["submitted"]
+        if search.poll() is None:
+            os.kill(search.pid, signal.SIGKILL if kills % 2 and not submitting else signal.SIGTERM)
+            said = search.communicate(timeout=60)[0]
+            if _entries(project)[-1]["entry"] == "end":
+                break  # it had finished
+            assert search.returncode in (143, -signal.SIGTERM, -signal.SIGKILL), said
+            kills += 1
+            search = _start(project, "--resume", hash_seed=kills)
+    assert _entries(project)[-1] == {"entry": "end", "reason": "finished"}, said or search.communicate()[0]
+    assert kills > 2
+    assert _outcome(project) == expected
+    assert _log(project) == runs
+    assert len(list(fake_slurm.glob("job_*"))) == 2 * jobs
+    assert _nothing_left(project)
+
+
+def test_what_was_submitted_goes_on_without_the_tuner(project: Path, place: List[str], fake_slurm: Path) -> None:
+    search = _start(project, *_search("-A", "0", *place))
+    while _submitted(project) < 4:  # the reference and the candidates, builds and runs each
+        assert search.poll() is None
+        time.sleep(0.01)
+    os.kill(search.pid, signal.SIGTERM)
+    assert search.wait(60) == 143
+    assert not list(fake_slurm.glob("job_*/cancelled"))
+    deadline = time.time() + 30
+    while _log(project)["done"] < 5 and time.time() < deadline:
+        time.sleep(0.05)
+    assert _log(project)["done"] == 5  # suggestion 3 does not build
+
+
+def test_slurm_jobs_of_a_discarded_search_are_cancelled(project: Path, place: List[str], fake_slurm: Path) -> None:
+    (fake_slurm / "pending").touch()
+    search = _start(project, *_search("-A", "0", *place))
+    while _submitted(project) < 2:
+        assert search.poll() is None
+        time.sleep(0.01)
+    os.kill(search.pid, signal.SIGTERM)
+    assert search.wait(60) == 143
+    # without a result, but the jobs wait in the queue already
+    assert "unfinished search" in _start(project, *_search("-A", "0", *place)).communicate(timeout=60)[0]
+    discard = _start(project, "--discard-unfinished")
+    said = discard.communicate(timeout=60)[0]
+    assert discard.returncode == 0, said
+    assert len(list(fake_slurm.glob("job_*/cancelled"))) == 2
+    assert _nothing_left(project)
+
+
+def test_candidates_are_submitted_again_if_the_exchanged_files_are_gone(
+    project: Path, place: List[str], fake_slurm: Path
+) -> None:
+    """Clusters delete old files from their scratch directories."""
+    search = _start(project, *_search("-A", "0", *place))
+    while _submitted(project) < 4:
+        assert search.poll() is None
+        time.sleep(0.01)
+    os.kill(search.pid, signal.SIGTERM)
+    assert search.wait(60) == 143
+    before = _results(project)
+    while not _all_ended(fake_slurm):
+        time.sleep(0.05)
+    for directory in [*project.glob(".discopop/project/builds/slurm/*"), *project.parent.glob("base/*")]:
+        shutil.rmtree(directory)
+    resumed = _start(project, "--resume")
+    said = resumed.communicate(timeout=100)[0]
+    assert resumed.returncode == 0, said
+    assert _results(project) == 7 and before < 6
+    assert _outcome(project)[0]["cfg"]["applied_suggestions"] == ["1"]
+
+
+def test_a_refused_job_can_be_corrected_and_resumed(project: Path, place: List[str], fake_slurm: Path) -> None:
+    search = _start(project, *_search("-A", "4", *place))
+    _wait_for_results(project, search, 2)
+    (fake_slurm / "refuse").touch()
+    said = search.communicate(timeout=100)[0]
+    assert search.returncode == 1 and "--resume" in said, said
+    before = _results(project)
+    (fake_slurm / "refuse").unlink()
+    resumed = _start(project, "--resume")
+    said = resumed.communicate(timeout=100)[0]
+    assert resumed.returncode == 0, said
+    assert _results(project) > before

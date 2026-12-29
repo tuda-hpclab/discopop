@@ -979,7 +979,7 @@ def test_correctness_runs_use_the_replaced_arguments_and_timed_runs_the_original
     assert plan["target_config"] == "large" and plan["correctness_config"] == "tiny"
     assert plan["without_share"] == [4]
     assert [c["id"] for c in plan["candidates"]] == [1, 2, 3]
-    assert (binding["tmp"] / "auto_tuner" / "ceiling_search.json").exists()
+    assert (binding["tmp"] / ".discopop" / "auto_tuner" / "ceiling_search.json").exists()
 
 
 def test_without_a_correctness_config_the_tuning_configuration_is_used(binding: Dict[str, Any]) -> None:
@@ -1012,7 +1012,7 @@ def test_missing_hotspot_data_falls_back_to_coordinate_descent(
     assert called == [True]
     plan = binding["reporter"].of("ceiling_plan")[0]
     assert plan["fallback"] and "hotspot" in plan["fallback"]
-    assert os.path.exists(binding["tmp"] / "auto_tuner" / "ceiling_search.json")
+    assert os.path.exists(binding["tmp"] / ".discopop" / "auto_tuner" / "ceiling_search.json")
 
 
 def test_no_share_for_any_candidate_falls_back(binding: Dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1195,7 +1195,7 @@ def test_the_budget_counts_from_the_start_of_the_tuner_run(binding: Dict[str, An
     assert not any(op == "execute" and cfg == "large" for op, _, cfg, _ in _FakeConfiguration.log)
     stop = binding["reporter"].of("ceiling_stop")[0]
     assert stop["reason"] == "budget" and stop["complete"] is False and stop["spent_s"] >= 100.0
-    summary = json.loads((binding["tmp"] / "auto_tuner" / "ceiling_search.json").read_text())
+    summary = json.loads((binding["tmp"] / ".discopop" / "auto_tuner" / "ceiling_search.json").read_text())
     assert summary["budget"]["given_s"] == 120 and summary["budget"]["complete"] is False
     assert summary["budget"]["spent_s"] >= 100.0
 
@@ -1228,7 +1228,7 @@ def test_a_step_stopped_by_the_budget_is_not_a_verdict(binding: Dict[str, Any], 
     outcome = binding["outcome"]
     assert outcome.stop_reason == "budget" and not outcome.complete
     assert outcome.accepted == [] and outcome.configuration is binding["reference"]
-    summary = json.loads((binding["tmp"] / "auto_tuner" / "ceiling_search.json").read_text())
+    summary = json.loads((binding["tmp"] / ".discopop" / "auto_tuner" / "ceiling_search.json").read_text())
     assert all(ids == [] for reason, ids in summary["excluded"].items() if reason != "negligible")
     assert summary["batches"] == []
     # the killed timed run is not a measurement (and so not a failed candidate)
@@ -1401,7 +1401,7 @@ def test_the_binding_marks_a_run_stopped_by_the_slow_cap(binding: Dict[str, Any]
     debug_stats = _run_binding(binding, correctness_config="tiny")
     outcome = binding["outcome"]
     assert outcome.accepted == [] and outcome.configuration is binding["reference"]
-    summary = json.loads((binding["tmp"] / "auto_tuner" / "ceiling_search.json").read_text())
+    summary = json.loads((binding["tmp"] / ".discopop" / "auto_tuner" / "ceiling_search.json").read_text())
     assert summary["excluded"]["incorrect_on_target"] == []
     assert summary["excluded"]["ineffective"] or any(b["stopped_slow"] for b in summary["batches"])
     assert debug_stats and all(isinstance(e, StoppedSlowEntry) for e in debug_stats)
@@ -1429,7 +1429,7 @@ def test_the_normal_timeout_keeps_its_meaning_when_it_is_the_smaller_limit(bindi
     )
     assert debug_stats and not any(isinstance(e, StoppedSlowEntry) for e in debug_stats)
     assert all(e[2] == 124 and not e[3] for e in debug_stats)  # a failure, as before
-    summary = json.loads((binding["tmp"] / "auto_tuner" / "ceiling_search.json").read_text())
+    summary = json.loads((binding["tmp"] / ".discopop" / "auto_tuner" / "ceiling_search.json").read_text())
     assert summary["excluded"]["incorrect_on_target"] and not any(b["stopped_slow"] for b in summary["batches"])
 
 

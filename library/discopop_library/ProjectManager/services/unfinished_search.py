@@ -31,8 +31,9 @@ class UnfinishedSearch:
     def describe(self) -> str:
         place = {"local": "on this computer", "slurm": "with Slurm"}.get(self.executor, "on " + self.cluster)
         count = str(self.results) + (" result" if self.results == 1 else " results")
+        count = count if self.results else "no result"
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.left_at))
-        return f"Configuration {self.configuration}, {place}: {count} recorded, the last one on {when}."
+        return f"Configuration {self.configuration}, {place}: {count} recorded, last active on {when}."
 
 
 def unfinished_search(dot_dp_path: str) -> Optional[UnfinishedSearch]:
@@ -44,7 +45,7 @@ def unfinished_search(dot_dp_path: str) -> Optional[UnfinishedSearch]:
         return None
     try:
         with closing(RunFile(dot_dp_path)) as run_file:
-            if not run_file.unfinished or run_file.result_count == 0:
+            if not run_file.worth_resuming:
                 return None
             arguments = run_file.arguments
             return UnfinishedSearch(

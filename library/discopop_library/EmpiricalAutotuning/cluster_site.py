@@ -35,10 +35,11 @@ from discopop_library.EmpiricalAutotuning.output.progress import report_connecti
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package
 from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError, SlurmUnknown
 from discopop_library.EmpiricalAutotuning.slurm_header import HEADER_FILE
-from discopop_library.EmpiricalAutotuning.slurm_site import Phase, Site, Update, deferred_interrupt
+from discopop_library.EmpiricalAutotuning.slurm_site import Phase, Site, Update, deferred_interrupt, new_exchange_name
 from discopop_library.ProjectManager.configurations.builds import BuildKey
 from discopop_library.ProjectManager.configurations.execution import merge_execution_records
 from discopop_library.ProjectManager.services.reports import results_directory
+from discopop_library.ProjectManager.services.unfinished_search import unfinished_search
 
 logger = logging.getLogger("Autotuner")
 
@@ -77,10 +78,20 @@ def tidy(connection: Connection, helper: Helper, project: RemoteProject) -> None
         print_line("Cancelled the Slurm job " + job_id + " of an earlier search.")
 
 
-def change_project(remote: RemoteProject, connection: Connection, action: Callable[[], None]) -> None:
-    """Do ``action`` when no search uses the project any more, not even one that was killed."""
+def change_project(
+    remote: RemoteProject, connection: Connection, action: Callable[[], None], discard: bool = False
+) -> None:
+    """Do ``action`` when no search uses the project any more, not even one that was killed. An unfinished search is
+    an error unless ``discard`` is set."""
     lock = remote.lock()
     try:
+        unfinished = None if discard else unfinished_search(remote.dot_discopop)
+        if unfinished is not None and unfinished.cluster == connection.cluster.name:
+            raise ClusterError(
+                "This project has an unfinished search on "
+                + unfinished.cluster
+                + ". Go on with it (discopop_auto_tuner --resume) or give it up (--discard-unfinished) first."
+            )
         if remote.exists():
             tidy(connection, prepare_helper(connection), remote)
         action()
@@ -89,8 +100,10 @@ def change_project(remote: RemoteProject, connection: Connection, action: Callab
 
 
 class ClusterSite(Site):
-    def __init__(self, arguments: AutotunerArguments, cluster: Cluster) -> None:
-        """Log in if necessary (``ssh`` asks for what it needs) and bring the project to the cluster."""
+    def __init__(self, arguments: AutotunerArguments, cluster: Cluster, run: str = "", resumed: bool = False) -> None:
+        """Log in if necessary (``ssh`` asks for what it needs) and bring the project to the cluster. ``run`` names the
+        directory of the search there; ``resumed``: it has one already."""
+        self._resumed = resumed
         self._arguments = arguments
         self._cluster = cluster
         self._connection = Connection(cluster)
@@ -108,15 +121,16 @@ class ClusterSite(Site):
         except BaseException:
             self._lock.release()
             raise
-        run = time.strftime("%Y-%m-%d_%H-%M-%S_") + str(os.getpid())
-        self._directory = self._project.exchange + "/" + run
+        self._directory = self._project.exchange + "/" + (run or new_exchange_name())
 
     def _prepared(self) -> bool:
         """Bring everything to the cluster; False if the connection was lost. Can be repeated."""
         try:
             self._helper = prepare_helper(self._connection)
-            confirm_transfer(self._project, self._arguments.confirm_transfer)
-            tidy(self._connection, self._helper, self._project)
+            if not self._resumed:
+                confirm_transfer(self._project, self._arguments.confirm_transfer)
+                tidy(self._connection, self._helper, self._project)
+            # when resumed, this changes nothing unless files were deleted there: the sources are the same
             self._project.sync()
         except ConnectionLost:
             return False
@@ -245,6 +259,12 @@ class ClusterSite(Site):
         if answer is None:
             return []
         return [phase for phase in phases if phase.name in answer["cancelled"]]
+
+    def usable(self, names: Sequence[str]) -> bool:
+        return bool(self._request("usable", names=list(names))["usable"])
+
+    def leave(self) -> None:
+        self._lock.release()
 
     def store_records(self, phase: Phase) -> None:
         if self._abandoned:

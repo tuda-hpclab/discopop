@@ -62,7 +62,7 @@ def _arguments(tmp_path: Any, compile_only: bool) -> Any:
 
 def test_a_search_stops_when_the_reference_does_not_build(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    os.makedirs(tmp_path / "auto_tuner")
+    os.makedirs(tmp_path / ".discopop" / "auto_tuner")
     monkeypatch.setattr(autotuner_module, "setup_auto_tuner", lambda _path: None)
     monkeypatch.setattr(executor_module, "run_job", _failing_job)
     # nothing after the reference may run: the hotspots are loaded right after it
@@ -74,14 +74,14 @@ def test_a_search_stops_when_the_reference_does_not_build(tmp_path: Any, monkeyp
         autotuner_module._run(arguments, autotuner_module.create_executor(arguments))
 
     assert get_active_reporter() is None
-    assert not (tmp_path / "auto_tuner" / "results.json").exists()
+    assert not (tmp_path / ".discopop" / "auto_tuner" / "results.json").exists()
 
 
 def test_a_compile_only_run_goes_on_and_reports_the_reference_with_the_candidates(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    os.makedirs(tmp_path / "auto_tuner")
+    os.makedirs(tmp_path / ".discopop" / "auto_tuner")
     monkeypatch.setattr(autotuner_module, "setup_auto_tuner", lambda _path: None)
     monkeypatch.setattr(executor_module, "run_job", _failing_job)
 

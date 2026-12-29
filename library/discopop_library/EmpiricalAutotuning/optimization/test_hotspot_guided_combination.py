@@ -659,7 +659,7 @@ class _Executor(Executor):
     """Answers every job from a table of runtimes instead of compiling."""
 
     def __init__(self, runtimes: Dict[Tuple[int, ...], float], unpatchable: Collection[Tuple[int, ...]] = ()) -> None:
-        super().__init__(_arguments())
+        super().__init__(_arguments(), lambda: 0)
         self.runtimes = runtimes
         self.unpatchable = unpatchable
 

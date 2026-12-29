@@ -69,6 +69,7 @@ class RemoteProject:
         self._connection = connection
         self._local = os.path.abspath(project)
         self._dot = os.path.join(self._local, ".discopop")
+        self.dot_discopop = self._dot
         if not os.path.isfile(os.path.join(self._dot, "FileMapping.txt")):
             raise ClusterError(self._local + " holds no project with results of DiscoPoP (.discopop/FileMapping.txt).")
         name = re.sub(r"[^\w.-]", "_", os.path.basename(self._local)).lstrip(".-") or "project"

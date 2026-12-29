@@ -37,8 +37,9 @@ from discopop_library.EmpiricalAutotuning.executor import (
     packages_of,
     print_line,
 )
+from discopop_library.EmpiricalAutotuning.leaving import is_leaving
 from discopop_library.EmpiricalAutotuning.output.progress import get_active_reporter
-from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, Work
+from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, Work, job_of
 from discopop_library.EmpiricalAutotuning.slurm import QueueState, SlurmError, SlurmUnknown
 from discopop_library.EmpiricalAutotuning.slurm_site import LocalSite, Phase, Site, Update, deferred_interrupt
 
@@ -78,11 +79,15 @@ class _Array:
 
 class SlurmExecutor(Executor):
     def __init__(
-        self, arguments: AutotunerArguments, get_unique_configuration_id: Callable[[], int], site: Optional[Site] = None
+        self,
+        arguments: AutotunerArguments,
+        get_unique_configuration_id: Callable[[], int],
+        site: Optional[Site] = None,
+        run: str = "",
     ) -> None:
-        super().__init__(arguments)
-        self._get_unique_configuration_id = get_unique_configuration_id
-        self._site: Site = site or LocalSite(arguments, lambda text: self._warn_once(text, text))
+        """``run`` names the directory for the exchange with the Slurm jobs of this computer (without a ``site``)."""
+        super().__init__(arguments, get_unique_configuration_id)
+        self._site: Site = site or LocalSite(arguments, lambda text: self._warn_once(text, text), run=run)
         self._keep_logs = False
         # the CPU model of the first result (the reference) and the warnings given
         self._cpu: Optional[str] = None
@@ -91,7 +96,7 @@ class SlurmExecutor(Executor):
         self._live: List[_Array] = []
 
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
-        works = [Work(i, job, self._get_unique_configuration_id()) for i, job in enumerate(stage.jobs)]
+        works = [Work(i, job, copy_id) for i, (job, copy_id) in enumerate(zip(stage.jobs, self._copy_ids(stage)))]
         # the jobs whose copy of the project (if any) is still ours
         open_works = {work.index: work for work in works}
 
@@ -118,9 +123,75 @@ class SlurmExecutor(Executor):
                 self._run_phase(executed, "run", on_state, ended)
             elif executed:
                 self._build_and_run(executed, on_state, build_ended, built, ended)
-        finally:
-            for work in open_works.values():
-                self._delete_copy(work.job, work.copy_id)
+        except BaseException as error:
+            if not self._is_left(error):
+                for work in open_works.values():
+                    self._delete_copy(work.job, work.copy_id)
+            raise
+        for work in open_works.values():
+            self._delete_copy(work.job, work.copy_id)
+
+    # ── resuming ─────────────────────────────────────────────────────────────
+    # A stage that is taken up goes through the same steps as before, with the same names and copies. Site.submit()
+    # finds what was submitted already, and the results are read again.
+
+    def _is_left(self, error: BaseException) -> bool:
+        """Whether the search will be resumed after ``error``: only the user ends it."""
+        return self.run_file is not None and (is_leaving() or not isinstance(error, KeyboardInterrupt))
+
+    def _copy_ids(self, stage: Stage) -> List[int]:
+        recorded = None if self.run_file is None else self.run_file.stages[self._stage_count]
+        if recorded is not None and recorded.copies:
+            return recorded.copies
+        # with shared builds, a candidate that is run is built in a copy of its own
+        kept = not self._arguments.shared_builds
+        ids = [self._copy_id(job, kept or job.kind == JobKind.COMPILE) for job in stage.jobs]
+        if self.run_file is not None:
+            self.run_file.use_copies(self._stage_count, ids)
+        return ids
+
+    def _phase_name(self, name: str) -> str:
+        generation = 0 if self.run_file is None else self.run_file.stages[self._stage_count].generation
+        return "stage_" + str(self._stage_count) + ("." + str(generation) if generation else "") + "_" + name
+
+    def _take_up(self, number: int) -> bool:
+        assert self.run_file is not None
+        stage = self.run_file.stages[number]
+        complete = len(stage.results) == len(stage.jobs)
+        if complete and self.run_file.stored.issuperset(stage.phases):
+            return False
+        if stage.phases and self._site.usable(stage.phases):
+            return True
+        if not complete:
+            # what may be left of them would only take nodes
+            self._site.cancel([Phase(name, 0) for name in reversed(stage.phases)])
+            for job, copy_id in zip(stage.jobs, stage.copies):
+                self._delete_copy(job_of(job), copy_id)
+            self.run_file.renew(number)
+        return False
+
+    def remove_leftovers(self) -> None:
+        """Only those of repeated stages: the stage that is taken up needs its own."""
+        assert self.run_file is not None
+        for stage in self.run_file.dropped:
+            for data, copy_id in zip(stage.jobs, stage.copies):
+                self._delete_copy(job_of(data), copy_id)
+
+    def leave(self) -> None:
+        self._site.leave()
+
+    def discard(self) -> None:
+        assert self.run_file is not None
+        stages = [stage for _, stage in sorted(self.run_file.stages.items())]
+        phases = [Phase(name, 0) for stage in stages for name in stage.phases if name not in self.run_file.stored]
+        # those that depend on others were submitted later
+        self._site.cancel(phases[::-1])
+        for stage in stages:
+            for data, copy_id in zip(stage.jobs, stage.copies):
+                self._delete_copy(job_of(data), copy_id)
+                for slot in range(1, len(division_of(self._arguments, len(stage.jobs))[0]) + 1):
+                    self._uses_tree(job_of(data), slot)
+        self.close()
 
     def _build_and_run(
         self,
@@ -141,7 +212,7 @@ class SlurmExecutor(Executor):
             runs = [run] if run else []
             lost = self._finish(build)
             if lost:
-                self._prepare_again(lost, build)
+                self._prepare_again(lost, build, "build_again")
                 again = [replace(work, built_copy=None) for work in lost]
                 rebuild = self._submit(again, "build_again", False, arguments, on_state, build_ended)
                 if run is not None:
@@ -200,12 +271,14 @@ class SlurmExecutor(Executor):
         on_result: ResultCallback,
     ) -> None:
         """Submit the candidates without a result of ``first`` once more."""
-        self._prepare_again(lost, first)
+        self._prepare_again(lost, first, phase + "_again")
         again = [replace(work, built_copy=None) for work in lost]
         array = self._submit(again, phase + "_again", first.exclusive, arguments, on_state, on_result)
         self._give_up(self._finish(array), array)
 
-    def _prepare_again(self, lost: Sequence[Work], array: _Array) -> None:
+    def _prepare_again(self, lost: Sequence[Work], array: _Array, name: str) -> None:
+        if self.run_file and self._phase_name(name) in self.run_file.stages[self._stage_count].phases:
+            return  # by an earlier process; the copies are those of the second attempt
         logger.warning(
             "The Slurm jobs ended without the results of "
             + str(len(lost))
@@ -258,12 +331,16 @@ class SlurmExecutor(Executor):
             # the first trees serve the next stages; with many packages, the others would only take space
             packages.append(Package(arguments, [works[p] for p in positions], slot, number >= parallel))
 
-        phase = Phase("stage_" + str(self._stage_count) + "_" + name, len(packages))
+        phase = Phase(self._phase_name(name), len(packages))
         missing = {} if after else {work.index: work for work in works}
         array = _Array(phase, exclusive, list(works), missing, on_state, on_result, after.phase.name if after else None)
         # before it is submitted: an interrupt may be raised when the submission has ended
         self._live.append(array)
+        if self.run_file is not None:
+            self.run_file.submitting(self._stage_count, phase.name)
         job = self._site.submit(phase, packages, exclusive, parallel, array.after)
+        if self.run_file is not None:
+            self.run_file.was_submitted(phase.name)
         print_line(
             "  Slurm job "
             + job.job_id
@@ -305,14 +382,22 @@ class SlurmExecutor(Executor):
 
     def _store(self, array: _Array) -> None:
         self._live.remove(array)
-        self._site.store_records(array.phase)
+        if self.run_file is None:
+            self._site.store_records(array.phase)
+        elif array.phase.name not in self.run_file.stored:
+            self._site.store_records(array.phase)
+            self.run_file.records_stored(array.phase.name)
 
     @contextmanager
     def _cancelled_on_error(self, built: List[Work]) -> Iterator[None]:
-        """Whatever ends the block early (Ctrl-C, an error of Slurm), no array is left behind."""
+        """Whatever ends the block early (Ctrl-C, an error of Slurm), no array is left behind, unless the search is to
+        be resumed."""
         try:
             yield
-        except BaseException:
+        except BaseException as error:
+            if self._is_left(error):
+                self._live.clear()
+                raise
             live = list(self._live)
             try:
                 # the runs first: they would start as soon as their builds are cancelled

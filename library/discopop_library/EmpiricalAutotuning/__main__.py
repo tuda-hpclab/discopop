@@ -32,7 +32,7 @@ from discopop_library.EmpiricalAutotuning.ArgumentClasses import (
 from discopop_library.GlobalLogger.setup import setup_logger
 from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, discard_unfinished, run
 from discopop_library.EmpiricalAutotuning.executor import print_at_end
-from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, leave_on_signals
+from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, handle_signals
 from discopop_library.EmpiricalAutotuning.run_file import ResumeError, RunFile
 from discopop_library.EmpiricalAutotuning.slurm import SlurmError, slurm_status
 from discopop_library.EmpiricalAutotuning.slurm_header import (
@@ -55,6 +55,7 @@ from discopop_library.ProjectManager.configurations.repetitions import (
     DEFAULT_TUNING_REPETITIONS,
     validate_repetitions,
 )
+from discopop_library.ProjectManager.services.unfinished_search import unfinished_search
 
 
 def parse_args() -> AutotunerArguments:
@@ -287,6 +288,7 @@ def parse_args() -> AutotunerArguments:
         slurm_build_options=arguments.slurm_build_options,
         slurm_header=header.measurement,
         slurm_build_header=header.build,
+        slurm_header_stored=arguments.slurm_header is None and arguments.slurm_build_header is None,
         cluster=arguments.cluster or "",
         cluster_cleanup=arguments.cluster_cleanup,
         confirm_transfer=arguments.confirm_transfer,
@@ -447,7 +449,11 @@ def _unfinished_search(arguments: Namespace, parser: ArgumentParser) -> Autotune
             if not run_file.unfinished:
                 raise ResumeError("there is no unfinished search")
             recorded = run_file.resumed_arguments(arguments.dot_dp_path)
-    except (ResumeError, ValueError) as error:
+        if recorded.slurm_header_stored:
+            arguments.executor, arguments.cluster = recorded.executor, recorded.cluster
+            header = _slurm_header(arguments)
+            recorded = replace(recorded, slurm_header=header.measurement, slurm_build_header=header.build)
+    except (ResumeError, ClusterError, SlurmError, OSError, ValueError) as error:
         print("ERROR: " + str(error))
         sys.exit(1)
     return replace(recorded, log_level=arguments.log.upper(), write_log=arguments.write_log, resume=True)
@@ -460,7 +466,7 @@ def main() -> None:
     hint = _slurm_hint(arguments)
     if hint is not None:
         print(hint)
-    leave_on_signals()
+    handle_signals()
     try:
         run(arguments, arguments.resume)
     except SearchLeft:
@@ -478,6 +484,8 @@ def main() -> None:
     except (ClusterError, SlurmError) as e:
         sys.stdout.flush()
         print("ERROR: " + str(e), file=sys.stderr)
+        if not arguments.compile_only and unfinished_search(arguments.dot_dp_path) is not None:
+            print("What was measured is kept: discopop_auto_tuner --resume goes on.", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         # The search loops end on Ctrl+C (or the GUI's Stop) and keep what they measured; an interrupt outside them,

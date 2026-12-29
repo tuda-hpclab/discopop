@@ -30,7 +30,7 @@ class _Executor(Executor):
     """Every job is valid; a job that keeps its tree leaves a directory."""
 
     def __init__(self, directory: Path, interrupted_at: Optional[int] = None) -> None:
-        super().__init__(ARGUMENTS)
+        super().__init__(ARGUMENTS, lambda: 0)
         self.directory = directory
         self.interrupted_at = interrupted_at
         self.jobs: List[Job] = []

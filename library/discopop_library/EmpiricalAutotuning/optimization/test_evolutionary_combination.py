@@ -307,7 +307,7 @@ def test_a_generation_is_one_stage_of_the_unknown_chromosomes() -> None:
     _measure((1,), 8.0, True)
     ec.fitness_cache[(1,)] = 1.25
     population = [(1,), (3,), (1, 2), (3,), (2,)]
-    evaluated = __calculate_fitness(logger, population, reference, arguments, 20.0, _Executor(arguments), 4)
+    evaluated = __calculate_fitness(logger, population, reference, arguments, 20.0, _Executor(arguments, lambda: 0), 4)
 
     assert [stage.name for stage in stages] == ["Generation 4"]
     assert [job.suggestions for job in stages[0].jobs] == evaluated == [(2,), (1, 2), (3,)]
@@ -322,7 +322,7 @@ class _TableExecutor(Executor):
     """Runtime by the number of suggestions; every stage takes 100 seconds of the search clock."""
 
     def __init__(self, arguments: Any) -> None:
-        super().__init__(arguments)
+        super().__init__(arguments, lambda: 0)
         self.stages: List[List[Tuple[int, ...]]] = []
 
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:

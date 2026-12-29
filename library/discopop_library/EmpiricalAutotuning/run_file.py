@@ -13,6 +13,9 @@
 - ``run``: the arguments and what the search depends on (:func:`inputs_of`)
 - ``stage``: a stage was entered; ``result``: one of its jobs ended; ``interrupt``: the user stopped it
 - ``copy``: an id for a copy of the project was used
+- ``exchange``: the name of the directory for the exchange with Slurm jobs; ``copies``: the ids of a stage's copies;
+  ``phase`` / ``submitted`` / ``stored``: a job array is going to be submitted, was, its records are in the project
+- ``renew``: what is missing of a stage is submitted anew, as the files of its job arrays are gone
 - ``redo``: a stage and all after it are not valid any more
 - ``end``: the search ended; without it, it is unfinished
 
@@ -63,6 +66,10 @@ class RecordedStage:
     # index of the job, result, time: in the order in which the jobs ended
     results: List[Tuple[int, JobResult, float]] = field(default_factory=list)
     interrupted: Optional[float] = None
+    # of its Slurm jobs; a new generation has other names than the ones before
+    generation: int = 0
+    copies: List[int] = field(default_factory=list)
+    phases: List[str] = field(default_factory=list)
 
 
 class RunFile:
@@ -77,6 +84,12 @@ class RunFile:
         self.inputs: Dict[str, str] = {}
         self.stages: Dict[int, RecordedStage] = {}
         self.copy_ids: Set[int] = set()
+        self.exchange = ""
+        self.submitted: Set[str] = set()
+        # the stages that were repeated, whose copies may still be there
+        self.dropped: List[RecordedStage] = []
+        self.stored: Set[str] = set()
+        self._generation = 0
         self.ended = True
         try:
             self._lock.acquire(timeout=0)
@@ -95,6 +108,11 @@ class RunFile:
     @property
     def result_count(self) -> int:
         return sum(len(stage.results) for stage in self.stages.values())
+
+    @property
+    def worth_resuming(self) -> bool:
+        """Whether something is lost if this search is given up."""
+        return self.unfinished and (self.result_count > 0 or bool(self.submitted))
 
     @property
     def interrupted(self) -> bool:
@@ -128,8 +146,11 @@ class RunFile:
                 raise ValueError("it was written by another version of DiscoPoP")
             self.arguments, self.inputs = entry["arguments"], entry["inputs"]
             self.stages, self.copy_ids, self.ended = {}, set(), False
+            self.exchange, self.submitted, self.stored, self._generation = "", set(), set(), 0
+            self.dropped = []
         elif kind == "stage":
-            self.stages[entry["stage"]] = RecordedStage(entry["name"], entry["jobs"], entry["t"])
+            stage = RecordedStage(entry["name"], entry["jobs"], entry["t"], generation=self._generation)
+            self.stages[entry["stage"]] = stage
         elif kind == "result":
             result = result_of(entry["result"])
             self.stages[entry["stage"]].results.append((entry["job"], result, entry["t"]))
@@ -137,7 +158,24 @@ class RunFile:
             self.stages[entry["stage"]].interrupted = entry["t"]
         elif kind == "copy":
             self.copy_ids.add(entry["id"])
+        elif kind == "exchange":
+            self.exchange = entry["name"]
+        elif kind == "copies":
+            self.stages[entry["stage"]].copies = entry["ids"]
+            self.copy_ids.update(entry["ids"])
+        elif kind == "phase":
+            self.stages[entry["stage"]].phases.append(entry["name"])
+        elif kind == "submitted":
+            self.submitted.add(entry["name"])
+        elif kind == "stored":
+            self.stored.add(entry["name"])
+        elif kind == "renew":
+            self._generation += 1
+            stage = self.stages[entry["stage"]]
+            stage.generation, stage.copies, stage.phases = self._generation, [], []
         elif kind == "redo":
+            self._generation += 1
+            self.dropped += [stage for number, stage in self.stages.items() if number >= entry["stage"]]
             self.stages = {number: stage for number, stage in self.stages.items() if number < entry["stage"]}
         elif kind == "end":
             self.ended = True
@@ -190,6 +228,26 @@ class RunFile:
     def copy(self, copy_id: int) -> None:
         self._append(entry="copy", id=copy_id)
 
+    def use_exchange(self, name: str) -> None:
+        self._append(entry="exchange", name=name)
+
+    def use_copies(self, number: int, ids: List[int]) -> None:
+        self._append(entry="copies", stage=number, ids=ids)
+
+    def submitting(self, number: int, phase: str) -> None:
+        if phase not in self.stages[number].phases:
+            self._append(entry="phase", stage=number, name=phase)
+
+    def was_submitted(self, phase: str) -> None:
+        if phase not in self.submitted:
+            self._append(entry="submitted", name=phase)
+
+    def records_stored(self, phase: str) -> None:
+        self._append(entry="stored", name=phase)
+
+    def renew(self, number: int) -> None:
+        self._append(entry="renew", stage=number)
+
     def end(self, reason: str) -> None:
         self._append(entry="end", reason=reason)
 
@@ -220,7 +278,7 @@ class RunFile:
         return {r.root_path for stage in self.stages.values() for _, r, _ in stage.results if r.job.keep_tree}
 
     def jobs(self) -> List[Job]:
-        return [job_of(job) for stage in self.stages.values() for job in stage.jobs]
+        return [job_of(job) for stage in [*self.stages.values(), *self.dropped] for job in stage.jobs]
 
 
 def result_of(data: Dict[str, Any]) -> JobResult:

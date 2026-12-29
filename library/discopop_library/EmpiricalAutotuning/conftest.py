@@ -58,7 +58,7 @@ def project(tmp_path: Path) -> Path:
 @pytest.fixture
 def no_signal_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
     """``main()`` in this process must not change how the tests react to signals."""
-    monkeypatch.setattr(autotuner_main, "leave_on_signals", lambda: None)
+    monkeypatch.setattr(autotuner_main, "handle_signals", lambda: None)
 
 
 @pytest.fixture

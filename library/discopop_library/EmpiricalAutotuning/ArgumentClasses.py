@@ -74,6 +74,8 @@ class AutotunerArguments(GeneralArguments):
     # the header of the Slurm jobs (slurm_header.SlurmHeader)
     slurm_header: str = ""
     slurm_build_header: Optional[str] = None
+    # it is the stored one, which a resumed search reads again (e.g. with a higher memory limit)
+    slurm_header_stored: bool = False
     # the name of the cluster, and what is kept there instead of what its settings say (Cluster/settings.py)
     cluster: str = ""
     cluster_cleanup: Optional[str] = None

@@ -6,17 +6,25 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""Leaving a search without ending it: it stays unfinished and can be resumed (design/autotuner_resume.md).
+"""How a search reacts to signals (design/autotuner_resume.md).
 
-SIGTERM (the GUI) and SIGHUP (a closed terminal) end the running scripts like a Ctrl-C, so that everything cleans up
-behind itself, but the search does not go on to its result as after a Ctrl-C.
+SIGINT (Ctrl-C, the GUI's Stop) ends the search with its best result. While it is recorded (:func:`recorded_stop`),
+this happens only where the record says so, i.e. while a stage runs (:func:`running`): a KeyboardInterrupt anywhere else
+could not be repeated by a replay. Until then it is held back.
+
+SIGTERM (the GUI's Resume Later) and SIGHUP (a closed terminal) leave the search, to be resumed later. The programs that
+are running are ended like by a Ctrl-C.
 """
 
 import os
 import signal
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 _leaving = False
+_recorded = False
+_running = False
+_stop = False
 
 
 class SearchLeft(BaseException):
@@ -27,11 +35,11 @@ def is_leaving() -> bool:
     return _leaving
 
 
-def leave_on_signals() -> None:
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        # nohup ignores SIGHUP on purpose
+def handle_signals() -> None:
+    # whoever ignores them (nohup, a shell script for its background jobs) does so on purpose
+    for number, handler in ((signal.SIGTERM, _leave), (signal.SIGHUP, _leave), (signal.SIGINT, _interrupt)):
         if signal.getsignal(number) != signal.SIG_IGN:
-            signal.signal(number, _leave)
+            signal.signal(number, handler)
 
 
 def _leave(_number: int, _frame: Any) -> None:
@@ -43,4 +51,50 @@ def _leave(_number: int, _frame: Any) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     if os.getpgrp() == os.getpid():
         os.killpg(0, signal.SIGINT)
+    if _running:
+        # everything that is running cleans up as after a Ctrl-C; Executor.run turns it into SearchLeft
+        raise KeyboardInterrupt
+    raise SearchLeft
+
+
+def _interrupt(_number: int, _frame: Any) -> None:
+    global _stop
+    if _recorded and not _running and not _stop:
+        _stop = True
+        return
+    _stop = False
     raise KeyboardInterrupt
+
+
+@contextmanager
+def recorded_stop() -> Iterator[None]:
+    """Hold back a Ctrl-C while no stage runs; a second one is not held back."""
+    global _recorded, _stop
+    _recorded, _stop = True, False
+    try:
+        yield
+    finally:
+        _recorded = _stop = False
+
+
+@contextmanager
+def running(active: bool = True) -> Iterator[None]:
+    """The jobs of a stage run. With ``active`` False, a result is dealt with meanwhile, which a Ctrl-C must not
+    interrupt."""
+    global _running
+    before, _running = _running, active
+    try:
+        if active:
+            _raise_held()
+        yield
+    finally:
+        _running = before
+    if before:
+        _raise_held()
+
+
+def _raise_held() -> None:
+    global _stop
+    if _stop:
+        _stop = False
+        raise KeyboardInterrupt

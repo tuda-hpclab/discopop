@@ -40,6 +40,8 @@ echo "$*" >> {state}/rsync
 source="${{@: -2:1}}"; target="${{@: -1}}"; target="${{target#*:}}"
 [ -d "$source" ] || exec cp "$source" "$target"
 mkdir -p "$target"
+# like rsync, it does not touch what is the same: Slurm jobs may be reading it
+diff -rq --exclude=builds "$source" "$target" > /dev/null && exit
 find "$target" -type f -not -path "*/.discopop/project/builds/*" -delete
 cp -rLp "$source/." "$target"
 """

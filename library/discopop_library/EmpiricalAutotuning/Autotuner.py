@@ -11,6 +11,7 @@ import logging
 from logging import Logger
 import os
 import random
+import time
 from contextlib import closing
 from dataclasses import replace
 from typing import Callable, List, Optional, Tuple, cast
@@ -53,7 +54,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
     candidate_job,
     configuration_of,
 )
-from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, is_leaving
+from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, is_leaving, recorded_stop
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.output.progress import (
     DebugStatEntry,
@@ -200,6 +201,10 @@ def run(arguments: AutotunerArguments, resume: bool = False) -> None:
         arguments.seed = random.SystemRandom().randrange(2**32)
     if arguments.compile_only:
         # short, and discopop_patch_repair checks its patches this way: no reason to touch an unfinished search
+        if arguments.executor == "cluster":
+            # a search on a cluster starts with an empty directory there
+            with closing(RunFile(arguments.dot_dp_path)) as run_file:
+                _refuse_unfinished(run_file)
         with closing(create_executor(arguments)) as executor:
             _run(arguments, executor)
         return
@@ -211,19 +216,25 @@ def run(arguments: AutotunerArguments, resume: bool = False) -> None:
             run_file.drop_lost_copies()
             print("Resuming the search: " + str(run_file.result_count) + " results are recorded.")
         else:
-            if run_file.unfinished and run_file.result_count > 0:
-                raise ResumeError(
-                    "this project has an unfinished search with "
-                    + str(run_file.result_count)
-                    + " results. Use --resume to go on with it or --discard-unfinished to give it up"
-                )
+            _refuse_unfinished(run_file)
             if run_file.unfinished:
                 _discard(run_file, arguments.dot_dp_path)
             run_file.start(arguments)
-        _run_recorded(arguments, run_file)
+            if arguments.executor != "local":
+                run_file.use_exchange(time.strftime("%Y-%m-%d_%H-%M-%S_") + str(os.getpid()))
+        _run_recorded(arguments, run_file, resume)
 
 
-def _run_recorded(arguments: AutotunerArguments, run_file: RunFile) -> None:
+def _refuse_unfinished(run_file: RunFile) -> None:
+    if run_file.worth_resuming:
+        raise ResumeError(
+            "this project has an unfinished search with "
+            + str(run_file.result_count)
+            + " results. Use --resume to go on with it or --discard-unfinished to give it up"
+        )
+
+
+def _run_recorded(arguments: AutotunerArguments, run_file: RunFile, resumed: bool) -> None:
     global configuration_counter
     configuration_counter = max([configuration_counter - 1, *run_file.copy_ids]) + 1
 
@@ -232,25 +243,40 @@ def _run_recorded(arguments: AutotunerArguments, run_file: RunFile) -> None:
         run_file.copy(copy_id)
         return copy_id
 
-    with closing(create_executor(arguments, get_copy_id)) as executor:
-        executor.run_file = run_file
+    try:
+        executor = create_executor(arguments, get_copy_id, run_file.exchange, resumed)
+    except KeyboardInterrupt:
+        if is_leaving():
+            raise SearchLeft
+        raise
+    executor.run_file = run_file
+    closed = False
+    try:
         executor.remove_leftovers()
-        try:
+        with recorded_stop():
             _run(arguments, executor)
-        except ReferenceConfigurationFailed:
-            run_file.end("failed")
-            raise
-        except KeyboardInterrupt:
-            if is_leaving():
-                raise SearchLeft
-            run_file.end("stopped")
-            raise
-        except BrokenPipeError:
-            # the GUI was closed. If the user ended the search with it, there is nothing to resume.
-            if run_file.interrupted and not is_leaving():
-                run_file.end("stopped")
-            raise
+        # if this is interrupted, a resumed search only replays and cleans up
+        executor.close()
+        closed = True
         run_file.end("finished")
+    except ReferenceConfigurationFailed:
+        run_file.end("failed")
+        raise
+    except KeyboardInterrupt:
+        if is_leaving():
+            raise SearchLeft
+        run_file.end("stopped")
+        raise
+    except BrokenPipeError:
+        # the GUI was closed. If the user ended the search with it, there is nothing to resume.
+        if run_file.interrupted and not is_leaving():
+            run_file.end("stopped")
+        raise
+    finally:
+        if run_file.unfinished:
+            executor.leave()
+        elif not closed:
+            executor.close()
 
 
 def discard_unfinished(dot_dp_path: str) -> None:
@@ -261,19 +287,35 @@ def discard_unfinished(dot_dp_path: str) -> None:
 
 
 def _discard(run_file: RunFile, dot_dp_path: str) -> None:
-    with closing(create_executor(run_file.resumed_arguments(dot_dp_path))) as executor:
+    arguments = run_file.resumed_arguments(dot_dp_path)
+    if arguments.executor == "cluster":
+        if run_file.submitted:
+            from discopop_library.Cluster.connection import Connection
+            from discopop_library.Cluster.project import RemoteProject
+            from discopop_library.Cluster.settings import load_cluster
+            from discopop_library.EmpiricalAutotuning.cluster_site import change_project
+
+            connection = Connection(load_cluster(arguments.cluster))
+            connection.login()
+            change_project(RemoteProject(connection, arguments.project_path), connection, lambda: None, discard=True)
+    else:
+        executor = create_executor(arguments, run=run_file.exchange)
         executor.run_file = run_file
-        executor.remove_leftovers()
+        executor.discard()
     run_file.end("discarded")
 
 
 def create_executor(
-    arguments: AutotunerArguments, get_unique_configuration_id: Callable[[], int] = get_unique_configuration_id
+    arguments: AutotunerArguments,
+    get_unique_configuration_id: Callable[[], int] = get_unique_configuration_id,
+    run: str = "",
+    resumed: bool = False,
 ) -> Executor:
+    """``run`` names the directory for the exchange with Slurm jobs; ``resumed``: it is there already."""
     if arguments.executor == "slurm":
         from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor
 
-        return SlurmExecutor(arguments, get_unique_configuration_id)
+        return SlurmExecutor(arguments, get_unique_configuration_id, run=run)
     elif arguments.executor == "cluster":
         from discopop_library.Cluster.settings import load_cluster
         from discopop_library.EmpiricalAutotuning.cluster_site import ClusterSite
@@ -281,7 +323,7 @@ def create_executor(
 
         cluster = load_cluster(arguments.cluster)
         cluster = replace(cluster, cleanup=arguments.cluster_cleanup or cluster.cleanup)
-        return SlurmExecutor(arguments, get_unique_configuration_id, ClusterSite(arguments, cluster))
+        return SlurmExecutor(arguments, get_unique_configuration_id, ClusterSite(arguments, cluster, run, resumed))
     return LocalExecutor(arguments, get_unique_configuration_id)
 
 
@@ -294,8 +336,9 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
     debug_stats: List[DebugStatEntry] = ProgressList()
     statistics_graph = StatisticsGraph()
 
-    setup_auto_tuner(os.getcwd())
-    auto_tuner_dir = os.path.join(os.getcwd(), "auto_tuner")
+    # not the current directory: if that is the project, the files would count as sources
+    setup_auto_tuner(arguments.dot_dp_path)
+    auto_tuner_dir = os.path.join(arguments.dot_dp_path, "auto_tuner")
     # a result left over from an earlier apply must not be attributed to this run's
     # reference measurement, which applies no suggestions at all
     clear_application_result(os.path.join(arguments.dot_dp_path, "patch_applicator"))

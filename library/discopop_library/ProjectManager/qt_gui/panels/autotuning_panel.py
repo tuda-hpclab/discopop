@@ -514,6 +514,8 @@ class AutotuningPanel(Panel):
             self.prerequisites_banner.set_message(*PREREQUISITE_TEXTS[missing])
         self.goto_profiling_button.setVisible(missing == MISSING_PROFILING_DATA)
         self.goto_pattern_detection_button.setVisible(missing == MISSING_SUGGESTIONS)
+        for button in (self.resume_button, self.discard_button):
+            button.setEnabled(not self._preparing)
         # a running tuning keeps showing Stop and Run unavailable; _on_complete decides again at its end
         self.run_button.setEnabled(missing is None and not self.running and not self._preparing)
         self.run_button.setToolTip("" if missing is None else PREREQUISITE_TEXTS[missing][0])
@@ -686,7 +688,9 @@ class AutotuningPanel(Panel):
         self._after_login(unfinished.cluster, start)
 
     def _ask_discard(self) -> None:
-        if self._unfinished is not None and dialogs.ask_yes_no(
+        if self._preparing or self._unfinished is None:
+            return
+        if dialogs.ask_yes_no(
             self, "Discard Unfinished Search", "Its results are lost. " + self._unfinished.describe()
         ):
             self._discard(lambda: None)

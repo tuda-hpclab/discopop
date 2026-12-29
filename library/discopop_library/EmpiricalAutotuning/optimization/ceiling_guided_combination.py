@@ -894,7 +894,7 @@ def execute_ceiling_guided_combination(
     without_share = [c for c in candidate_ids if c not in with_share]
     exclusions = build_exclusion_map(detection_result)
 
-    auto_tuner_dir = os.path.join(os.getcwd(), "auto_tuner")
+    auto_tuner_dir = os.path.join(arguments.dot_dp_path, "auto_tuner")
     result_path = os.path.join(auto_tuner_dir, "ceiling_search.json")
 
     fallback_reason: Optional[str] = None

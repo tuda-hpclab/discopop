@@ -84,6 +84,14 @@ def _poll(request: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _usable(request: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        _wait_for_submission(Path(request["directory"], request["names"][-1]))
+    except SlurmUnknown:
+        pass  # not usable
+    return {"usable": _site(request, []).usable(request["names"])}
+
+
 def _cancel(request: Dict[str, Any]) -> Dict[str, Any]:
     for name in request["names"]:
         _wait_for_submission(Path(request["directory"], name))
@@ -154,6 +162,7 @@ def _wait_for_end(array: JobArray) -> None:
 ACTIONS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "submit": _submit,
     "poll": _poll,
+    "usable": _usable,
     "cancel": _cancel,
     "records": _records,
     "logs": _logs,

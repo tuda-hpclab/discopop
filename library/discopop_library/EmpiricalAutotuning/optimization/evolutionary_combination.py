@@ -226,11 +226,21 @@ def perform_evolutionary_search(
     # end statistics
 
     population, unused_maybes = __initialize(logger, population_size, patterns_by_hotspot_type)
-    evaluated = __calculate_fitness(logger, population, reference_configuration, arguments, timeout_after, executor, 0)
+    converged = False
+    try:
+        evaluated = __calculate_fitness(
+            logger, population, reference_configuration, arguments, timeout_after, executor, 0
+        )
+    except KeyboardInterrupt:
+        logger.info("Manually stopped search.")
+        # the best one of what was measured
+        reference_runtime = cast(ExecutionResult, reference_configuration.execution_result).runtime
+        evaluated = [entry for entry in dict.fromkeys(population) if entry in runtime_cache]
+        fitness_cache.update({entry: get_fitness(entry, reference_runtime) for entry in evaluated})
+        converged = True
     selection_size = min(population_size, max(1, int(len(population) * selection_strength)))
 
     generation_counter = 0
-    converged = False
     convergence_threshold_reached = 0
 
     time_series_x_values: List[int] = [generation_counter]
