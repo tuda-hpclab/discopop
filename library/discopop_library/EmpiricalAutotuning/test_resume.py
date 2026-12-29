@@ -84,7 +84,7 @@ def _hotspots() -> Dict[str, Any]:
 
 
 def _start(
-    project: Path, *options: str, hash_seed: int = 0, directory: Optional[Path] = None
+    project: Path, *options: str, hash_seed: int = 0, directory: Optional[Path] = None, before: str = ""
 ) -> "subprocess.Popen[str]":
     environment = {
         **os.environ,
@@ -92,7 +92,7 @@ def _start(
         "PYTHONHASHSEED": str(hash_seed),
     }
     return subprocess.Popen(
-        [sys.executable, "-c", _TUNER, *options],
+        [sys.executable, "-c", before + _TUNER, *options],
         cwd=directory or project / ".discopop",
         env=environment,
         stdout=subprocess.PIPE,
@@ -333,21 +333,51 @@ def test_an_unfinished_search_does_not_disturb_a_check_of_patches(project: Path)
 
 @pytest.mark.parametrize("number, unfinished", [(signal.SIGTERM, True), (signal.SIGINT, False)])
 def test_a_closed_gui_leaves_or_ends_the_search_as_chosen(project: Path, number: int, unfinished: bool) -> None:
-    """Every print fails then."""
+    """Every print fails soon after the signal."""
     search = _start(project, *_search("-A", "0"))
     _wait_for_results(project, search, 2)
-    assert search.stdout is not None
-    search.stdout.close()
     if number == signal.SIGINT:
         os.killpg(search.pid, number)
     else:
         os.kill(search.pid, number)
+    assert search.stdout is not None
+    search.stdout.close()
     search.wait(60)
     assert (_entries(project)[-1]["entry"] != "end") == unfinished
     if unfinished:
         resumed = _start(project, "--resume")
         said = resumed.communicate(timeout=60)[0]
         assert resumed.returncode == 0, said
+
+
+# a Ctrl-C while a result is recorded, or between two stages, where it is held back, and then every print fails
+_STOPPED = """
+import os, signal
+from discopop_library.EmpiricalAutotuning.run_file import RunFile
+def stop():
+    reader, writer = os.pipe()
+    os.close(reader)
+    os.dup2(writer, 1)
+    os.kill(os.getpid(), signal.SIGINT)
+result, enter_stage = RunFile.result, RunFile.enter_stage
+def stopping_result(self, *arguments):
+    result(self, *arguments)
+    if self.result_count == 2:
+        stop()
+def stopping_enter_stage(self, number, *arguments):
+    if number == 2:
+        stop()
+    return enter_stage(self, number, *arguments)
+"""
+_STOPPED_IN_RESULT = _STOPPED + "RunFile.result = stopping_result\n"
+_STOPPED_BETWEEN_STAGES = _STOPPED + "RunFile.enter_stage = stopping_enter_stage\n"
+
+
+@pytest.mark.parametrize("before", [_STOPPED_IN_RESULT, _STOPPED_BETWEEN_STAGES], ids=["result", "between"])
+def test_a_stop_that_was_held_back_counts_if_the_gui_is_gone(project: Path, before: str) -> None:
+    search = _start(project, *_search("-A", "0"), before=before)
+    search.wait(60)
+    assert _entries(project)[-1] == {"entry": "end", "reason": "stopped"}
 
 
 @pytest.mark.parametrize("options", [["-A", "0"], ["-A", "3"], ["-A", "4"]], ids=" ".join)
@@ -478,6 +508,18 @@ def test_what_was_submitted_goes_on_without_the_tuner(project: Path, place: List
     while _log(project)["done"] < 5 and time.time() < deadline:
         time.sleep(0.05)
     assert _log(project)["done"] == 5  # suggestion 3 does not build
+
+
+def test_slurm_jobs_are_cancelled_by_a_stop_that_was_held_back(
+    project: Path, place: List[str], fake_slurm: Path
+) -> None:
+    """The GUI is gone, so nobody else would cancel them."""
+    search = _start(project, *_search("-A", "0", *place), before=_STOPPED_IN_RESULT)
+    search.wait(60)
+    # as after any Ctrl-C, the best combination may have been measured once more: finished
+    assert _entries(project)[-1]["entry"] == "end"
+    assert _all_ended(fake_slurm) and list(fake_slurm.glob("job_*/cancelled"))
+    assert _nothing_left(project)
 
 
 def test_slurm_jobs_of_a_discarded_search_are_cancelled(project: Path, place: List[str], fake_slurm: Path) -> None:

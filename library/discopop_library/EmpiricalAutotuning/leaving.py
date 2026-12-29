@@ -73,6 +73,10 @@ def recorded_stop() -> Iterator[None]:
     _recorded, _stop = True, False
     try:
         yield
+    except BrokenPipeError:
+        # the GUI was closed after the Ctrl-C: there is no next stage where it could take effect
+        _raise_held()
+        raise
     finally:
         _recorded = _stop = False
 
@@ -89,8 +93,9 @@ def running(active: bool = True) -> Iterator[None]:
         yield
     finally:
         _running = before
-    if before:
-        _raise_held()
+        # also instead of an error: if the GUI was closed after the Ctrl-C, the next print fails
+        if before:
+            _raise_held()
 
 
 def _raise_held() -> None:
