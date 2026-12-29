@@ -10,8 +10,17 @@
 from types import SimpleNamespace
 from typing import Any
 
+import networkx as nx  # type: ignore
+
 from discopop_explorer.aliases.NodeID import NodeID
-from discopop_library.discopop_optimizer.suggestions.importers.matching import copy_classification, is_pattern_of_loop
+from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
+from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
+from discopop_library.discopop_optimizer.suggestions.importers.matching import (
+    copy_classification,
+    get_loops_to_optimize,
+    is_pattern_of_loop,
+)
+from discopop_library.discopop_optimizer.utilities.MOGUtilities import add_child_edge
 
 
 def _pet() -> Any:
@@ -37,3 +46,17 @@ def test_a_device_variant_takes_over_the_clauses() -> None:
     copy_classification(source, target)
 
     assert vars(target) == vars(source)
+
+
+def test_only_loops_of_hot_functions_are_optimized() -> None:
+    """Function 0 with the nested loops 1 and 2, function 3 with loop 4."""
+    graph = nx.DiGraph()
+    for node in range(5):
+        kind: Any = Workload if node in (0, 3) else Loop
+        graph.add_node(node, data=kind.__new__(kind))
+    add_child_edge(graph, 0, 1)
+    add_child_edge(graph, 1, 2)
+    add_child_edge(graph, 3, 4)
+
+    assert get_loops_to_optimize(graph, [0]) == {1, 2}
+    assert get_loops_to_optimize(graph, []) == {1, 2, 4}

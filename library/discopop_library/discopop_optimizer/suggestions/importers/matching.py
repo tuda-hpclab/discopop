@@ -6,12 +6,15 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 import copy
-from typing import Optional, cast
+from typing import List, Optional, Set, cast
+
+import networkx as nx  # type: ignore
 
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
 from discopop_explorer.classes.PEGraph.PEGraphX import PEGraphX
 from discopop_explorer.pattern_detectors.do_all_detector import DoAllInfo
+from discopop_library.discopop_optimizer.utilities.MOGUtilities import get_all_loop_nodes, get_all_nodes_in_function
 
 
 def is_pattern_of_loop(pet: PEGraphX, loop_cu_id: Optional[NodeID], pattern_node_id: NodeID) -> bool:
@@ -23,6 +26,16 @@ def is_pattern_of_loop(pet: PEGraphX, loop_cu_id: Optional[NodeID], pattern_node
         return True
     entry_node = cast(LoopNode, pet.node_at(loop_cu_id)).get_entry_node(pet)
     return entry_node is not None and entry_node.id == pattern_node_id
+
+
+def get_loops_to_optimize(graph: nx.DiGraph, hotspot_function_node_ids: List[int]) -> Set[int]:
+    """The loops for which suggestions are considered: those in the given functions, or all without hotspot data."""
+    loops = set(get_all_loop_nodes(graph))
+    if not hotspot_function_node_ids:
+        return loops
+    return loops.intersection(
+        node for function in hotspot_function_node_ids for node in get_all_nodes_in_function(graph, function)
+    )
 
 
 def copy_classification(source: DoAllInfo, target: DoAllInfo) -> None:

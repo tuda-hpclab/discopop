@@ -36,7 +36,9 @@ def import_suggestion(
     suggestion: ReductionInfo,
     get_next_free_node_id_function: Callable[[], int],
     environment: Experiment,
+    loops: Set[int],
 ) -> nx.DiGraph:
+    """loops: the loops which can be parallelized by the suggestion"""
     # find a node which belongs to the suggestion
     buffer = [n for n in graph.nodes]
     # get all devices which can be used to execute the suggestion
@@ -46,7 +48,7 @@ def import_suggestion(
 
     for node in buffer:
         introduced_options: Set[int] = set()
-        if type(data_at(graph, node)) is Loop and is_pattern_of_loop(
+        if node in loops and is_pattern_of_loop(
             environment.detection_result.pet, data_at(graph, node).cu_id, suggestion.node_id
         ):
             # save node in introduced_options to mark as mutually exclusive

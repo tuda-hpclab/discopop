@@ -108,8 +108,8 @@ class PETParser(object):
             print("added loop nodes")
 
         if self.experiment.arguments.verbose:
-            print("remove non-hotspot function bodys")
-        self.__remove_non_hotspot_function_bodys()
+            print("identify hotspot functions")
+        self.__identify_hotspot_functions()
 
         # self.__add_branch_return_node()
 
@@ -434,43 +434,79 @@ class PETParser(object):
         for function in get_all_function_nodes(self.graph):
             linearizer.linearize_function(function)
 
-    def __remove_non_hotspot_function_bodys(self) -> None:
-        if len(self.experiment.hotspot_functions) == 0:
+    def __identify_hotspot_functions(self) -> None:
+        """Only the suggestions within hot functions and their callers are considered, as a caller can execute a hot
+        function in a loop. The other functions stay in the graph, since they contribute to the costs."""
+        hotspots = {
+            (name, file_id)
+            for entries in self.experiment.hotspot_functions.values()
+            for file_id, _, node_type, name, _ in entries
+            if node_type == HotspotNodeType.FUNCTION
+        }
+        if len(hotspots) == 0:
             return
-        all_hotspot_functions_raw: List[Tuple[int, str]] = []
-        for key in self.experiment.hotspot_functions:
-            for file_id, line_num, hs_node_type, name, _ in self.experiment.hotspot_functions[key]:
-                if hs_node_type == HotspotNodeType.FUNCTION:
-                    all_hotspot_functions_raw.append((file_id, name))
 
-        # convert raw information to node ids
-        for file_id, name in all_hotspot_functions_raw:
-            for function in get_all_function_nodes(self.graph):
-                function_node = cast(FunctionRoot, data_at(self.graph, function))
-                if function_node is None:
-                    continue
-                if function_node.original_cu_id is None:
-                    continue
-                if int(function_node.original_cu_id.split(":")[0]) == file_id:
-                    print("FID EQUAL")
-                    print("CHECK NAME: ", function_node.name, name)
-                    if function_node.name == name:
-                        print("NAME EQQUAL")
-                        self.experiment.hotspot_function_node_ids.append(function)
-
-        print("HOTPSOT FUNCTIONS: ")
-        print(self.experiment.hotspot_function_node_ids)
-
+        functions_by_name: Dict[str, List[int]] = dict()
         for function in get_all_function_nodes(self.graph):
-            if (
-                function not in self.experiment.hotspot_function_node_ids
-                and len(self.experiment.hotspot_function_node_ids) > 0
-            ):
-                print("DELETING FUNCTION BODY: ", cast(FunctionRoot, data_at(self.graph, function)).name)
-                # remove function body
-                for node in get_all_nodes_in_function(self.graph, function):
-                    self.graph.remove_node(node)
-                # leave the function node
+            functions_by_name.setdefault(cast(FunctionRoot, data_at(self.graph, function)).name, []).append(function)
+
+        hot_functions: Set[int] = set()
+        missing: List[str] = []
+        for name, file_id in sorted(hotspots):
+            candidates = functions_by_name.get(name, [])
+            # Static functions of different files can share a name. The file is not part of the id of the function: its
+            # prefix can belong to another file.
+            in_file = [function for function in candidates if self.__get_source_file_id(function) == file_id]
+            hot_functions.update(in_file if in_file else candidates)
+            if not candidates:
+                missing.append(name)
+        if missing:
+            warnings.warn(
+                str(len(missing))
+                + " of "
+                + str(len(hotspots))
+                + " hot functions are not part of the explorer results. The hotspot data might be outdated. Missing: "
+                + ", ".join(missing)
+            )
+        if len(hot_functions) == 0:
+            warnings.warn("The hotspot data is ignored, as it does not match the explorer results.")
+            return
+
+        relevant_functions = self.__add_callers(hot_functions)
+        self.experiment.hotspot_function_node_ids += sorted(relevant_functions)
+        logger.info(
+            "Considering "
+            + str(len(relevant_functions))
+            + " functions: "
+            + str(len(hot_functions))
+            + " hot functions and their callers"
+        )
+
+    def __get_source_file_id(self, function: int) -> Optional[int]:
+        cu_id = data_at(self.graph, function).original_cu_id
+        return None if cu_id is None else self.pet.node_at(cu_id).source_file_id
+
+    def __add_callers(self, functions: Set[int]) -> Set[int]:
+        """Returns functions and all functions which call them, directly or indirectly."""
+        function_by_cu_id = {
+            data_at(self.graph, function).original_cu_id: function for function in get_all_function_nodes(self.graph)
+        }
+        callers: Dict[int, Set[int]] = dict()
+        for caller in get_all_function_nodes(self.graph):
+            for node in get_all_nodes_in_function(self.graph, caller):
+                cu_id = data_at(self.graph, node).original_cu_id
+                if cu_id is None:
+                    continue
+                for _, called_cu_id, _ in out_edges(self.pet, cu_id, etype=EdgeType.CALLSNODE):
+                    if called_cu_id in function_by_cu_id:
+                        callers.setdefault(function_by_cu_id[called_cu_id], set()).add(caller)
+        result = set(functions)
+        queue = list(functions)
+        while queue:
+            for caller in callers.get(queue.pop(), set()) - result:
+                result.add(caller)
+                queue.append(caller)
+        return result
 
     def __remove_invalid_functions(self) -> None:
         for function in self.invalid_functions:
