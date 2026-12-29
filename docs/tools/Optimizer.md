@@ -11,7 +11,6 @@ nav_order: 12
 
 {: .note }
 The optimizer is experimental. It is not part of the [GUI](GUI.md) or [MCP server](MCP_server.md) pipeline; both use the [autotuner](Autotuner.md) to select suggestions.
-<!-- UNVERIFIED: on the checkout's example/example.cpp, discopop_optimizer stopped with a KeyError in PETParser while building the optimization graph -->
 
 ## Purpose
 - Build an optimization graph from the program execution graph and the patterns found by the [explorer](Explorer.md), and evaluate mappings of the patterns to the devices described in a system configuration.

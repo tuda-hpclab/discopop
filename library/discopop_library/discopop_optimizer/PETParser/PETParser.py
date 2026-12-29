@@ -21,6 +21,7 @@ from discopop_explorer.classes.PEGraph.PEGraphX import (
 )
 from discopop_explorer.classes.PEGraph.FunctionNode import FunctionNode
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
+from discopop_explorer.classes.PEGraph.Node import Node
 from discopop_explorer.classes.PEGraph.CUNode import CUNode
 from discopop_explorer.aliases.MemoryRegion import MemoryRegion
 from discopop_explorer.aliases.NodeID import NodeID
@@ -96,6 +97,9 @@ class PETParser(object):
         self.__add_cu_nodes()
         if self.experiment.arguments.verbose:
             print("added cu nodes")
+        self.__add_function_exit_nodes()
+        if self.experiment.arguments.verbose:
+            print("added function exit nodes")
         self.__add_functions()
         if self.experiment.arguments.verbose:
             print("added functions")
@@ -1213,6 +1217,26 @@ class PETParser(object):
                     parallelizable_workload=Integer(parallelizable_workload),
                     written_memory_regions=written_memory_regions,
                     read_memory_regions=read_memory_regions,
+                ),
+            )
+
+    def __add_function_exit_nodes(self) -> None:
+        """adds Workload nodes which represent the function exit nodes of the PET graph, which successor edges lead to.
+        They are plain Nodes (PEGraphX.enforce_single_function_exit_node), not CUNodes: no instructions, no data
+        accesses and no parent function."""
+        for exit_node in all_nodes(self.pet):
+            if type(exit_node) is not Node:
+                continue
+            new_node_id = self.get_new_node_id()
+            self.cu_id_to_graph_node_id[exit_node.id] = new_node_id
+            self.graph.add_node(
+                new_node_id,
+                data=Workload(
+                    node_id=new_node_id,
+                    experiment=self.experiment,
+                    cu_id=exit_node.id,
+                    sequential_workload=Integer(0),
+                    parallelizable_workload=Integer(0),
                 ),
             )
 
