@@ -5,15 +5,15 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-"""Terminal plots of the predicted execution times, logged with the level INFO."""
+"""Terminal plots of the predicted execution times."""
 
-import logging
 import math
 from typing import Dict, List, Optional, Tuple, cast
 
 import plotille  # type: ignore
 import sympy  # type: ignore
 from sympy import Expr, Symbol
+from termcolor import colored
 
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
@@ -27,30 +27,26 @@ from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
 
-logger = logging.getLogger("Optimizer").getChild("CostModelPlots")
-
-# the lines differ in character and color, as logs may be written to files
-_STYLES = [("s", "red"), ("o", "green"), ("x", "cyan"), ("+", "magenta"), ("*", "yellow"), ("#", "blue")]
+# names known to plotille and termcolor
+_COLORS = ["red", "green", "cyan", "magenta", "yellow", "blue"]
 _BAR_WIDTH = 40
 _NUMBER_OF_SAMPLES = 70
 
 
-def log_cost_model_plots(experiment: Experiment, arguments: OptimizerArguments, selection: List[int]) -> None:
+def print_cost_model_plots(experiment: Experiment, arguments: OptimizerArguments, selection: List[int]) -> None:
     """Compares the predicted execution times of the parallelization options, each applied on its own, and shows how
     they scale with the iterations of the loop, if they are faster than the sequential version for any of the shown
     numbers. Only the loops of the selection are considered, or all loops with options if nothing is selected."""
-    if not logger.isEnabledFor(logging.INFO):
-        return
     substitutions = dict(experiment.substitutions)
     try:
-        _log_plots(experiment, arguments, selection)
+        _print_plots(experiment, arguments, selection)
     finally:
         # the evaluation of a configuration modifies the substitutions
         experiment.substitutions.clear()
         experiment.substitutions.update(substitutions)
 
 
-def _log_plots(experiment: Experiment, arguments: OptimizerArguments, selection: List[int]) -> None:
+def _print_plots(experiment: Experiment, arguments: OptimizerArguments, selection: List[int]) -> None:
     graph = experiment.optimization_graph
     sequential: List[int] = []
     options_by_loop: Dict[int, List[int]] = dict()  # sequential version of the loop -> parallel versions
@@ -62,7 +58,7 @@ def _log_plots(experiment: Experiment, arguments: OptimizerArguments, selection:
             if options and (not selection or any(d in selection for d in options)):
                 options_by_loop[original] = sorted(options)
     if not options_by_loop:
-        logger.info("No parallelization options to plot.")
+        print("No parallelization options to plot.")
         return
 
     # keep the iterations of the considered loops symbolic. The versions of a loop share the symbol
@@ -105,7 +101,7 @@ def _log_plots(experiment: Experiment, arguments: OptimizerArguments, selection:
             if check_configuration_validity(experiment, arguments, configuration):
                 option_costs[option] = get_costs(configuration)
             else:
-                logger.info(
+                print(
                     "Not plotted, as the optimizer regards it as invalid: "
                     + _get_label(experiment, option)
                     + " ["
@@ -122,7 +118,7 @@ def _log_plots(experiment: Experiment, arguments: OptimizerArguments, selection:
         labeled_costs += _get_labeled_costs(experiment, options, option_costs)
     if selection_costs is not None:
         labeled_costs.append(("entire selection", selection_costs))
-    logger.info(
+    print(
         "Predicted execution time of the program for the profiled input\n"
         + _draw_bars([(label, float(costs.subs(profiled_iterations)) / 1000) for label, costs in labeled_costs])
     )
@@ -143,14 +139,14 @@ def _log_plots(experiment: Experiment, arguments: OptimizerArguments, selection:
         if not any(y < reference for y_values in samples[1:] for y, reference in zip(y_values, samples[0])):
             not_faster.append(_get_position(experiment, original))
             continue
-        logger.info(
+        print(
             "Predicted execution time of the program over the iterations of the loop at "
             + _get_position(experiment, original)
             + "\n"
-            + _draw_curves(curves, samples, x_values, symbol, profiled_iterations[symbol], not arguments.write_log)
+            + _draw_curves(curves, samples, x_values, symbol, profiled_iterations[symbol])
         )
     if not_faster:
-        logger.info(
+        print(
             "No scaling plots, as no option is faster than the sequential version for up to twice the profiled "
             + "iterations: "
             + ", ".join(dict.fromkeys(not_faster))
@@ -160,12 +156,11 @@ def _log_plots(experiment: Experiment, arguments: OptimizerArguments, selection:
 def _get_labeled_costs(
     experiment: Experiment, options: List[int], option_costs: Dict[int, Expr]
 ) -> List[Tuple[str, Expr]]:
-    """Versions of a loop which only differ in their node id share an entry."""
-    merged: Dict[Tuple[str, Expr], List[int]] = dict()
-    for option in options:
-        if option in option_costs:
-            merged.setdefault((_get_label(experiment, option), option_costs[option]), []).append(option)
-    return [(label + " " + str(node_ids), costs) for (label, costs), node_ids in merged.items()]
+    return [
+        (_get_label(experiment, option) + " [" + str(option) + "]", option_costs[option])
+        for option in options
+        if option in option_costs
+    ]
 
 
 def _apply(experiment: Experiment, sequential: List[int], options: List[int]) -> List[int]:
@@ -233,7 +228,6 @@ def _draw_curves(
     x_values: List[float],
     symbol: Symbol,
     profiled: float,
-    use_colors: bool,
 ) -> str:
     """The first curve is the sequential version."""
     figure = plotille.Figure()
@@ -242,11 +236,17 @@ def _draw_curves(
     figure.register_label_formatter(float, _format_tick)
     legend = [f"  profiled: {profiled:g} iterations"]
     for index, ((label, costs), y_values) in enumerate(zip(curves, samples)):
-        marker, color = _STYLES[index % len(_STYLES)]
-        figure.plot(x_values, y_values, lc=color if use_colors else None, marker=marker)
-        legend.append(f"  {marker} {label}: {str(sympy.N(costs, 6)).replace(str(symbol), 'n')} us")
+        color = _COLORS[index % len(_COLORS)]
+        # the letter at the end of the line identifies it if colors are not available
+        letter = chr(ord("A") + index % 26)
+        figure.plot(x_values, y_values, lc=color)
+        figure.text([x_values[-2]], [y_values[-2]], [letter], lc=color)  # text at the edge would be cut off
+        formula = str(sympy.N(costs, 6)).replace(str(symbol), "n")
+        legend.append("  " + colored(f"{letter} {label}", color) + f": {formula} us")
         if index > 0:
             legend.append("      " + _describe_break_even(x_values, samples[0], y_values))
+            if y_values in samples[1:index]:
+                legend.append("      same as " + chr(ord("A") + samples.index(y_values) % 26))
     # fit the axis to the values, otherwise the differences between options of small loops are invisible
     minimum, maximum = min(map(min, samples)), max(map(max, samples))
     margin = 0.05 * (maximum - minimum) or 1.0

@@ -42,7 +42,7 @@ from discopop_library.discopop_optimizer.utilities.insert_device_switch_nodes im
     insert_device_switch_nodes,
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
-from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import log_cost_model_plots
+from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import print_cost_model_plots
 from discopop_library.global_data.version.utils import get_version
 from discopop_library.result_classes.DetectionResult import DetectionResult
 from discopop_library.discopop_optimizer.classes.system.System import System
@@ -294,5 +294,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     # save updated detection_result to disk
     export_detection_result_to_json(experiment, os.path.join(optimizer_dir, "detection_result_dump.json"))
 
-    # show the predicted execution times (log level INFO). The results are saved already
-    log_cost_model_plots(experiment, arguments, best_configuration.decisions if best_configuration is not None else [])
+    # show the predicted execution times. The results are saved already, so this can be interrupted
+    print_cost_model_plots(
+        experiment, arguments, best_configuration.decisions if best_configuration is not None else []
+    )

@@ -31,6 +31,8 @@ Run the tool from inside the `.discopop` directory.
 ## Output
 The optimizer extends the original set of patterns with its results and stores them in `optimizer/patterns.json` (inside `.discopop`), next to the experiment data of the run.
 
+After saving the results, the optimizer plots the predicted execution times in the terminal: the parallelization options compared for the profiled input, and how they scale with the iterations of their loops next to the sequential version. It considers the selected loops, or all loops with options if nothing is selected (e.g. `-o 0`). The plots can be interrupted with Ctrl+C.
+
 The [patch generator](Patch_generator.md) does not read this file by default. To create patches for it, run:
 ```bash
 discopop_patch_generator -a optimizer/patterns.json
@@ -50,7 +52,7 @@ discopop_patch_generator -a optimizer/patterns.json
 | `--system-configuration` | `optimizer/system_configuration.json` | System configuration file. |
 | `--pin-function-calls-to-host` | off | Force function calls on the host; prevents offloading of entire functions. |
 | `--profiling` | off | Profile the optimizer (writes `optimizer_profile.txt`). |
-| `--log` | `WARNING` | Log level. `INFO` also plots the predicted execution times in the terminal: the parallelization options compared, and how they scale with the iterations of their loops (the selected loops, or all of them with `-o 0`). |
+| `--log` | `WARNING` | Log level. |
 | `--write-log` | off | Write a log file. |
 
 Interactive pattern merging:

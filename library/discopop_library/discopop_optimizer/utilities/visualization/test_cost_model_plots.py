@@ -7,7 +7,7 @@
 # directory for details.
 """Terminal plots of the predicted execution times."""
 
-from typing import List
+from typing import Any, List
 
 import pytest
 from sympy import Integer, Symbol  # type: ignore
@@ -33,18 +33,18 @@ def test_the_break_even_point_is_described(overhead: int, factor: float, expecte
     assert plots._describe_break_even(x_values, sequential, parallel) == expected
 
 
-@pytest.mark.parametrize("parallel_costs", [1000 + 10 * N, Integer(1500)])
-def test_curves_can_be_told_apart_without_colors(parallel_costs: object) -> None:
+@pytest.mark.parametrize("option_costs", [1000 + 10 * N, Integer(1500)])
+def test_the_baseline_and_all_options_are_drawn_in_braille(option_costs: Any) -> None:
     x_values = plots._get_x_values(20)
-    curves = [("sequential", 100 * N), ("parallel", parallel_costs)]
+    curves = [("sequential", 100 * N), ("do_all", option_costs), ("reduction", 200 + 20 * N), ("copy", option_costs)]
     samples: List[List[float]] = [plots._sample(costs, N, x_values) for _, costs in curves]
 
-    text = plots._draw_curves(curves, samples, x_values, N, 20, use_colors=False)
+    text = plots._draw_curves(curves, samples, x_values, N, 20)
 
     plot, legend = text.split("profiled: 20 iterations")
-    assert "sss" in plot and "ooo" in plot
-    assert "s sequential: 100.0*n us" in legend and "o parallel: " in legend
-    assert "\x1b" not in text
+    assert any("\u2801" <= character <= "\u28ff" for character in plot)
+    assert all(letter in plot for letter in "ACD")  # D covers B
+    assert all(label in legend for label in ("A sequential", "B do_all", "C reduction", "D copy", "same as B"))
 
 
 def test_a_bad_option_does_not_hide_the_differences_between_the_others() -> None:
