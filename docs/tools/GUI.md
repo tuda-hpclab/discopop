@@ -257,7 +257,7 @@ The right side shows the search while the tuner runs, and the last run when the 
 
 ![The stages of a search on a Slurm cluster: three candidates are measured, one runs, one waits for its run](../assets/screenshots/gui_autotuning_stages.svg)
 
-Closing the window during a search asks whether to **Resume Later**, to **End the Search** or to keep the window open. An unfinished search, also one that was ended by a crash, is shown above the settings with **Resume** and **Discard**; Slurm jobs that were submitted go on meanwhile. See [Resuming a search](Autotuner.md#resuming-a-search).
+Closing the window during a search asks whether to **Resume Later**, to **End the Search** (its result is the best combination measured so far) or to keep the window open. An unfinished search, also one that was ended by a crash, is shown above the settings with **Resume** and **Discard**; Slurm jobs that were submitted go on meanwhile. See [Resuming a search](Autotuner.md#resuming-a-search).
 
 The stage does not apply the result: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
 

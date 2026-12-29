@@ -31,6 +31,7 @@ from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArgume
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import project_manager_arguments
 from discopop_library.EmpiricalAutotuning.cluster_remote import ANSWER
 from discopop_library.EmpiricalAutotuning.executor import Job, print_at_end, print_line
+from discopop_library.EmpiricalAutotuning.leaving import stop_unwatched
 from discopop_library.EmpiricalAutotuning.output.progress import report_connection
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package
 from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError, SlurmUnknown
@@ -167,6 +168,7 @@ class ClusterSite(Site):
         report_connection(name, False)
         while not self._connection.connected():
             time.sleep(LOGIN_POLL_SECONDS)
+            stop_unwatched()
         report_connection(name, True)
         print_line("  Connected to " + name + " again.")
 

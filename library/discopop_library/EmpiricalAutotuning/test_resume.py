@@ -377,7 +377,24 @@ _STOPPED_BETWEEN_STAGES = _STOPPED + "RunFile.enter_stage = stopping_enter_stage
 def test_a_stop_that_was_held_back_counts_if_the_gui_is_gone(project: Path, before: str) -> None:
     search = _start(project, *_search("-A", "0"), before=before)
     search.wait(60)
-    assert _entries(project)[-1] == {"entry": "end", "reason": "stopped"}
+    assert _entries(project)[-1] == {"entry": "end", "reason": "finished"}
+
+
+@pytest.mark.parametrize("options", [["-A", "0"], ["-A", "3"], ["-A", "4"], ["-A", "5"]], ids=" ".join)
+def test_a_stopped_search_measures_nothing_more_without_a_gui(project: Path, options: List[str]) -> None:
+    """Its result is the best of what it measured."""
+    search = _start(project, *_search(*options), before=_STOPPED_IN_RESULT.replace("== 2", "== 4"))
+    search.wait(60)
+    assert _entries(project)[-1] == {"entry": "end", "reason": "finished"}
+    measured = [entry["result"] for entry in _entries(project) if entry["entry"] == "result"]
+    assert len(measured) == 4
+    best = min(
+        (r["execution"]["runtime"], r["job"]["suggestions"])
+        for r in measured
+        if r["job"]["suggestions"] and r["execution"]["result_valid"]
+    )
+    result = _outcome(project)[0]["cfg"]
+    assert (result["time"], result["applied_suggestions"]) == (best[0], [str(s) for s in best[1]])
 
 
 @pytest.mark.parametrize("options", [["-A", "0"], ["-A", "3"], ["-A", "4"]], ids=" ".join)
@@ -516,9 +533,40 @@ def test_slurm_jobs_are_cancelled_by_a_stop_that_was_held_back(
     """The GUI is gone, so nobody else would cancel them."""
     search = _start(project, *_search("-A", "0", *place), before=_STOPPED_IN_RESULT)
     search.wait(60)
-    # as after any Ctrl-C, the best combination may have been measured once more: finished
-    assert _entries(project)[-1]["entry"] == "end"
+    assert _entries(project)[-1] == {"entry": "end", "reason": "finished"}
+    assert _submitted(project) == 4  # nothing for the best combination
     assert _all_ended(fake_slurm) and list(fake_slurm.glob("job_*/cancelled"))
+    assert _nothing_left(project)
+
+
+def test_a_stopped_search_does_not_wait_in_the_queue_without_a_gui(
+    project: Path, place: List[str], fake_slurm: Path
+) -> None:
+    """The GUI goes when the best combination was submitted already."""
+    closed_later = _STOPPED + """
+def stopping_result(self, *arguments):
+    result(self, *arguments)
+    if self.result_count == 4:  # one of them does not build
+        os.kill(os.getpid(), signal.SIGINT)
+was_submitted = RunFile.was_submitted
+def closing(self, phase):
+    was_submitted(self, phase)
+    if phase == "stage_3_run":
+        reader, writer = os.pipe()
+        os.close(reader)
+        os.dup2(writer, 1)
+submitting = RunFile.submitting
+def pending(self, number, phase):
+    submitting(self, number, phase)
+    if number == 3:
+        open(os.environ["FAKE_SLURM"] + "/pending", "w").close()
+RunFile.result, RunFile.was_submitted, RunFile.submitting = stopping_result, closing, pending
+"""
+    search = _start(project, *_search("-A", "0", *place, "--max-packages", "1"), before=closed_later)
+    search.wait(60)
+    assert _entries(project)[-1] == {"entry": "end", "reason": "finished"}
+    assert _submitted(project) == 6 and _all_ended(fake_slurm)
+    assert _outcome(project)[0]["cfg"]["applied_suggestions"] == ["1"]
     assert _nothing_left(project)
 
 

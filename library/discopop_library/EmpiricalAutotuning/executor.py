@@ -41,7 +41,14 @@ from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import (
     uses_kept_build_trees,
 )
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
-from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, is_leaving, running
+from discopop_library.EmpiricalAutotuning.leaving import (
+    SearchLeft,
+    drop_output,
+    is_leaving,
+    raise_held,
+    running,
+    stop_unwatched,
+)
 from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry, get_active_reporter
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
@@ -256,6 +263,7 @@ class Executor(ABC):
             return []
         if is_leaving():
             raise SearchLeft
+        stop_unwatched()
         self._stage_count += 1
         number = self._stage_count
         run_file = self.run_file
@@ -359,6 +367,9 @@ class Executor(ABC):
                 if self.run_file is not None:
                     self.run_file.result(number, missing[position], result, now)
                 on_result(missing[position], result)
+            # with the last result, the stage is complete: the search gets it, and is stopped in the next stage
+            if None in results:
+                raise_held()
 
         try:
             with running():
@@ -626,9 +637,7 @@ def print_at_end(text: str) -> None:
     try:
         print_line(text)
     except BrokenPipeError:
-        with open(os.devnull, "w") as nowhere:
-            os.dup2(nowhere.fileno(), 1)
-            os.dup2(nowhere.fileno(), 2)
+        drop_output()
 
 
 def _title(job: Job) -> str:

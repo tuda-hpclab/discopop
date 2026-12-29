@@ -37,7 +37,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
     packages_of,
     print_line,
 )
-from discopop_library.EmpiricalAutotuning.leaving import is_leaving
+from discopop_library.EmpiricalAutotuning.leaving import is_leaving, stop_unwatched
 from discopop_library.EmpiricalAutotuning.output.progress import get_active_reporter
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, Work
 from discopop_library.EmpiricalAutotuning.slurm import QueueState, SlurmError, SlurmUnknown
@@ -465,6 +465,7 @@ class SlurmExecutor(Executor):
             if ended_since is not None and now - ended_since > GRACE_SECONDS:
                 return
             time.sleep(self._site.poll_seconds)
+            stop_unwatched()
 
     def _check_node(self, outcome: NodeResult, exclusive: bool) -> None:
         if self._cpu is None:

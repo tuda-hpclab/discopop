@@ -34,6 +34,7 @@ import plotille  # type: ignore
 FITNESS = float
 CHROMOSOME = Tuple[int, ...]
 fitness_cache: Dict[CHROMOSOME, FITNESS] = dict()
+result_cache: Dict[CHROMOSOME, JobResult] = dict()
 runtime_cache: Dict[CHROMOSOME, float] = dict()
 return_code_cache: Dict[CHROMOSOME, int] = dict()
 # A chromosome is valid only if it ran (return code 0) AND passed both the result
@@ -105,7 +106,12 @@ def execute_evolutionary_combination(
     )
 
     # execute best combination to save results
-    result = executor.run(Stage("Search result", [candidate_job(arguments, search_result, timeout_after)]))[0]
+    try:
+        result = executor.run(Stage("Search result", [candidate_job(arguments, search_result, timeout_after)]))[0]
+    except KeyboardInterrupt:
+        if search_result not in result_cache:
+            raise
+        result = result_cache[search_result]  # of the search
     debug_stats.append(result.stat_entry())
 
 
@@ -640,6 +646,7 @@ def __calculate_fitness(
         return_code_cache[entry] = execution.return_code
         validity_cache[entry] = result.valid
         runtime_cache[entry] = execution.runtime
+        result_cache[entry] = result
         newly_evaluated.append(entry)
         # report this individual as a measurement for the live search plot
         reporter = get_active_reporter()

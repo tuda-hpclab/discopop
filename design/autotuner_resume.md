@@ -108,6 +108,10 @@ that fails ends it.
 Ctrl-C takes effect only while a stage runs, as a replay can repeat it only there; at any other time it is held back
 until the next stage (`leaving.py`). It never interrupts the recording of a result.
 
+If the GUI is closed with *End the Search*, a stopped search does without its output and measures nothing more: its
+result is the best measurement so far, and Slurm jobs that were already submitted for the best combination are
+cancelled. Without a Ctrl-C before, a closed output is a crash of the GUI and leaves the search.
+
 A search that was stopped may still be measuring the best combination. It can be left and resumed like any other.
 
 On `SIGTERM`, sent to the tuner only and not to its process group, the tuner exits without reporting a result; a
