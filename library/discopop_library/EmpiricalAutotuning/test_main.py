@@ -81,3 +81,20 @@ def test_negative_time_budget_is_rejected(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr("sys.argv", ["discopop_autotuner", "--time-budget", "-5"])
     with pytest.raises(SystemExit):
         autotuner_main.parse_args()
+
+
+def test_search_time_limit_reaches_the_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: Any = {}
+    monkeypatch.setattr(autotuner_main, "AutotunerArguments", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr("sys.argv", ["discopop_autotuner"])
+    autotuner_main.parse_args()
+    assert captured["search_time_limit"] is None
+    monkeypatch.setattr("sys.argv", ["discopop_autotuner", "--search-time-limit", "0"])
+    autotuner_main.parse_args()
+    assert captured["search_time_limit"] == 0
+
+
+def test_negative_search_time_limit_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.argv", ["discopop_autotuner", "--search-time-limit", "-1"])
+    with pytest.raises(SystemExit):
+        autotuner_main.parse_args()

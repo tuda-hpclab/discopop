@@ -19,7 +19,7 @@ The search algorithm is selected with `-A/--algorithm`. Note that the default, `
 |------|-----------|-------|
 | `0`  | No combination (measure only) | Default. Measures each suggestion individually. |
 | `1`  | Linear combination | Accumulates suggestions that keep the result valid; does not require a speedup. |
-| `3`  | Evolutionary combination | Genetic search. Uses randomness, so results are not reproducible. |
+| `3`  | Evolutionary combination | Genetic search. Uses randomness: every run draws a seed of its own, and measured runtimes vary. |
 | `4`  | Greedy forward search | One pass over all suggestions, `O(N)` evaluations. |
 | `5`  | Coordinate descent | Repeated bit-flip passes until no pass improves the runtime. |
 | `6`  | Hotspot-guided region descent | Deterministic. Requires hotspot detection results. |
@@ -35,7 +35,7 @@ This algorithm spends its measurements on the code regions that dominate the mea
 - Accept a suggestion only if the code stays valid *and* the runtime improves by more than `--noise-threshold`. Every configuration is measured at most once and remembered, so measurement noise below the threshold cannot flip a decision.
 - Finally, re-check whether any accepted suggestion can be removed again -- a suggestion accepted early was judged against a smaller configuration than the final one. Disable this pass with `--skip-removal-pass`.
 
-`--max-measurements` caps the number of compile-and-execute cycles. Note that a search stopped by that cap, by the internal time limit or by `CTRL+C` is no longer reproducible, and the tuner says so in its log.
+`--max-measurements` caps the number of compile-and-execute cycles. Note that a search stopped by that cap, by `--search-time-limit` or by `CTRL+C` is no longer reproducible, and the tuner says so in its log.
 
 For meaningful scaling information the hotspot detection should be run for at least two input sizes. With a single run the scaling ratio is constant, the hotspot classification degenerates to a single threshold on the average runtime, and the ranking reduces to plain descending runtime order. The tuner warns when it detects this.
 
@@ -143,6 +143,7 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `--noise-threshold F` | `0.02` | `-A 6`, `-A 7`: relative improvement a suggestion (or batch) needs to be accepted |
 | `--hs-min-share F` | `0.01` | `-A 6`: ignore hot loops below this fraction of the hottest loop's runtime |
 | `--max-measurements N` | `0` (no limit) | `-A 6`: stop after N compile-and-execute cycles; `-A 7`: after N timed runs on `-c` |
+| `--search-time-limit S` | `3600` with `--executor local`, `0` (no limit) with `slurm` and `cluster` | `-A 3`, `-A 6` (also when it falls back to `-A 5`): end the search after S seconds and keep the best result so far. Checked between generations (`-A 3`) resp. measurements (`-A 6`), so the search can overshoot it. With Slurm the time in the queue counts as well. `-A 7` has `--time-budget` instead |
 | `--time-budget S` | `0` (no limit) | `-A 7`: hard wall clock budget of the whole tuner run in seconds, counted from its start (reference runs and compile checks included); the best result so far is reported if it ends the search |
 | `--correctness-config NAME` | the `-c` configuration | `-A 7`: configuration for compile checks and correctness runs; a smaller one than `-c` saves time |
 | `--gain-warning-share F` | `0.5` | `-A 7`: warn about an accepted batch that realized less than this share of the gain its ceiling promised |

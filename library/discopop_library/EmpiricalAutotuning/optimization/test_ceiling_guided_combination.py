@@ -16,12 +16,14 @@ operation was made, which is what the two-configurations design must get right.
 import math
 import json
 import logging
+import time
 import os
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 import pytest
 
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.Amdahl.model import SuggestionRegion
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
@@ -886,6 +888,7 @@ def binding(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Dict[st
     _FakeConfiguration.deadlines = []
     _FakeConfiguration.limits = []
     monkeypatch.chdir(tmp_path)
+    search_clock.start()
     # the arguments check for the files of a real project
     monkeypatch.setattr(AutotunerArguments, "_AutotunerArguments__validate", lambda self: None)
     monkeypatch.setattr(AutotunerArguments, "_AutotunerArguments__validate_correctness_config", lambda self, name: None)
@@ -1183,12 +1186,10 @@ def test_an_empty_accepted_set_returns_the_reference(binding: Dict[str, Any]) ->
 
 
 def test_the_budget_counts_from_the_start_of_the_tuner_run(binding: Dict[str, Any]) -> None:
-    import time
-
     # the reference runs took 100 of the 120 seconds before the search started; one timed run costs 10 (wall clock
     # of the reference, times the three repetitions: 30), which no longer fits
     binding["reference"].execution_result = ExecutionResult(10.0, 0, True, True, wall_clock_runtime=10.0)
-    _run_binding(binding, start_time=time.time() - 100.0, time_budget=120)
+    _run_binding(binding, start_time=search_clock.now() - 100.0, time_budget=120)
     outcome = binding["outcome"]
     assert outcome.stop_reason == "budget" and not outcome.complete and outcome.accepted == []
     assert not any(op == "execute" and cfg == "large" for op, _, cfg, _ in _FakeConfiguration.log)
@@ -1200,9 +1201,7 @@ def test_the_budget_counts_from_the_start_of_the_tuner_run(binding: Dict[str, An
 
 
 def test_a_budget_used_up_by_the_reference_runs_stops_before_the_search(binding: Dict[str, Any]) -> None:
-    import time
-
-    _run_binding(binding, start_time=time.time() - 500.0, time_budget=100, correctness_config="tiny")
+    _run_binding(binding, start_time=search_clock.now() - 500.0, time_budget=100, correctness_config="tiny")
     outcome = binding["outcome"]
     assert outcome.stop_reason == "budget" and outcome.accepted == []
     assert outcome.configuration is binding["reference"]
@@ -1211,12 +1210,11 @@ def test_a_budget_used_up_by_the_reference_runs_stops_before_the_search(binding:
 
 
 def test_the_deadline_is_handed_to_every_step_of_the_search(binding: Dict[str, Any]) -> None:
-    import time
-
-    started = time.time()
-    _run_binding(binding, start_time=started, time_budget=3600, correctness_config="tiny")
+    # the budget is on the search clock, which a resumed search does not start at 0; the stages get time.time() values
+    search_clock.set(500.0)
+    _run_binding(binding, start_time=search_clock.now(), time_budget=3600, correctness_config="tiny")
     assert _FakeConfiguration.deadlines
-    assert all(d is not None and abs(d - (started + 3600)) < 1e-6 for d in _FakeConfiguration.deadlines)
+    assert all(d is not None and abs(d - (time.time() + 3600)) < 30 for d in _FakeConfiguration.deadlines)
     _FakeConfiguration.deadlines = []
     _run_binding(binding)  # no budget: no deadline
     assert _FakeConfiguration.deadlines and all(d is None for d in _FakeConfiguration.deadlines)
@@ -1251,12 +1249,10 @@ def test_a_correctness_reference_stopped_by_the_budget_stops_the_search_instead_
 
 
 def test_the_fallback_gets_the_budget_deadline(binding: Dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    import time
-
     monkeypatch.setattr(cgc, "load_detailed_hotspots", lambda _path: [])
     seen: List[Dict[str, Any]] = []
     monkeypatch.setattr(cgc, "execute_coordinate_descent_combination", lambda *a, **k: seen.append(k))
-    started = time.time()
+    started = search_clock.now()
     _run_binding(binding, start_time=started, time_budget=600)
     assert seen[0]["deadline"] == pytest.approx(started + 600)
     seen.clear()

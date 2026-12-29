@@ -118,6 +118,11 @@ def parse_args() -> AutotunerArguments:
     "correctness runs and timed runs all count). Steps whose estimate does not fit into what is left are not started "
     "and running ones are stopped at the deadline; the best result so far is reported if that ends the search "
     "(search_complete: false in results.json). 0 = unlimited. Default: 0")
+    parser.add_argument("--search-time-limit", dest="search_time_limit", type=int, default=None, metavar="SECONDS",
+    help="[-A 3, 6] End the search after this time and keep the best result so far. It is checked between "
+    "generations resp. measurements, so the search may overshoot it. 0: no limit. Default: 3600 with "
+    "--executor local, 0 with slurm and cluster, where the time in the queue counts as well. -A 7 has "
+    "--time-budget instead.")
     parser.add_argument("--correctness-config", dest="correctness_config", default=None, help="[-A 7] Configuration "
     "(e.g. a small input) on which suggestions are compile-checked and checked for correctness, so that only "
     "promising and correct combinations are timed on -c. Default: -c itself (nothing is saved then).")
@@ -251,6 +256,10 @@ def parse_args() -> AutotunerArguments:
         print("ERROR: --time-budget must not be negative")
         sys.exit(1)
 
+    if arguments.search_time_limit is not None and arguments.search_time_limit < 0:
+        print("ERROR: --search-time-limit must not be negative")
+        sys.exit(1)
+
     tuner_arguments = AutotunerArguments(
         log_level=arguments.log.upper(),
         write_log=arguments.write_log,
@@ -293,6 +302,7 @@ def parse_args() -> AutotunerArguments:
         correctness_config=arguments.correctness_config,
         gain_warning_share=arguments.gain_warning_share,
         iteration_cap=arguments.iteration_cap,
+        search_time_limit=arguments.search_time_limit,
     )
     if arguments.print_slurm_job:
         _print_slurm_jobs(tuner_arguments)

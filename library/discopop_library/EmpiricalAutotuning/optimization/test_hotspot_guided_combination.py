@@ -21,6 +21,7 @@ from typing import Any, Collection, Dict, List, Optional, Sequence, Set, Tuple, 
 import pytest
 
 from discopop_explorer.aliases.NodeID import NodeID
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
@@ -846,3 +847,55 @@ def test_the_measurement_budget_is_respected(tmp_path: Any) -> None:
     # The empty baseline configuration is cached rather than measured, so the budget
     # applies to the four candidate regions only.
     assert len(debug_stats) == 2
+
+
+class _SlowExecutor(_Executor):
+    """Every stage takes 100 seconds of the search clock."""
+
+    def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
+        search_clock.set(search_clock.now() + 100.0)
+        super()._run_jobs(stage, on_state, on_result)
+
+
+@pytest.mark.parametrize("limit, measured", [(0, 3), (50, 1)])
+def test_the_search_time_limit_stops_the_descent(tmp_path: Any, limit: int, measured: int) -> None:
+    _hotspots_on_disk(tmp_path, [_json_region(i, 100 * i, "YES", [1.0, 50.0]) for i in range(1, 4)])
+    debug_stats: List[DebugStatEntry] = []
+    search_clock.start()
+
+    hgc.execute_hotspot_guided_combination(
+        _detection_result([_FakePattern(i, 1, 100 * i, 100 * i + 10) for i in range(1, 4)]),
+        {},
+        logger,
+        limit,
+        _reference(10.0),
+        _arguments(dot_dp_path=str(tmp_path)),
+        30.0,
+        cast(Any, debug_stats),
+        _SlowExecutor({}),
+    )
+
+    assert len(debug_stats) == measured
+
+
+@pytest.mark.parametrize("limit, deadline", [(0, None), (60, 1060.0)])
+def test_the_fallback_keeps_the_search_time_limit(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, limit: int, deadline: Optional[float]
+) -> None:
+    seen: List[Any] = []
+    monkeypatch.setattr(hgc, "execute_coordinate_descent_combination", lambda *a, **k: seen.append(k["deadline"]))
+    search_clock.set(1000.0)
+
+    hgc.execute_hotspot_guided_combination(
+        _detection_result([]),
+        {},
+        logger,
+        limit,
+        _reference(10.0),
+        _arguments(dot_dp_path=str(tmp_path)),
+        30.0,
+        [],
+        _Executor({}),
+    )
+
+    assert seen == [deadline]

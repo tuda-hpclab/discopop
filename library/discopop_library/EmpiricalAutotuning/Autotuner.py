@@ -10,7 +10,7 @@ import json
 import logging
 from logging import Logger
 import os
-import time
+import random
 from contextlib import closing
 from dataclasses import replace
 from typing import Callable, List, Optional, Tuple, cast
@@ -194,6 +194,10 @@ def reference_failure_reason(result: ExecutionResult) -> Optional[str]:
 
 def run(arguments: AutotunerArguments, resume: bool = False) -> None:
     """Start a search or, with ``resume``, go on with the unfinished one, whose arguments ``arguments`` have to be."""
+    search_clock.start()
+    # before the arguments are recorded: with the seed in them, they repeat the search
+    if arguments.seed is None:
+        arguments.seed = random.SystemRandom().randrange(2**32)
     if arguments.compile_only:
         # short, and discopop_patch_repair checks its patches this way: no reason to touch an unfinished search
         with closing(create_executor(arguments)) as executor:
@@ -283,8 +287,7 @@ def create_executor(
 
 def _run(arguments: AutotunerArguments, executor: Executor) -> None:
     # the time budget of -A 7 counts from here: the reference run is part of it
-    run_start_time = time.time()
-    search_clock.start()
+    run_start_time = search_clock.now()
     logger.info("Starting discopop autotuner.")
     # ``ProgressList`` emits a structured "measurement" progress event on every
     # append, so all step-based algorithms report progress without any change.
@@ -391,10 +394,10 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
     # identify the best suggestion
     best_suggestion_configuration: Tuple[List[SUGGESTION_ID], CodeConfiguration] = ([], reference_configuration)
 
-    time_limit_s = 3600  # seconds
+    time_limit_s = cast(int, arguments.search_time_limit)  # seconds, 0: none
 
     ceiling_outcome: Optional[CeilingOutcome] = None
-    optimization_start_time = time.time()
+    optimization_start_time = search_clock.elapsed()
     if arguments.suggestions is None:
         if arguments.search_space is not None:
             allowed_ids = {int(s) for s in arguments.search_space.split(",") if s.strip()}
@@ -509,7 +512,7 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
             [int(s) for s in arguments.suggestions.split(",") if s not in skipped_outside_project],
         )
 
-    optimization_time_s = time.time() - optimization_start_time
+    optimization_time_s = search_clock.elapsed() - optimization_start_time
 
     if arguments.compile_only:
         # Nothing was measured, so there is no best configuration to pick, no speedup to
@@ -673,7 +676,7 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
                     "search_complete": ceiling_outcome.complete,
                     "stop_reason": ceiling_outcome.stop_reason,
                     "time_budget_s": ceiling_outcome.budget_s,
-                    "tuning_time_s": round(time.time() - run_start_time, 2),
+                    "tuning_time_s": round(search_clock.elapsed() - run_start_time, 2),
                 }
             )
 

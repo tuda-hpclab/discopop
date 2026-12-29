@@ -6,10 +6,10 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-import time
 from logging import Logger
 from typing import Dict, List, Optional, Set, Tuple, cast
 
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
@@ -59,7 +59,7 @@ def execute_coordinate_descent_combination(
 ) -> None:
     """Coordinate descent over the suggestions.
 
-    ``deadline`` (absolute ``time.time()``, default None: none) starts no measurement that cannot end before it,
+    ``deadline`` (on the search clock, default None: none) starts no measurement that cannot end before it,
     judged by the duration of the last one; the best configuration so far stays the result. A measurement that takes
     longer than the last one may still end after it: the deadline is not enforced on a running measurement.
     """
@@ -89,17 +89,17 @@ def execute_coordinate_descent_combination(
     current_config: Set[int] = set(patterns_by_hotspot_type[HotspotType.YES])
 
     def out_of_time(last_duration: float) -> bool:
-        return deadline is not None and time.time() + last_duration > deadline
+        return deadline is not None and search_clock.now() + last_duration > deadline
 
     logger.info("Measuring initial configuration (all YES suggestions): " + str(sorted(current_config)))
     if out_of_time(0.0):
         logger.warning("The time budget is used up: no suggestion was measured.")
         return
-    evaluation_started = time.time()
+    evaluation_started = search_clock.now()
     current_runtime, current_valid = _evaluate(
         current_config, reference_configuration, arguments, timeout_after, executor, debug_stats, "Initial combination"
     )
-    last_duration = time.time() - evaluation_started
+    last_duration = search_clock.now() - evaluation_started
 
     # Fall back to empty if the initial YES configuration is invalid.
     if not current_valid:
@@ -135,7 +135,7 @@ def execute_coordinate_descent_combination(
                     logger.warning("Stopping the coordinate descent: the time budget does not cover another run.")
                     out_of_budget = True
                     break
-                evaluation_started = time.time()
+                evaluation_started = search_clock.now()
                 runtime, is_valid = _evaluate(
                     candidate,
                     reference_configuration,
@@ -145,7 +145,7 @@ def execute_coordinate_descent_combination(
                     debug_stats,
                     "Descent, pass " + str(pass_count),
                 )
-                last_duration = time.time() - evaluation_started
+                last_duration = search_clock.now() - evaluation_started
 
                 if is_valid and runtime < current_runtime:
                     action = "removed" if suggestion in current_config else "added"
