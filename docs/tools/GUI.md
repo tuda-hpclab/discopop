@@ -237,9 +237,21 @@ The right side shows *Results* (one row per suggestion) and *Patch*, the patch o
 ![A run that repairs several suggestions at the same time: the chip counts the finished ones](../assets/screenshots/gui_patch_repair_running.svg)
 
 ## Autotuning
+The stage finds a fast combination of suggestions for the selected configuration. **Find Best Selection** does this in two quick steps:
+
+1. **Predict**: the [optimizer](Optimizer.md) selects the most beneficial do-all and reduction loops from the hotspot data. *Rated loops* lists them with their predicted saving, a share of the sequential time which ranks the loops, and why a loop was not selected. The step needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it.
+2. **Measure**: the autotuner compares exactly this selection with the sequential program. *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. The results are only checked if a configuration has a `validate.sh`.
+
+**Apply Selection** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not measured or is not faster, and is not available if the selection is invalid. A change of the sources, the suggestions or the hotspot data afterwards marks the selection as out of date.
+
+If no good selection was found (nothing to select, wrong results, a failing build, or less than 2 % faster over all measured inputs), the stage says so and offers **Continue with Autotuning**. It never starts the search by itself.
+
+### Searching with the autotuner
+**Continue with Autotuning** shows the settings and charts of [`discopop_auto_tuner`](Autotuner.md), which searches for the fastest combination by measuring many of them; **Run Autotuning** starts it. *Threads*, *Repetitions* and *Execution* also apply to the measurement of the predicted selection.
+
 ![Autotuning stage with the live plot](../assets/screenshots/gui_autotuning.svg)
 
-The stage runs [`discopop_auto_tuner`](Autotuner.md) for the selected configuration. It needs the output of pattern detection and the `dp` and `hd` settings. Without profiling data or parallelization suggestions, the stage shows a warning that names the missing prerequisite, with **Go to Profiling** resp. **Go to Pattern Detection**.
+The stage needs the output of pattern detection and the `dp` and `hd` settings. Without profiling data or parallelization suggestions, the stage shows a warning that names the missing prerequisite, with **Go to Profiling** resp. **Go to Pattern Detection**.
 
 ![The search space filtered to the agent-approved suggestions: the toggle acts on the rows shown](../assets/screenshots/gui_autotuning_select_shown.svg)
 
@@ -259,7 +271,7 @@ The right side shows the search while the tuner runs, and the last run when the 
 
 Closing the window during a search asks whether to **Resume Later**, to **End the Search** (its result is the best combination measured so far) or to keep the window open. An unfinished search, also one that was ended by a crash, is shown above the settings with **Resume** and **Discard**; Slurm jobs that were submitted go on meanwhile. See [Resuming a search](Autotuner.md#resuming-a-search).
 
-The stage does not apply the result: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
+The stage does not apply the result of a search: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
 
 ## Execute
 ![Execute stage](../assets/screenshots/gui_execute.svg)
@@ -327,6 +339,7 @@ Everything is stored in the `.discopop` directory of the project:
 | `profiler/` | Profiling data of the `dp` mode |
 | `hotspot_detection/` | Hotspot runs and `Hotspots.json` |
 | `explorer/`, `patch_generator/` | Detected patterns and patches |
+| `optimizer/` | The predicted selection (`selection.json`), its measurements (`selection_measurements.json`) and the other results of the optimizer |
 | `auto_tuner/` | Results of the autotuner, and the record with which an [unfinished search](Autotuner.md#files-of-an-unfinished-search) is resumed |
 | `blocker_resolution/` | Results of the blocker resolution, the approved patches and the transcripts |
 | `patch_repair/` | Results of patch repair |

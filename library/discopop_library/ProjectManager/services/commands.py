@@ -45,6 +45,11 @@ def explorer_command(request: ExplorerRequest, python: Optional[str] = None) -> 
     return command
 
 
+def optimizer_command(python: Optional[str] = None) -> List[str]:
+    """Predicts the most beneficial combination of the suggestions; runs in the .discopop directory."""
+    return [python or sys.executable, "-m", "discopop_library.discopop_optimizer", "-o", "1"]
+
+
 def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optional[str] = None) -> List[str]:
     command = [
         python or sys.executable,
@@ -93,6 +98,8 @@ def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optio
     if request.mode == "evaluate":
         if request.evaluate_ids:
             command += ["-s", ",".join(request.evaluate_ids)]
+            if request.exact_combination:
+                command.append("--skip-removal-pass")
     elif request.search_space_ids is not None:
         command += ["--search-space", ",".join(request.search_space_ids)]
     return command

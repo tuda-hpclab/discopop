@@ -7,17 +7,20 @@
 # directory for details.
 
 import json
+import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, List, Tuple, Type, TypeVar
+from typing import Any, Dict, List, Tuple, Type, TypeVar
 from unittest import mock
 
 import pytest
+from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from discopop_library.Cluster.settings import Cluster, save_cluster
 from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
+from discopop_library.ProjectManager.plots.hotspot_data import sidecar_path
 from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
@@ -26,6 +29,7 @@ from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services import cluster_access
 from discopop_library.ProjectManager.services.jobs import CancelPolicy
+from discopop_library.ProjectManager.services.requests import AutotunerRequest
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
     AutotuningFinished,
@@ -179,6 +183,7 @@ def test_the_algorithm_hint_follows_the_hotspot_results(fixture: Fixture) -> Non
 
 def test_the_evaluate_mode_swaps_the_selectors_and_disables_the_algorithm(fixture: Fixture, qtbot: QtBot) -> None:
     panel = fixture.panel
+    panel.show_autotuning(True)
     panel.show()
     assert panel.search_space_container.isVisible() and not panel.evaluate_container.isVisible()
     assert panel.algorithm_combo.isEnabled()
@@ -567,6 +572,7 @@ def test_the_result_names_the_cluster_it_was_measured_on(fixture: Fixture) -> No
 
 def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:
     panel = fixture.panel
+    panel.show_autotuning(True)
     panel.show()
     assert ("7", "Ceiling-guided batch search (budgeted)") in autotuning_panel.ALGORITHM_OPTIONS
     assert autotuning_panel.DEFAULT_ALGORITHM == "Hotspot-guided region descent"
@@ -768,3 +774,238 @@ def test_closing_asks_what_becomes_of_the_search(
     panel.cancel_jobs()
     qtbot.waitUntil(lambda: not panel.running, timeout=20000)
     assert signal_name in panel.console.text()
+
+
+# --- the predicted selection and its measurement ---
+
+
+def rated(suggestion: int, selected: bool = True, saved_share: float = 0.4, *excluded_by: str) -> Dict[str, Any]:
+    return {
+        "suggestion": suggestion,
+        "loop": f"a.cpp:{suggestion} do_all",
+        "selected": selected,
+        "saved_share": saved_share,
+        "excluded_by": list(excluded_by),
+    }
+
+
+def add_hotspots(fixture: Fixture, *configurations: str, entries: bool = True) -> None:
+    region = {"csid": 1, "typ": "LOOP", "fid": 1, "lineNum": 3, "name": "", "hotness": "YES", "avr": 1.0}
+    region.update({"runtimes": [1.0], "runs": [0]}, **({"entries": [1]} if entries else {}))
+    directory = fixture.dot_dp / "hotspot_detection"
+    directory.mkdir(exist_ok=True)
+    (directory / "Hotspots.json").write_text(json.dumps({"code_regions": [region]}))
+    runs = [{"run": index, "config": configuration} for index, configuration in enumerate(configurations)]
+    Path(sidecar_path(str(fixture.dot_dp))).write_text(json.dumps({"runs": runs}))
+
+
+def find(
+    fixture: Fixture,
+    qtbot: QtBot,
+    loops: List[Dict[str, Any]],
+    runtimes: Dict[str, float],
+    status: str = '"return_code": 0, "valid": true, "tsan": true',
+) -> List[AutotunerRequest]:
+    """Runs the steps with an optimizer that rates ``loops`` and a tuner that measures 10 s for the sequential program
+    and ``runtimes`` (by configuration) for the selection. Returns the requests of the tuner."""
+    requests: List[AutotunerRequest] = []
+    selection = json.dumps({"loops": loops, "not_considered": []})
+
+    def tuner(request: AutotunerRequest, _dot_dp: str) -> List[str]:
+        requests.append(request)
+        event = '@@AT_PROGRESS {"event": "measurement", '
+        selected = event + f'"suggestions": [{", ".join(request.evaluate_ids)}], '
+        selected += f'"runtime": {runtimes[request.configuration]}, {status}}}'
+        sequential = event + '"suggestions": [], "runtime": 10.0, "return_code": 0, "valid": true, "tsan": true}'
+        return program(f"print({sequential!r})\nprint({selected!r})")
+
+    optimizer = program(
+        "import os\nos.makedirs('optimizer', exist_ok=True)\n"
+        f"open('optimizer/selection.json', 'w').write({selection!r})"
+    )
+    with (
+        mock.patch.object(autotuning_panel, "autotuner_command", tuner),
+        mock.patch.object(autotuning_panel, "optimizer_command", lambda: optimizer),
+    ):
+        fixture.panel.find_button.click()
+        qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
+    return requests
+
+
+def test_the_search_is_hidden_until_the_user_asks_for_it(fixture: Fixture) -> None:
+    panel = fixture.panel
+    panel.show()
+    section = panel.optimizer_section
+    assert panel.find_button.isVisible() and not panel.run_button.isVisible() and not panel.splitter.isVisible()
+    assert not section.apply_button.isEnabled() and not section.loops.isVisible()
+    panel.resize(1200, 800)
+    QApplication.processEvents()
+    for label in (section.predict_label, section.measure_label):
+        assert label.height() >= label.heightForWidth(label.width())  # not cut off
+    section.continue_button.click()
+    assert panel.run_button.isVisible() and panel.splitter.isVisible() and not section.details.isVisible()
+    assert section.continue_button.text() == "Hide Autotuning"
+    section.continue_button.click()
+    assert not panel.run_button.isVisible() and section.continue_button.text() == "Continue with Autotuning"
+
+
+def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qtbot: QtBot) -> None:
+    panel = fixture.panel
+    applied: List[List[str]] = []
+    panel._apply_selection = lambda suggestions: applied.append(list(suggestions))
+    fixture.listen(AutotuningFinished)
+    add_patches(fixture, "3", "4", "5")
+    add_hotspots(fixture, "tiny")
+    panel.show_autotuning(True)
+    panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
+    panel.budget_minutes.setValue(5)
+    panel.repetitions.setValue(3)
+    loops = [rated(3), rated(4, False, 0.2, "a.cpp:3 do_all"), rated(5, False, -0.1)]
+
+    [request] = find(fixture, qtbot, loops, {"tiny": 5.0})
+
+    # exactly the selection, and none of the settings of a search
+    assert (request.mode, request.evaluate_ids, request.exact_combination) == ("evaluate", ("3",), True)
+    assert (request.algorithm, request.time_budget_s, request.repetitions) == ("0", 0.0, 3)
+    section = panel.optimizer_section
+    assert section.predict_label.text() == "1 of 3 rated loops selected"
+    assert section.measure_label.text() == "tiny: sequential 10 s → 5 s (2.00x), output not checked (no validate.sh)"
+    assert [section.table.model().index(row, 3).data() for row in range(3)] == [
+        "selected",
+        "excluded by a.cpp:3 do_all",
+        "does not pay off",
+    ]
+    assert panel.header.chip.text() == "Selection measured: 2.00x" and section.banner.isHidden()
+    assert not panel.autotuning_shown() and not panel.find_button.is_running() and panel.run_button.isEnabled()
+    assert fixture.events == [AutotuningFinished()]
+    section.apply_button.click()
+    assert applied == [["3"]]
+
+
+@pytest.mark.parametrize(
+    "runtime, status, message, can_be_applied",
+    [
+        (9.9, '"return_code": 0, "valid": true, "tsan": true', "not faster than the sequential program", True),
+        (5.0, '"return_code": 0, "valid": false, "tsan": true', "tiny: wrong output", False),
+        (0.0, '"return_code": 1, "valid": false, "tsan": true', "tiny: does not compile or run", False),
+        (5.0, '"application_failed": true, "return_code": 0', "tiny: the patches could not be applied", False),
+    ],
+)
+def test_the_autotuning_is_offered_but_not_started_without_a_good_selection(
+    fixture: Fixture, qtbot: QtBot, runtime: float, status: str, message: str, can_be_applied: bool
+) -> None:
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+
+    assert len(find(fixture, qtbot, [rated(3)], {"tiny": runtime}, status)) == 1
+
+    section = fixture.panel.optimizer_section
+    assert not section.banner.isHidden() and message in section.banner.text()
+    assert "search for a better combination" in section.banner.text()
+    assert section.continue_button.objectName() == widgets.VARIANT_PRIMARY
+    assert section.apply_button.isEnabled() == can_be_applied
+    assert fixture.panel.header.chip.text() == "No good selection found"
+    assert not fixture.panel.running and not fixture.panel.autotuning_shown()
+
+
+def test_nothing_is_measured_if_no_loop_is_selected(fixture: Fixture, qtbot: QtBot) -> None:
+    add_hotspots(fixture, "tiny")
+    assert find(fixture, qtbot, [rated(3, False, -0.2)], {}) == []
+    section = fixture.panel.optimizer_section
+    assert "none of the rated loops to pay off" in section.banner.text() and not section.apply_button.isEnabled()
+
+
+@pytest.mark.parametrize("measured", [False, True])
+def test_the_optimizer_needs_hotspots_with_entries(fixture: Fixture, qtbot: QtBot, measured: bool) -> None:
+    if measured:
+        add_hotspots(fixture, "tiny", entries=False)
+    fixture.panel.find_selection()
+    assert not fixture.panel.running
+    text = fixture.panel.optimizer_section.banner.text()
+    assert "Hotspots stage" in text and ("older version" in text) == measured
+
+
+def test_the_other_inputs_are_measured_on_request(fixture: Fixture, qtbot: QtBot) -> None:
+    """The small input gets slower, which matters less than the gain for the large one."""
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "small", "tiny", "small")
+    section = fixture.panel.optimizer_section
+    fixture.panel.project_state.publish(HotspotsChanged())
+    assert not section.all_inputs_check.isHidden() and section.all_inputs_check.text().endswith(": small")
+    assert len(find(fixture, qtbot, [rated(3)], {"tiny": 5.0})) == 1
+    section.all_inputs_check.setChecked(True)
+
+    requests = find(fixture, qtbot, [rated(3)], {"tiny": 5.0, "small": 11.0})
+
+    assert [request.configuration for request in requests] == ["tiny", "small"]
+    assert "small: sequential 10 s → 11 s (0.91x), not faster, output" in section.measure_label.text()
+    assert fixture.panel.header.chip.text() == "Selection measured: 2.00x, 0.91x"
+
+
+def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: program("import sys; sys.exit(2)")):
+        fixture.panel.find_selection()
+        qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
+    assert "The optimizer failed" in fixture.panel.optimizer_section.banner.text()
+    assert fixture.panel.header.chip.text() == "No selection found"
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: ["/nonexistent/optimizer"]):
+        fixture.panel.find_selection()
+        qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
+    assert "The optimizer failed" in fixture.panel.optimizer_section.banner.text()
+
+
+def test_the_steps_can_be_stopped(fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder) -> None:
+    add_hotspots(fixture, "tiny")
+    panel = fixture.panel
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: program("import time; time.sleep(60)")):
+        panel.find_selection()
+        assert panel.find_button.is_running() and not panel.run_button.is_running()
+        # nothing to be resumed, so closing the window does not ask
+        assert panel.confirm_close()
+        panel.stop()
+        qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+    assert fixture.status.text() == "Stopped" and not panel.find_button.is_running()
+    assert panel.optimizer_section.banner.isHidden()
+
+
+def test_an_unmeasured_or_outdated_selection(
+    fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+    find(fixture, qtbot, [rated(3), rated(9)], {"tiny": 5.0})
+    panel, section = fixture.panel, fixture.panel.optimizer_section
+    assert section.predict_label.text().endswith("without a patch: a.cpp:9 do_all")
+    # as after a stop between the two steps
+    (fixture.dot_dp / "optimizer" / "selection_measurements.json").unlink()
+    panel.project_state.publish(PatternsChanged())
+    applied: List[Any] = []
+    panel._apply_selection = applied.append
+    dialog_answers.answer("ask_yes_no", False)
+    section.apply_button.click()
+    assert applied == [] and dialog_answers.titles("ask_yes_no") == ["Apply Selection"]
+
+    hotspots = fixture.dot_dp / "hotspot_detection" / "Hotspots.json"
+    later = hotspots.stat().st_mtime + 100
+    os.utime(hotspots, (later, later))
+    panel.project_state.publish(HotspotsChanged())
+    assert "Out of date" in section.predict_label.text() and not section.apply_button.isEnabled()
+
+
+def test_the_hidden_settings_of_the_measurement_are_named(
+    fixture: Fixture, dialog_answers: DialogRecorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel, label = fixture.panel, fixture.panel.optimizer_section.settings_label
+    assert label.text().startswith("Measured on this computer, threads: CPU count / 2, 1 run per program.")
+    panel.threads.setCurrentText("4")
+    panel.repetitions.setValue(3)
+    assert "threads: 4, 3 runs per program" in label.text()
+
+    # a setting that keeps the steps from starting is shown
+    panel.execution_section.cluster_radio.click()
+    assert "on a cluster (none selected)" in label.text()
+    panel.find_selection()
+    assert dialog_answers.titles("show_error") == ["No Cluster Selected"]
+    assert panel.autotuning_shown() and not panel.running

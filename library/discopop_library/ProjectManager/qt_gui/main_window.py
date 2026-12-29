@@ -20,7 +20,7 @@ the "tabs" of the panels are the stages of the sidebar.
 import os
 import time
 from functools import partial
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QIcon, QKeySequence, QResizeEvent, QShortcut
@@ -231,7 +231,14 @@ class MainWindow(QMainWindow):
         self.pattern_detection_panel = PatternDetectionPanel(args, state, status, self)
         self.blocker_resolution_panel = BlockerResolutionPanel(args, state, status)
         self.patch_repair_panel = PatchRepairPanel(args, state, status)
-        self.autotuning_panel = AutotuningPanel(args, state, status, self, open_clusters=lambda: self.open_clusters())
+        self.autotuning_panel = AutotuningPanel(
+            args,
+            state,
+            status,
+            self,
+            open_clusters=lambda: self.open_clusters(),
+            apply_selection=self._apply_selection,
+        )
         self.apply_panel = ApplyPanel(args, state, status, self)
         self.config_list = ConfigListPanel(
             args,
@@ -369,6 +376,11 @@ class MainWindow(QMainWindow):
         dialog.raise_()
         dialog.activateWindow()
         return dialog
+
+    def _apply_selection(self, suggestions: Sequence[str]) -> None:
+        """Open the stage Apply Suggestions with these suggestions selected."""
+        self.apply_panel.selector.set_selected_ids(list(suggestions))
+        self.show_tab(TAB_APPLY)
 
     def open_clusters(self) -> ClustersDialog:
         """Open (or raise) the settings of the clusters; a change shows in the Autotuning stage at once."""

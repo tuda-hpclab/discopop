@@ -123,6 +123,8 @@ Choose the "Hotspot Types" to consider (YES, MAYBE, NO; NO is off by default) in
 ## Step 10: Autotuning
 The stage **Autotuning** measures which suggestions, or which combination of them, really speed the program up.
 
+Click "Find Best Selection" first: the [optimizer](../tools/Optimizer.md) predicts the best selection from the hotspot data, then it is compared with the sequential program. If the selection is good, "Apply Selection" takes it to the stage Apply Suggestions. Otherwise, or to let the autotuner search among all suggestions, click "Continue with Autotuning", which shows the following settings:
+
 ![Autotuning stage with the live plot](../assets/screenshots/gui_autotuning.svg)
 
 - In the card "Settings": "Threads", "Repetitions" (runs per candidate; the median decides), "Hotspot types" (YES by default) and the "Algorithm": "No combination (measure only)", "Linear combination", "Evolutionary combination", "Greedy combination", "Coordinate descent combination" and "Hotspot-guided region descent" (default; needs hotspot results, a red hint tells when they are missing).

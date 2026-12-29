@@ -74,6 +74,8 @@ class AutotunerRequest:
     correctness_config: str = ""
     # None: on this computer
     slurm: Optional[SlurmRequest] = None
+    # "evaluate" only: measure exactly evaluate_ids, without the refinement which drops slow suggestions
+    exact_combination: bool = False
 
 
 @dataclass(frozen=True)
