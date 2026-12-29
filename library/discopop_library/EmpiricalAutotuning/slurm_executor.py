@@ -159,6 +159,7 @@ class SlurmExecutor(Executor):
                 array.expect(built)
                 if not array.missing:
                     # it would wait for a node of its own for nothing
+                    print_line("  Nothing was built that these runs could execute.")
                     self._site.cancel([array.phase])
                     self._store(array)
                     runs.remove(array)
