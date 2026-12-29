@@ -22,7 +22,6 @@ import logging
 import os
 import shutil
 import sys
-import time
 from abc import ABC, abstractmethod
 from collections import Counter, deque
 from concurrent.futures import Future
@@ -33,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, List, Optional, Se
 
 from tqdm import tqdm  # type: ignore
 
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import (
     CodeConfiguration,
@@ -41,6 +41,7 @@ from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import (
     uses_kept_build_trees,
 )
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
+from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, is_leaving
 from discopop_library.EmpiricalAutotuning.output.bars import search_bar
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry, get_active_reporter
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
@@ -50,6 +51,7 @@ from discopop_library.StatusReporting.console import supports_redrawing
 
 if TYPE_CHECKING:
     from discopop_library.EmpiricalAutotuning.build_workers import BuildWorkers
+    from discopop_library.EmpiricalAutotuning.run_file import RunFile
 
 logger = logging.getLogger("Autotuner")
 
@@ -239,22 +241,32 @@ class Executor(ABC):
         self._stage_count = 0
         # the build trees besides the kept one of the project manager
         self._extra_trees: Set[BuildKey] = set()
+        # the record of the search; what it holds is not executed again
+        self.run_file: Optional[RunFile] = None
 
     def run(self, stage: Stage, on_result: Callable[[JobResult], None] = lambda _result: None) -> List[JobResult]:
         """Run all jobs of ``stage`` and return when the last one has ended; the results are in the order of the jobs.
 
         ``on_result`` is called for each job when it has ended, in the order in which they end. An interrupt
         (Ctrl-C) ends the stage and is raised again: what had ended until then has been given to ``on_result``.
+        Raises SearchLeft instead if the search is to be resumed later.
         """
         if not stage.jobs:
             return []
+        if is_leaving():
+            raise SearchLeft
         self._stage_count += 1
         number = self._stage_count
+        run_file = self.run_file
+        started = search_clock.tick()
+        recorded = None if run_file is None else run_file.enter_stage(number, stage, started)
+        if recorded is not None:
+            started = recorded.time
+            search_clock.set(started)
         total = len(stage.jobs)
         reporter = get_active_reporter()
         results: List[Optional[JobResult]] = [None] * total
         outcomes: Counter[str] = Counter()
-        started = time.time()
         # the lines of the finished jobs replace the progress bar where it cannot be drawn (log files, the GUI)
         list_jobs = not supports_redrawing(sys.stderr)
 
@@ -288,13 +300,21 @@ class Executor(ABC):
             total=total, desc=stage.name + (" (" + _title(stage.jobs[0]) + ")" if single else ""), leave=not single
         )
         try:
-            self._run_jobs(stage, job_state, job_ended)
+            for index, result, ended_at in [] if recorded is None else list(recorded.results):
+                search_clock.set(ended_at)
+                if result.in_kept_tree:
+                    self._uses_tree(result.job, result.slot)
+                job_ended(index, result)
+            if recorded is not None and recorded.interrupted is not None:
+                search_clock.set(recorded.interrupted)
+                raise KeyboardInterrupt
+            self._run_missing(stage, number, results, job_state, job_ended)
             cancelled = False
         finally:
             bar.close()
             if reporter is not None:
                 reporter.stage_finished(number, cancelled)
-            duration = " (" + str(round(time.time() - started, 1)) + " s)"
+            duration = " (" + str(round(search_clock.elapsed() - started, 1)) + " s)"
             if single:
                 ended = "stopped" if results[0] is None else _describe(results[0])
                 print_line("Stage " + str(number) + ": " + stage.name + ": " + ended + duration)
@@ -308,6 +328,39 @@ class Executor(ABC):
                     + duration
                 )
         return [result for result in results if result is not None]
+
+    def _run_missing(
+        self,
+        stage: Stage,
+        number: int,
+        results: Sequence[Optional[JobResult]],
+        on_state: StateCallback,
+        on_result: ResultCallback,
+    ) -> None:
+        """Run the jobs of ``stage`` without a result, and record what happens."""
+        missing = [index for index, result in enumerate(results) if result is None]
+        if not missing:
+            return
+
+        def job_ended(position: int, result: JobResult) -> None:
+            now = search_clock.tick()
+            if self.run_file is not None:
+                self.run_file.result(number, missing[position], result, now)
+            on_result(missing[position], result)
+
+        try:
+            self._run_jobs(
+                replace(stage, jobs=[stage.jobs[index] for index in missing]),
+                lambda position, state: on_state(missing[position], state),
+                job_ended,
+            )
+        except KeyboardInterrupt:
+            if is_leaving():
+                raise SearchLeft
+            now = search_clock.tick()
+            if self.run_file is not None:
+                self.run_file.interrupt(number, now)
+            raise
 
     def _comparable(self, job: Job) -> bool:
         """Whether the runtime of ``job`` can be compared with the one of the reference."""
@@ -342,11 +395,25 @@ class Executor(ABC):
 
     def _delete_copy(self, job: Job, copy_id: int) -> None:
         """Delete the copy of the project that ``job`` left behind if the process executing it was ended."""
-        arguments = self._arguments
-        if not arguments.skip_cleanup:
-            configuration = job.configuration or arguments.configuration
-            path = project_copy_path_of(arguments.project_path, configuration, job.settings, copy_id)
-            shutil.rmtree(path, ignore_errors=True)
+        if not self._arguments.skip_cleanup:
+            shutil.rmtree(self._copy_path(job, copy_id), ignore_errors=True)
+
+    def _copy_path(self, job: Job, copy_id: int) -> str:
+        configuration = job.configuration or self._arguments.configuration
+        return str(project_copy_path_of(self._arguments.project_path, configuration, job.settings, copy_id))
+
+    def remove_leftovers(self) -> None:
+        """Delete what the recorded search left behind when it was killed, except for what it still needs."""
+        assert self.run_file is not None
+        kept = self.run_file.kept_copies()
+        # one for each place a copy can be in
+        jobs = {(job.configuration, job.settings): job for job in self.run_file.jobs()}
+        for job in jobs.values():
+            for copy_id in self.run_file.copy_ids:
+                if self._copy_path(job, copy_id) not in kept:
+                    self._delete_copy(job, copy_id)
+            for slot in range(self._arguments.local_workers):
+                self._uses_tree(job, slot)
 
     def close(self) -> None:
         """Release what the executor kept for further stages."""

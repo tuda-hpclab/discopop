@@ -1,0 +1,273 @@
+# This file is part of the DiscoPoP software (http://www.discopop.tu-darmstadt.de)
+#
+# Copyright (c) 2020, Technische Universitaet Darmstadt, Germany
+#
+# This software may be modified and distributed under the terms of
+# the 3-Clause BSD License.  See the LICENSE file in the package base
+# directory for details.
+
+"""Searches that are killed and resumed, each time in a new process (run_file.py)."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+SUGGESTIONS = (1, 2, 3, 4, 5)
+
+# The tuner with a detection result of one do-all per suggestion, which would otherwise need the explorer.
+_TUNER = """
+from types import SimpleNamespace
+from discopop_library.EmpiricalAutotuning import Autotuner
+from discopop_library.EmpiricalAutotuning.__main__ import main
+from discopop_library.EmpiricalAutotuning.optimization.test_hotspot_guided_combination import (
+    _detection_result, _FakePattern
+)
+Autotuner.load_detection_result = lambda _path: _detection_result([_FakePattern(i, i, 1, 3) for i in range(1, 6)])
+main()
+"""
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """One source file per suggestion. A run reports a time that only depends on the suggestions: 1 and 2 make it
+    faster, 4 slower, 5 changes nothing and 3 does not build."""
+    root = tmp_path / "proj"
+    dot = root / ".discopop"
+    configs = dot / "project" / "configs"
+    (configs / "cfg").mkdir(parents=True)
+    for directory in ("profiler", "explorer", "hotspot_detection"):
+        (dot / directory).mkdir()
+    for suggestion in SUGGESTIONS:
+        source, patched = root / (str(suggestion) + ".c"), tmp_path / "patched"
+        source.write_text("0\n")
+        patched.write_text("1\n")
+        diff = subprocess.run(["diff", "-Naru", str(source), str(patched)], stdout=subprocess.PIPE).stdout
+        (dot / "patch_generator" / str(suggestion)).mkdir(parents=True)
+        (dot / "patch_generator" / str(suggestion) / (str(suggestion) + ".patch")).write_bytes(diff)
+    (dot / "FileMapping.txt").write_text("".join(f"{s}\t{root / (str(s) + '.c')}\n" for s in SUGGESTIONS))
+    (dot / "line_mapping.json").write_text(json.dumps({str(s): {"1": 1} for s in SUGGESTIONS}))
+    (dot / "hotspot_detection" / "Hotspots.json").write_text(json.dumps(_hotspots()))
+    (configs / "compile.sh").write_text(
+        "sleep 0.1; grep -q 1 3.c && exit 1; cat 1.c 2.c 4.c 5.c | tr '\\n' ' ' > prog\n"
+    )
+    (configs / "cfg" / "execute.sh").write_text(
+        f"read a b c d < prog; echo run >> {tmp_path}/log.txt; sleep 0.1\n"
+        'echo "time $((100 - 40 * a - 20 * b + 10 * c))"; echo done >> ' + f"{tmp_path}/log.txt\n"
+    )
+    for mode in ("par", "seq", "hd"):
+        (configs / (mode + "_settings.json")).write_text(json.dumps({"CC": "cc", "CXX": "c++"}))
+    return root
+
+
+def _hotspots() -> Dict[str, Any]:
+    region = {"lineNum": 1, "typ": "LOOP", "name": "", "hotness": "YES", "ratio": 1.0}
+    regions = [
+        {**region, "fid": s, "csid": s, "avr": 10.0 - s, "maxVal": 10.0 - s, "minVal": 10.0 - s} for s in SUGGESTIONS
+    ]
+    return {"code_regions": regions}
+
+
+def _start(project: Path, *options: str, hash_seed: int = 0) -> "subprocess.Popen[str]":
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(path for path in sys.path if path),
+        "PYTHONHASHSEED": str(hash_seed),
+    }
+    return subprocess.Popen(
+        [sys.executable, "-c", _TUNER, *options],
+        cwd=project / ".discopop",
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+
+
+def _search(*options: str) -> List[str]:
+    return ["-c", "cfg", "-t", "2", "-etr", "time ([0-9.]+)", *options]
+
+
+def _entries(project: Path) -> List[Dict[str, Any]]:
+    path = project / ".discopop" / "auto_tuner" / "run.jsonl"
+    lines = path.read_text().splitlines(keepends=True) if path.exists() else []
+    return [json.loads(line) for line in lines if line.endswith("\n")]
+
+
+def _results(project: Path) -> int:
+    return Counter(entry["entry"] for entry in _entries(project))["result"]
+
+
+def _wait_for_results(project: Path, search: "subprocess.Popen[str]", count: int) -> None:
+    while _results(project) < count and search.poll() is None:
+        time.sleep(0.01)
+
+
+def _outcome(project: Path) -> Any:
+    directory = project / ".discopop" / "auto_tuner"
+    results = json.loads((directory / "results.json").read_text())
+    measurements = json.loads((directory / "measurements.json").read_text())
+    events = [json.loads(line) for line in (directory / "progress.jsonl").read_text().splitlines()]
+    stages = [(e["name"], e["jobs"]) for e in events if e["event"] == "stage_started"]
+    # parallel builds end in any order
+    return results, sorted(measurements, key=lambda entry: str(entry["suggestions"])), stages
+
+
+def _log(project: Path) -> Counter[str]:
+    return Counter((project.parent / "log.txt").read_text().split())
+
+
+def _reset(project: Path) -> None:
+    shutil.rmtree(project / ".discopop" / "auto_tuner")
+    (project.parent / "log.txt").unlink()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["-A", "0"],
+        ["-A", "0", "--local-workers", "2"],
+        ["-A", "0", "--no-kept-build-trees"],
+        ["-A", "1"],
+        ["-A", "4"],
+        ["-A", "5"],
+        ["-A", "6"],
+    ],
+    ids=" ".join,
+)
+def test_a_search_killed_several_times_ends_like_one_that_was_not(project: Path, options: List[str]) -> None:
+    search = _start(project, *_search(*options))
+    said = search.communicate(timeout=60)[0]
+    assert search.returncode == 0, said
+    expected, runs = _outcome(project), _log(project)
+    total = _results(project)
+    assert runs["run"] == runs["done"] > 1
+
+    _reset(project)
+    kills = 0
+    search = _start(project, *_search(*options), hash_seed=1)
+    for count in (1, 3, total - 1):
+        _wait_for_results(project, search, count)
+        if search.poll() is None:
+            # in the middle of the next candidate
+            time.sleep(0.05 * kills)
+            if kills % 2:
+                os.killpg(search.pid, signal.SIGKILL)
+            else:
+                os.kill(search.pid, signal.SIGTERM)
+            said = search.communicate(timeout=60)[0]
+            assert search.returncode == (-signal.SIGKILL if kills % 2 else 143), said
+            assert "_discopop_builds" in " ".join(_next_to(project)) or "--no-kept-build-trees" in options
+            kills += 1
+            search = _start(project, "--resume", hash_seed=kills + 1)
+    said = search.communicate(timeout=60)[0]
+    assert search.returncode == 0, said
+    assert kills == 3
+    assert _outcome(project) == expected
+    # only what was running when it was killed was started again
+    repeated = _log(project)
+    assert runs["done"] <= repeated["done"] <= runs["done"] + kills
+    assert _entries(project)[-1] == {"entry": "end", "reason": "finished"}
+    assert [name for name in _next_to(project) if name != "proj_discopop_builds"] == []
+
+
+def _next_to(project: Path) -> List[str]:
+    return sorted(p.name for p in project.parent.iterdir() if p.is_dir() and p != project)
+
+
+def _left_search(project: Path, *options: str) -> None:
+    search = _start(project, *_search("-A", "0", *options))
+    _wait_for_results(project, search, 2)
+    os.kill(search.pid, signal.SIGTERM)
+    assert search.wait(60) == 143
+
+
+def test_a_new_search_does_not_replace_an_unfinished_one(project: Path) -> None:
+    _left_search(project, "--no-kept-build-trees")
+    before = _entries(project)
+    second = _start(project, *_search("-A", "0"))
+    assert "--discard-unfinished" in second.communicate(timeout=60)[0]
+    assert second.returncode == 1
+    assert _entries(project) == before
+
+    # a leftover of a tuner that could not clean up
+    copy_id = max(entry["id"] for entry in before if entry["entry"] == "copy")
+    (project.parent / ("cfg_par_settings.json_proj_" + str(copy_id))).mkdir()
+    assert _start(project, "--discard-unfinished").wait(60) == 0
+    assert _next_to(project) == []
+    assert "no unfinished search" in _start(project, "--resume").communicate(timeout=60)[0]
+    assert _start(project, *_search("-A", "0")).wait(60) == 0
+
+
+@pytest.mark.parametrize(
+    "path, name",
+    [
+        ("5.c", "the source files"),
+        (".discopop/patch_generator/5/5.patch", "the patches"),
+        (".discopop/project/configs/cfg/execute.sh", "execute.sh"),
+        (".discopop/hotspot_detection/Hotspots.json", "the hotspot detection"),
+    ],
+)
+def test_a_changed_input_is_named(project: Path, path: str, name: str) -> None:
+    _left_search(project)
+    (project / path).write_text((project / path).read_text() + "\n")
+    before = _entries(project)
+    search = _start(project, "--resume")
+    assert name in search.communicate(timeout=60)[0]
+    assert search.returncode == 1
+    assert _entries(project) == before
+
+
+def test_a_running_search_cannot_be_resumed(project: Path) -> None:
+    first = _start(project, *_search("-A", "0"))
+    _wait_for_results(project, first, 1)
+    assert "is running" in _start(project, "--resume").communicate(timeout=60)[0]
+    assert first.wait(60) == 0
+
+
+def test_a_stopped_search_keeps_its_way_to_the_result(project: Path) -> None:
+    """Stopped by the user, then left while the best combination is measured."""
+    execute = project / ".discopop" / "project" / "configs" / "cfg" / "execute.sh"
+    execute.write_text(execute.read_text().replace("sleep 0.1", "sleep 0.5"))
+    search = _start(project, *_search("-A", "0"))
+    _wait_for_results(project, search, 3)
+    os.killpg(search.pid, signal.SIGINT)
+    while not any(entry.get("name") == "Best combination" for entry in _entries(project)):
+        assert search.poll() is None
+        time.sleep(0.01)
+    os.kill(search.pid, signal.SIGTERM)
+    assert search.wait(60) == 143
+    assert "interrupt" in [entry["entry"] for entry in _entries(project)]
+
+    resumed = _start(project, "--resume")
+    said = resumed.communicate(timeout=60)[0]
+    assert resumed.returncode == 0, said
+    assert _results(project) == 4
+    assert _outcome(project)[0]["cfg"]["applied_suggestions"] == ["1"]
+
+
+def test_a_line_cut_off_by_a_crash_is_ignored(project: Path) -> None:
+    _left_search(project)
+    path = project / ".discopop" / "auto_tuner" / "run.jsonl"
+    before = path.read_bytes()
+    path.write_bytes(before + b'{"entry": "result", "sta')
+    resumed = _start(project, "--resume")
+    said = resumed.communicate(timeout=60)[0]
+    assert resumed.returncode == 0, said
+    assert path.read_bytes().startswith(before + b"{")
+
+
+def test_an_unfinished_search_does_not_disturb_a_check_of_patches(project: Path) -> None:
+    _left_search(project)
+    before = _entries(project)
+    assert _start(project, "-c", "cfg", "-t", "2", "--compile-only").wait(60) == 0
+    assert _entries(project) == before

@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import sys
+from contextlib import closing
 from dataclasses import replace
 from typing import Optional
 
@@ -29,7 +30,10 @@ from discopop_library.EmpiricalAutotuning.ArgumentClasses import (
     AutotunerArguments,
 )
 from discopop_library.GlobalLogger.setup import setup_logger
-from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, run
+from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, discard_unfinished, run
+from discopop_library.EmpiricalAutotuning.executor import print_at_end
+from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, leave_on_signals
+from discopop_library.EmpiricalAutotuning.run_file import ResumeError, RunFile
 from discopop_library.EmpiricalAutotuning.slurm import SlurmError, slurm_status
 from discopop_library.EmpiricalAutotuning.slurm_header import (
     SlurmHeader,
@@ -202,9 +206,16 @@ def parse_args() -> AutotunerArguments:
                         "string to disable the search even where a configuration enables it. If omitted, the "
                         "configuration's own setting applies.")
 
+    parser.add_argument("--resume", action="store_true", help="Go on with the search of this project that was left "
+    "or killed. What was measured already is not measured again. The search keeps its own options.")
+    parser.add_argument("--discard-unfinished", action="store_true", help="Give up the unfinished search of this "
+    "project and delete what it left behind.")
+
     # fmt:  is provided.
 
     arguments = parser.parse_args()
+    if arguments.resume or arguments.discard_unfinished:
+        return _unfinished_search(arguments, parser)
 
     # Reject an unusable pattern here rather than letting the whole search run on
     # wall clock times it was told not to use.
@@ -400,6 +411,38 @@ def _slurm_hint(arguments: AutotunerArguments) -> Optional[str]:
 INTERRUPTED_EXIT_CODE = 130
 
 
+# the same for the end by SIGTERM
+LEFT_EXIT_CODE = 143
+
+# what can be given together with --resume and --discard-unfinished
+_OPTIONS_OF_RESUME = ("resume", "discard_unfinished", "dot_dp_path", "log", "write_log")
+
+
+def _unfinished_search(arguments: Namespace, parser: ArgumentParser) -> AutotunerArguments:
+    """--discard-unfinished, or the arguments of the search to resume."""
+    others = [
+        name
+        for name, value in vars(arguments).items()
+        if name not in _OPTIONS_OF_RESUME and value != parser.get_default(name)
+    ]
+    if others:
+        print("ERROR: an unfinished search has its own options; not usable here: " + ", ".join(sorted(others)))
+        sys.exit(1)
+    try:
+        if arguments.discard_unfinished:
+            discard_unfinished(arguments.dot_dp_path)
+            print("The unfinished search was discarded.")
+            sys.exit(0)
+        with closing(RunFile(arguments.dot_dp_path)) as run_file:
+            if not run_file.unfinished:
+                raise ResumeError("there is no unfinished search")
+            recorded = run_file.resumed_arguments(arguments.dot_dp_path)
+    except (ResumeError, ValueError) as error:
+        print("ERROR: " + str(error))
+        sys.exit(1)
+    return replace(recorded, log_level=arguments.log.upper(), write_log=arguments.write_log, resume=True)
+
+
 def main() -> None:
     arguments = parse_args()
     setup_logger(arguments)
@@ -407,8 +450,16 @@ def main() -> None:
     hint = _slurm_hint(arguments)
     if hint is not None:
         print(hint)
+    leave_on_signals()
     try:
-        run(arguments)
+        run(arguments, arguments.resume)
+    except SearchLeft:
+        print_at_end("The search was left. discopop_auto_tuner --resume goes on with it.")
+        sys.exit(LEFT_EXIT_CODE)
+    except ResumeError as e:
+        sys.stdout.flush()
+        print("ERROR: " + str(e), file=sys.stderr)
+        sys.exit(1)
     except ReferenceConfigurationFailed as e:
         # the compiler output it refers to is on stdout: make it precede the error in a combined log
         sys.stdout.flush()

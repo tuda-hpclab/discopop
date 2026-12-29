@@ -109,6 +109,8 @@ class AutotunerArguments(GeneralArguments):
     gain_warning_share: float = 0.5
     # Whether the Amdahl ceilings cap a loop's speedup by its iteration count (from the dependence profiling input).
     iteration_cap: bool = True
+    # go on with the unfinished search these arguments are from (run_file.py)
+    resume: bool = False
 
     def __post_init__(self) -> None:
         self.project_path = str(Path(self.dot_dp_path).parent.absolute())

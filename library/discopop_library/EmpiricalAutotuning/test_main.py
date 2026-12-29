@@ -14,8 +14,9 @@ import pytest
 from discopop_library.EmpiricalAutotuning import __main__ as autotuner_main
 
 
+@pytest.mark.usefixtures("no_signal_handlers")
 def test_an_interrupt_ends_the_autotuner_without_a_traceback(capsys: pytest.CaptureFixture[str]) -> None:
-    def interrupted(_arguments: Any) -> None:
+    def interrupted(_arguments: Any, _resume: bool) -> None:
         raise KeyboardInterrupt
 
     with (
