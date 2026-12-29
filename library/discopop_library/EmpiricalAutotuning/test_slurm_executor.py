@@ -29,6 +29,7 @@ from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import Executi
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, Work
 from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor, division_of
 from discopop_library.EmpiricalAutotuning.slurm_header import SlurmHeader, project_header_directory, save_header
+from discopop_library.EmpiricalAutotuning.slurm_site import LocalSite, Phase
 from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS, intervals, jobs, left_over, overlaps
 
 
@@ -99,6 +100,9 @@ def test_candidates_are_built_and_run_by_slurm(project: Path, events: Path, clus
         assert ["--exclusive" in call for call in calls] == [False, True]
         assert not any("--cpus-per-task" in option for option in calls[0]) and "--mem=0" not in calls[0]
         assert "--mem=0" in calls[1]
+        assert [option for call in calls for option in call if option.startswith("--dependency")][-1:] == [
+            "--dependency=afterany:100"
+        ]
         steps = intervals(project)
         assert max(end for step, _, end in steps if step == "build") <= min(s for step, s, _ in steps if step == "run")
     else:
@@ -164,7 +168,20 @@ def test_what_a_killed_package_did_not_do_is_submitted_again(
     (cluster / "kill").write_text("_" + phase + "/")
     results = _run(_executor(project, shared_builds=shared_builds), Stage("s", jobs(JobKind.MEASURE)))
     assert [result.state for result in results] == ["valid", "valid", "failed", "valid", "valid"]
-    assert len(_calls(cluster)) == (3 if shared_builds else 2)
+    # lost builds are submitted again along with their runs
+    assert len(_calls(cluster)) == {("build", True): 4, ("run", True): 3, ("run", False): 2}[phase, shared_builds]
+    assert _nothing_left(project)
+
+
+def test_lost_builds_and_lost_runs_are_each_submitted_once_more(project: Path, cluster: Path) -> None:
+    (cluster / "kill_build").write_text("_build/")
+    (cluster / "kill_run").write_text("_run_rebuilt/")
+    # one package, so that both kills leave candidates behind
+    results = _run(_executor(project, max_packages=1), Stage("s", jobs(JobKind.MEASURE)))
+    assert [result.state for result in results] == ["valid", "valid", "failed", "valid", "valid"]
+    assert len(_calls(cluster)) == 5
+    stored = json.loads((project / ".discopop" / "project" / "execution_results.json").read_text())["cfg"]
+    assert len(stored["execute.sh"]["par_settings.json"]) == 4
     assert _nothing_left(project)
 
 
@@ -238,9 +255,129 @@ def test_an_interrupt_cancels_the_jobs_and_leaves_nothing(
     with pytest.raises(KeyboardInterrupt):
         _run(_executor(project, shared_builds=shared_builds), Stage("s", jobs(JobKind.MEASURE)))
     submitted = sorted(cluster.glob("job_*"))
-    assert submitted and (submitted[-1] / "cancelled").exists()
+    # nothing is left in the queue
+    assert submitted and all((job / "cancelled").exists() or not (job / "queue").read_text() for job in submitted)
+    assert (submitted[-1] / "cancelled").exists()
+    if shared_builds and moment != "run" and len(submitted) == 2:
+        # the runs first: they would start as soon as the builds are cancelled
+        assert (cluster / "cancels").read_text().split() == ["101", "100"]
     intervals(project)  # no script is running
     assert _nothing_left(project)
+
+
+def _interrupt_when(condition: Callable[[], bool]) -> None:
+    def interrupt() -> None:
+        while not condition():
+            time.sleep(0.02)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=interrupt, daemon=True).start()
+
+
+def test_an_interrupt_during_the_second_submission_cancels_both(project: Path, cluster: Path) -> None:
+    (cluster / "pending").touch()
+    (cluster / "slow_submit").touch()
+    _interrupt_when(lambda: (cluster / "job_101").exists())
+    with pytest.raises(KeyboardInterrupt):
+        _run(_executor(project), Stage("s", jobs(JobKind.MEASURE)))
+    assert (cluster / "cancels").read_text().split() == ["101", "100"]
+    assert _nothing_left(project)
+
+
+def test_a_second_interrupt_does_not_keep_it_from_cancelling(
+    project: Path, cluster: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (cluster / "pending").touch()
+    cancel = slurm.JobArray.cancel
+
+    def impatient(array: slurm.JobArray) -> bool:
+        os.kill(os.getpid(), signal.SIGINT)
+        return cancel(array)
+
+    monkeypatch.setattr(slurm.JobArray, "cancel", impatient)
+    _interrupt_when(lambda: (cluster / "job_101" / "queue").exists())
+    with pytest.raises(KeyboardInterrupt):
+        _run(_executor(project), Stage("s", jobs(JobKind.MEASURE)))
+    assert (cluster / "cancels").read_text().split() == ["101", "100"]
+    assert _nothing_left(project)
+
+
+def test_without_a_dependency_the_runs_follow_the_builds_as_submissions_of_the_tuner(
+    project: Path, cluster: Path
+) -> None:
+    (cluster / "refuse_dependency").touch()
+    results = _run(_executor(project), Stage("s", jobs(JobKind.MEASURE)))
+    assert [result.state for result in results] == ["valid", "valid", "failed", "valid", "valid"]
+    build, run = _calls(cluster)
+    assert "--exclusive" in run and not any(option.startswith("--dependency") for option in run)
+    assert _nothing_left(project)
+
+
+def test_an_unanswered_submission_of_the_runs_is_not_repeated(
+    project: Path, cluster: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    submit = slurm.submit_array
+
+    def unanswered(script: str, *arguments: Any) -> slurm.JobArray:
+        if "_run" in script:
+            raise slurm.SlurmUnknown("sbatch did not answer")
+        return submit(script, *arguments)
+
+    monkeypatch.setattr(slurm_site, "submit_array", unanswered)
+    with pytest.raises(slurm.SlurmUnknown):
+        _run(_executor(project), Stage("s", jobs(JobKind.MEASURE)))
+    assert len(_calls(cluster)) == 1
+    assert _nothing_left(project)
+
+
+def test_the_runs_are_cancelled_if_nothing_was_built(project: Path, cluster: Path) -> None:
+    results = _run(_executor(project), Stage("s", [Job((3,), JobKind.MEASURE)]))
+    assert [result.state for result in results] == ["failed"]
+    assert (cluster / "cancels").read_text().split() == ["101"]
+    assert _nothing_left(project)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(slurm_header="#SBATCH --dependency=afterany:1\n"),
+        dict(slurm_header="#SBATCH -p main\n", slurm_build_header="#SBATCH -d afterany:1\n"),
+        dict(slurm_options="--dependency=afterany:1"),
+    ],
+)
+def test_a_dependency_of_the_user_applies_to_the_builds(
+    project: Path, cluster: Path, overrides: Dict[str, str]
+) -> None:
+    _run(_executor(project, **overrides), Stage("s", jobs(JobKind.MEASURE)[:1]))
+    build, run = (" ".join(call) for call in _calls(cluster))
+    assert "afterany:1 " in build + " " and "afterany:100" not in build
+    # the last one of the command line wins
+    assert run.rindex("--dependency=afterany:100") > run.rfind("afterany:1 ")
+
+
+def test_a_submitted_phase_is_picked_up_from_its_directory(project: Path, cluster: Path) -> None:
+    arguments = _executor(project)._arguments
+    directory = project / ".discopop" / "project" / "builds" / "slurm" / "earlier"
+    jobs_ = jobs(JobKind.COMPILE)[:1]
+    packages = [Package(arguments, [Work(0, replace(jobs_[0], keep_tree=True), 1)], 1, True)]
+    LocalSite(arguments, print, directory).submit(Phase("p", 1), packages, False, 1)
+
+    site = LocalSite(arguments, print, directory)
+    phase = Phase("p", 1)
+    deadline = time.time() + 30
+    update = site.poll(phase)
+    results = dict(update.results)
+    while not update.ended and time.time() < deadline:
+        time.sleep(0.05)
+        update = site.poll(phase)
+        results.update(update.results)
+    assert results[0].result.valid and phase.known == {0} and phase.logs
+    assert not site.poll(Phase("p", 1, {0})).results
+    site.store_records(phase)
+    assert site.cancel([Phase("never submitted", 1)]) == []
+    site.close(set(), False)
+    site.delete_copy(jobs_[0], 1)
+    assert not left_over(project) and not directory.exists()
 
 
 def test_the_jobs_are_cancelled_if_nobody_reads_the_output_any_more(project: Path, cluster: Path) -> None:

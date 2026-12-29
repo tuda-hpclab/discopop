@@ -17,7 +17,7 @@ import os
 import platform
 import signal
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -58,6 +58,9 @@ class Package:
     # the build tree, and whether to delete it at the end
     slot: int
     delete_tree: bool
+    # the exchange directory of the phase that builds the candidates, if this one was submitted along with it: what
+    # could not be built is skipped
+    builds: Optional[str] = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -102,6 +105,16 @@ def write(path: Path, content: str) -> None:
     os.replace(temporary, path)
 
 
+def _built_copy(builds: Path, index: int) -> Optional[str]:
+    """Where the candidate was built; None if it was not."""
+    try:
+        text = (builds / ("result_" + str(index))).read_text()
+    except FileNotFoundError:
+        return None
+    result = NodeResult.from_json(text).result
+    return result.root_path if result.valid else None
+
+
 def _cpu_model() -> str:
     try:
         with open("/proc/cpuinfo") as f:
@@ -123,6 +136,11 @@ def run_package(directory: Path, number: str) -> None:
     setup_logger(arguments)
     host, cpu, cpus = platform.node(), _cpu_model(), len(os.sched_getaffinity(0))
     for work in package.works:
+        if package.builds is not None:
+            built_copy = _built_copy(Path(package.builds), work.index)
+            if built_copy is None:
+                continue
+            work = replace(work, built_copy=built_copy)
 
         def on_state(state: str, work: Work = work) -> None:
             # the preparations of a candidate that was built are none

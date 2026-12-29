@@ -33,9 +33,9 @@ from discopop_library.EmpiricalAutotuning.cluster_remote import ANSWER
 from discopop_library.EmpiricalAutotuning.executor import Job, print_at_end, print_line
 from discopop_library.EmpiricalAutotuning.output.progress import report_connection
 from discopop_library.EmpiricalAutotuning.package import NodeResult, Package
-from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError
+from discopop_library.EmpiricalAutotuning.slurm import JobArray, QueueState, SlurmError, SlurmUnknown
 from discopop_library.EmpiricalAutotuning.slurm_header import HEADER_FILE
-from discopop_library.EmpiricalAutotuning.slurm_site import Site, Update, deferred_interrupt
+from discopop_library.EmpiricalAutotuning.slurm_site import Phase, Site, Update, deferred_interrupt
 from discopop_library.ProjectManager.configurations.builds import BuildKey
 from discopop_library.ProjectManager.configurations.execution import merge_execution_records
 from discopop_library.ProjectManager.services.reports import results_directory
@@ -62,7 +62,7 @@ def _ask(connection: Connection, helper: Helper, request: Dict[str, Any]) -> Dic
     except ValueError:
         raise ClusterError(connection.cluster.name + " gave no answer:\n" + answer.stderr.strip()[-2000:])
     if "error" in data:
-        raise SlurmError(data["error"])
+        raise (SlurmUnknown if data.get("unknown") else SlurmError)(data["error"])
     return data
 
 
@@ -97,11 +97,6 @@ class ClusterSite(Site):
         self._project = RemoteProject(self._connection, arguments.project_path)
         self._lock = self._project.lock()
         self.poll_seconds = FIRST_POLL_SECONDS
-        self._phase: Optional[str] = None
-        self._packages = 0
-        self._next_query = 0.0
-        self._states: Dict[int, str] = {}
-        self._known: Set[int] = set()
         # the connection was lost when the search was to end: the next one, or discopop_cluster clean, tidies up
         self._abandoned = False
         # that could not be deleted yet
@@ -115,7 +110,6 @@ class ClusterSite(Site):
             raise
         run = time.strftime("%Y-%m-%d_%H-%M-%S_") + str(os.getpid())
         self._directory = self._project.exchange + "/" + run
-        self.logs = cluster.name + ":" + self._directory
 
     def _prepared(self) -> bool:
         """Bring everything to the cluster; False if the connection was lost. Can be repeated."""
@@ -188,38 +182,52 @@ class ClusterSite(Site):
 
     def _request_once(self, action: str, **values: Any) -> Dict[str, Any]:
         arguments = self._remote_arguments(self._arguments)
-        request = {"action": action, "directory": self._directory, "name": self._phase, "arguments": arguments}
+        request = {"action": action, "directory": self._directory, "arguments": arguments}
         return _ask(self._connection, self._helper, {**request, **values})
 
     # ── Site ─────────────────────────────────────────────────────────────────
 
-    def submit(self, name: str, packages: Sequence[Package], exclusive: bool, parallel: int) -> JobArray:
+    def submit(
+        self,
+        phase: Phase,
+        packages: Sequence[Package],
+        exclusive: bool,
+        parallel: int,
+        after: Optional[str] = None,
+    ) -> JobArray:
         if self._abandoned:
             # the search was ended without a connection: its result is what was measured
             raise KeyboardInterrupt
-        self._phase, self._packages = name, len(packages)
-        self._next_query, self._states, self._known = 0.0, {}, set()
         self.poll_seconds = FIRST_POLL_SECONDS
         sent = [{**json.loads(p.to_json()), "arguments": self._remote_arguments(p.arguments)} for p in packages]
         header = os.path.join(cluster_directory(self._cluster.name), HEADER_FILE)
-        answer = self._request("submit", packages=sent, exclusive=exclusive, parallel=parallel, header_place=header)
+        answer = self._request(
+            "submit",
+            name=phase.name,
+            packages=sent,
+            exclusive=exclusive,
+            parallel=parallel,
+            after=after,
+            header_place=header,
+        )
         for warning in answer["warnings"]:
             logger.warning(warning)
-        self.logs = self._cluster.name + ":" + answer["logs"]
+        phase.logs = self._cluster.name + ":" + answer["logs"]
         return JobArray(**answer["array"])
 
-    def poll(self) -> Update:
-        query = time.time() >= self._next_query
+    def poll(self, phase: Phase) -> Update:
+        query = time.time() >= phase.next_query
         if query:
-            self._next_query = time.time() + RUNNING_POLL_SECONDS
-        answer = self._request("poll", packages=self._packages, known=sorted(self._known), query=query)
+            phase.next_query = time.time() + RUNNING_POLL_SECONDS
+        answer = self._request("poll", name=phase.name, packages=phase.packages, known=sorted(phase.known), query=query)
+        phase.logs = self._cluster.name + ":" + answer["logs"]
         update = Update(ended=answer["ended"])
         for index, result in answer["results"].items():
-            self._known.add(int(index))
+            phase.known.add(int(index))
             update.results[int(index)] = NodeResult.from_json(json.dumps(result))
         for index, state in answer["states"].items():
-            if self._states.get(int(index)) != state:
-                self._states[int(index)] = update.states[int(index)] = state
+            if phase.states.get(int(index)) != state:
+                phase.states[int(index)] = update.states[int(index)] = state
         if answer["queue"] is not None:
             update.queue = QueueState(**answer["queue"])
         if update.states or update.results:
@@ -230,17 +238,18 @@ class ClusterSite(Site):
             self.poll_seconds = min(longest, 1.5 * self.poll_seconds)
         return update
 
-    def cancel(self) -> bool:
-        if self._phase is None:
-            return False
+    def cancel(self, phases: Sequence[Phase]) -> List[Phase]:
         with deferred_interrupt():
-            print_at_end("  Cancelling the Slurm job on " + self._cluster.name + "...")
-            return self._request_at_end("cancel") is not None
+            print_at_end("  Cancelling the Slurm jobs on " + self._cluster.name + "...")
+            answer = self._request_at_end("cancel", names=[phase.name for phase in phases])
+        if answer is None:
+            return []
+        return [phase for phase in phases if phase.name in answer["cancelled"]]
 
-    def store_records(self) -> None:
+    def store_records(self, phase: Phase) -> None:
         if self._abandoned:
             return
-        records: List[str] = self._request("records")["records"]
+        records: List[str] = self._request("records", name=phase.name)["records"]
         with tempfile.TemporaryDirectory(prefix="discopop_records_") as directory:
             paths = [Path(directory, str(number)) for number in range(len(records))]
             for path, text in zip(paths, records):
