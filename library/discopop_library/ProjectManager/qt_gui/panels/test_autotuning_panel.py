@@ -966,7 +966,7 @@ def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
         fixture.panel.find_selection()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     assert "The optimizer failed" in fixture.panel.optimizer_section.banner.text()
-    assert fixture.panel.header.chip.text() == "No selection found"
+    assert fixture.panel.header.chip.text() == "Prediction failed"
     assert opened == [True]  # the reason is in the output
     with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: ["/nonexistent/optimizer"]):
         fixture.panel.find_selection()
@@ -1085,3 +1085,17 @@ def test_the_optimizer_predicts_for_the_threads_of_the_measurement(fixture: Fixt
             (fixture.dot_dp / "optimizer").mkdir(exist_ok=True)
             (fixture.dot_dp / "optimizer" / "system_configuration.json").write_text(json.dumps(stored))
     assert systems == ["optimizer/system_configuration.json", "optimizer/system_configuration_4_threads.json"]
+
+
+def test_a_validation_that_could_not_run_keeps_the_selection(fixture: Fixture, qtbot: QtBot) -> None:
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+    find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
+    panel, section = fixture.panel, fixture.panel.optimizer_section
+    with mock.patch.object(autotuning_panel, "autotuner_command", lambda *_arguments: program("print('refused')")):
+        section.validate_button.click()
+        qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+    assert panel.header.chip.text() == "Validation failed" and "patches were refused" in section.banner.text()
+    assert section.validate_button.isEnabled() and section.selection is not None and section.measurements == []
+    # more measurements would fail as well
+    assert section.continue_button.objectName() != widgets.VARIANT_PRIMARY

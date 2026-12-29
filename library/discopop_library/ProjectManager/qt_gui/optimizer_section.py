@@ -151,8 +151,8 @@ class OptimizerSection(QWidget):
         label.setText(text)
         widgets.set_label_color(label, widgets.STATUS_BUSY)
 
-    def refresh(self, configuration: Optional[str], error: str = "") -> None:
-        """Show what is on the disk; ``error``: why the last run ended early."""
+    def refresh(self, configuration: Optional[str], error: str = "", error_title: str = "Prediction failed") -> None:
+        """Show what is on the disk; ``error``: why the last step ended early."""
         others = self._get_others(configuration)
         self.all_inputs_check.setVisible(bool(others))
         self.all_inputs_check.setText("Also validate the other inputs with hotspot data: " + ", ".join(others))
@@ -167,14 +167,14 @@ class OptimizerSection(QWidget):
         self.verdict = BAD if problem else GOOD if self.measurements and not outdated else OPEN
         self.banner.setVisible(bool(problem))
         if problem:
-            self.banner.set_message("No good selection found", problem)
+            self.banner.set_message(error_title if error else "No good selection found", problem)
         selected = self.selection is not None and bool(self.selection.suggestions) and not outdated
         self.apply_button.setEnabled(selected and all(m.status == service.VALID for m in self.measurements))
         self.validate_button.setEnabled(selected)
         # what to do next is the primary action
         self._set_primary(self.apply_button, self.verdict == GOOD)
         self._set_primary(self.validate_button, selected and self.verdict == OPEN)
-        self._set_primary(self.continue_button, self.verdict == BAD)
+        self._set_primary(self.continue_button, self.verdict == BAD and not error)
         self._draw_chart()
 
     def _draw_chart(self) -> None:

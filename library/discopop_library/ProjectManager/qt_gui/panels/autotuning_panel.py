@@ -947,15 +947,15 @@ class AutotuningPanel(Panel):
         if cancelled:
             self.status.set("Stopped", widgets.STATUS_IDLE, reset_ms=3000)
         elif returncode != 0 or self.optimizer_section.selection is None:
-            self._show_failure("The optimizer failed, see its output below.")
+            self._show_failure("Prediction failed", "The optimizer failed, see its output below.")
         else:
             self.status.set("Predicted a selection", widgets.STATUS_OK, reset_ms=6000)
 
-    def _show_failure(self, error: str) -> None:
+    def _show_failure(self, title: str, error: str) -> None:
         self.output_requested.emit()
-        self.optimizer_section.refresh(self.project_state.current_config, error)
-        self.header.chip.set_status(widgets.CHIP_ERROR, "No selection found", error)
-        self.status.set("Finding a selection failed", widgets.STATUS_FAIL, reset_ms=3000)
+        self.optimizer_section.refresh(self.project_state.current_config, error, title)
+        self.header.chip.set_status(widgets.CHIP_ERROR, title, error)
+        self.status.set(title, widgets.STATUS_FAIL, reset_ms=3000)
 
     def _start_validation(self, request: AutotunerRequest) -> None:
         section = self.optimizer_section
@@ -985,8 +985,8 @@ class AutotuningPanel(Panel):
             self._end_validation("", stopped=True)
         elif measurement is None:
             self._end_validation(
-                "The configuration " + run.measuring + " could not be measured, see the output below. The "
-                "sequential program has to compile and to run."
+                "The configuration " + run.measuring + " was not measured: the sequential program does not compile or "
+                "run, or the patches were refused. The output below tells the reason."
             )
         else:
             optimizer_selection.store_measurement(self.arguments.dot_dp, measurement)
@@ -1026,7 +1026,7 @@ class AutotuningPanel(Panel):
         self._selection_run = None
         self._end_run(self.optimizer_section.validate_button)
         if error:
-            self._show_failure(error)
+            self._show_failure("Validation failed", error)
             return
         self.project_state.publish(AutotuningFinished())
         if stopped:
