@@ -90,6 +90,11 @@ def get_in_mutex_edges(graph: nx.DiGraph, node_id: int) -> List[int]:
     return [edge[0] for edge in graph.out_edges(node_id, data="data") if isinstance(edge[2], MutuallyExclusiveEdge)]
 
 
+def get_mutex_sources(graph: nx.DiGraph, node_id: int) -> List[int]:
+    """Returns a list of node ids which have an outgoing mutual exclusivity edge to node_id"""
+    return [edge[0] for edge in graph.in_edges(node_id, data="data") if isinstance(edge[2], MutuallyExclusiveEdge)]
+
+
 def get_out_mutex_edges(graph: nx.DiGraph, node_id: int) -> List[int]:
     """Returns a list of node ids which are mutually exclusive to the current node_id"""
     return [edge[1] for edge in graph.out_edges(node_id, data="data") if isinstance(edge[2], MutuallyExclusiveEdge)]
