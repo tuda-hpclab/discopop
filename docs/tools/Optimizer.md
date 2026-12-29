@@ -26,7 +26,7 @@ Run the tool from inside the `.discopop` directory.
 
 ## Optional input
 - Overhead measurements of the target system obtained with the OpenMP microbenchmark suite ([OpenMP-Microbench](https://github.com/discopop-project/OpenMP-Microbench)), passed with `--doall-microbench-file` and `--reduction-microbench-file`. <!-- UNVERIFIED: the link was not checked -->
-- A system configuration file (`optimizer/system_configuration.json` by default). The optimizer creates a default one if the file does not exist.
+- A system configuration file (`optimizer/system_configuration.json` by default). The optimizer creates a default one if the file does not exist. Only devices with `"enabled": true` (or without this property) are considered; the default file contains two GPUs as disabled examples. An existing file is never changed: delete it to get the current default.
 
 ## Output
 The optimizer extends the original set of patterns with its results and stores them in `optimizer/patterns.json` (inside `.discopop`), next to the experiment data of the run.

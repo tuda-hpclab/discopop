@@ -54,8 +54,17 @@ class System(object):
         with open(arguments.system_configuration_path, "r") as f:
             system_configuration = json.load(f)
         self.__host_device_id = system_configuration["host_device"]
+        # ignore disabled devices. Devices without the property are enabled
+        device_dicts = [d for d in system_configuration["devices"] if d.get("enabled", True)]
+        if self.__host_device_id not in [d["device_id"] for d in device_dicts]:
+            raise ValueError(
+                "The host device "
+                + str(self.__host_device_id)
+                + " is missing or disabled in: "
+                + arguments.system_configuration_path
+            )
         # register devices
-        for device_dict in system_configuration["devices"]:
+        for device_dict in device_dicts:
             if device_dict["device_type"] == DeviceTypeEnum.CPU:
                 self.__build_CPU(device_dict)
             elif device_dict["device_type"] == DeviceTypeEnum.GPU:
@@ -66,7 +75,7 @@ class System(object):
         self.__network.set_host_device(self.get_device(self.__host_device_id))
 
         # register connections
-        for device_dict in system_configuration["devices"]:
+        for device_dict in device_dicts:
             if "transfer_speeds" in device_dict:
                 # register connection with given transfer speed
                 self.__network.add_connection(

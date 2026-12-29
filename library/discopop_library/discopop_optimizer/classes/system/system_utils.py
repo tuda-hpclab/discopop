@@ -15,7 +15,8 @@ from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum i
 
 
 def generate_default_system_configuration(file_path: str) -> None:
-    """Generates a system configuration file using the default values if none exists so far."""
+    """Generates a system configuration file using the default values if none exists so far.
+    The GPUs are examples and disabled: set "enabled" to true to consider them."""
     if os.path.exists(file_path):
         return
     # build default system configuration
@@ -24,6 +25,7 @@ def generate_default_system_configuration(file_path: str) -> None:
     # configure host device
     host_device: Dict[str, Union[float, int, Dict[str, float]]] = {
         "device_id": 0,
+        "enabled": True,
         "device_type": DeviceTypeEnum.CPU,
         "frequency": 3000000000,
         "processors": 16,
@@ -33,9 +35,10 @@ def generate_default_system_configuration(file_path: str) -> None:
     }
     # configure gpu_1
     gpu_1: Dict[str, Union[float, int, Dict[str, float]]] = {
-        "compute_init_delays[us]": {"target_teams_distribute_parallel_for": 1000},
         "device_id": 1,
+        "enabled": False,
         "device_type": DeviceTypeEnum.GPU,
+        "compute_init_delays[us]": {"target_teams_distribute_parallel_for": 1000},
         "frequency": 256000000,
         "processors": 128,
         "teams": 3200,
@@ -51,9 +54,10 @@ def generate_default_system_configuration(file_path: str) -> None:
     }
     # configure gpu_2
     gpu_2: Dict[str, Union[float, int, Dict[str, float]]] = {
-        "compute_init_delays[us]": {"target_teams_distribute_parallel_for": 5000},
         "device_id": 2,
+        "enabled": False,
         "device_type": DeviceTypeEnum.GPU,
+        "compute_init_delays[us]": {"target_teams_distribute_parallel_for": 5000},
         "frequency": 128000000,
         "processors": 128,
         "teams": 3200,
@@ -74,4 +78,4 @@ def generate_default_system_configuration(file_path: str) -> None:
 
     # output to file
     with open(file_path, "w") as f:
-        json.dump(system_configuration, f)
+        json.dump(system_configuration, f, indent=4)
