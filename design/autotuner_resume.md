@@ -13,7 +13,7 @@
 
 # Resuming a search of the autotuner
 
-Status: in work. Branch `feat/autotuner/resume`, on top of `feat/autotuner/cluster` (PR #989).
+Status: implemented, checked on a Slurm test cluster. Branch `feat/autotuner/resume`, on top of `feat/autotuner/cluster` (PR #989).
 
 Problem: a search on a cluster can take hours or days, most of it in the queue. Today it ends with the tuner. Closing
 the GUI cancels the Slurm jobs; after a crash or a restart of the computer the jobs go on, but the next search cancels
@@ -56,11 +56,14 @@ line cut off by a crash is ignored.
 |---|---|
 | `run` | version of the format, all arguments, random seed, fingerprint of the inputs, start |
 | `stage` | number, name and jobs |
-| `phase` | an array about to be submitted: name, exchange directory, packages, ids of the copies |
-| `submitted` | id of the Slurm job |
+| `exchange` | name of the exchange directory of the search |
+| `copies` | ids of the copies of a stage |
+| `phase`, `submitted` | an array is about to be submitted, was submitted; the id of the job is in the exchange directory |
 | `result` | number of the stage, index and result of a job, in the order in which they ended, and the search clock (section 5) |
 | `stored` | the execution records of a phase were added to the project (must not happen twice) |
 | `interrupt` | the user stopped the search during this stage: a replay raises the same interrupt at this point |
+| `renew` | the exchange directory of a stage is gone: what has no result is submitted again, under other names |
+| `redo` | a stage and what follows are not valid any more, as copies the search reads are gone (`-s`) |
 | `end` | the search has ended: finished, stopped by the user or discarded |
 
 A file without `end` whose lock is free is an unfinished search. The lock is held by the running tuner and released by
@@ -85,7 +88,8 @@ the system when it ends in any way.
 - **Fresh names.** Ids of copies continue after the recorded ones, and every submission has a name of its own.
 - **Same place.** A search on a cluster is resumed on this cluster, as its times cannot be compared with others.
 
-The working copy on the cluster is not synchronized again on resume: it holds what the search started with.
+The working copy on the cluster is synchronized again on resume, without asking. As the sources are the same, this
+changes nothing, unless the cluster deleted files.
 
 ## 2. Leaving a search
 
@@ -101,11 +105,13 @@ one way to resume. What differs is how the tuner is ended:
 Errors of Slurm or the cluster leave the search unfinished as well, since their cause may be temporary. A reference
 that fails ends it.
 
+Ctrl-C takes effect only while a stage runs, as a replay can repeat it only there; at any other time it is held back
+until the next stage (`leaving.py`). It never interrupts the recording of a result.
+
 A search that was stopped may still be measuring the best combination. It can be left and resumed like any other.
 
-On `SIGTERM`, sent to the tuner only and not to its process group, the tuner exits at once without its clean-up; only
-a submission in progress is completed first, so that
-its id is recorded. On this computer, the running program is ended with it: a measurement nobody waits for cannot be
+On `SIGTERM`, sent to the tuner only and not to its process group, the tuner exits without reporting a result; a
+submission in progress is completed first, so that its id is recorded. On this computer, the running program is ended with it: a measurement nobody waits for cannot be
 used, and the candidate is measured again on resume.
 
 What the user loses:
@@ -116,15 +122,16 @@ What the user loses:
 ## 3. Picking up Slurm jobs
 
 A phase of a stage is an exchange directory with packages, states and results. `cluster_remote.py` already works
-without a memory of its own: every request is a new process that reads this directory (`Site.resume`). To resume, the
-tuner takes the last `phase` entry and goes on with polling. The cases:
+without a memory of its own: every request is a new process that reads this directory. To resume, the tuner goes
+through the unfinished stage once more, with the same names and copies: `Site.submit` finds what was submitted already
+and only returns its id, and the results are read again. The records of a phase are stored once (`stored`). The cases:
 
 | Found | Action |
 |---|---|
 | job waiting or running | collect results until it ends |
 | job ended, results complete | collect them |
 | job ended, results missing | as today: submit the missing ones once more |
-| `phase` without `submitted` (crash in between) | the program on the login node knows whether it was submitted |
+| `phase` without `submitted` (crash in between) | the program on the login node knows whether it was submitted. With `--executor slurm`, a tuner killed during `sbatch` does not: the files of the phase are deleted, so that such a job ends at once, and it is submitted again |
 | exchange directory gone (scratch directories are cleaned on many clusters) | submit what has no result again |
 
 For `--executor slurm`, the exchange directory gets the same `submitted` file that the cluster mode has.
@@ -204,6 +211,10 @@ have to leave the search unfinished instead of stopping it.
 - Resuming on another computer: run file and project are on this one.
 - Resuming after a change of the sources, reusing the results that are still valid.
 - More than one unfinished search per project.
+
+- An `execute.sh` whose tuner was killed (`kill -9`) on this computer goes on; it may disturb the first measurement of a
+  search that is resumed at once.
+- File systems that show the results of a build late to another node: the candidate is built and run once more.
 
 ## 9. Steps
 
