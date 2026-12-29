@@ -23,6 +23,7 @@ from discopop_explorer.utilities.PEGraphConstruction.parser import instructionTo
 from discopop_explorer.pattern_detectors.task_dataflow import (
     AfterDependence,
     TaskDependence,
+    _cu_of,
     _output_dependences,
     _Scope,
     after_dependences_of_instructions,
@@ -257,6 +258,26 @@ def _callee_waw(
 
 _OWN_TASKS = [{5}, {6}]
 _REACHED = [{5, 9}, {6, 9}]
+
+
+def test_the_instructions_of_a_collapsed_cu_are_found_in_the_cu_that_took_them(
+    make_node: Any, build_pet_graph: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The callee was collapsed twice (1:1 -> 1:7 -> 1:8): the profiler's CU of the instruction 9 is gone, the WAW
+    is on the CU that holds its code now."""
+    task_cu = make_node("3:10", instruction_ids=[5, 6])
+    collapsed = make_node("1:8", instruction_ids=[9])
+    dependence = Dependency(EdgeType.DATA)
+    dependence.dtype, dependence.var_name = DepType.WAW, "p"
+    dependence.source_instruction_id = dependence.sink_instruction_id = 9
+    dependence.source_state_id, dependence.sink_state_id = "1", "2"
+    pet = build_pet_graph([task_cu, collapsed], [(collapsed.id, collapsed.id, dependence)])
+    for instruction, cu_id in ((5, task_cu.id), (6, task_cu.id), (9, "1:1")):
+        monkeypatch.setitem(instructionToCUIdMap, instruction, cu_id)
+    monkeypatch.setattr(pet, "collapsed_into", {"1:1": "1:7", "1:7": "1:8"})
+    monkeypatch.setattr(pet, "callpath_tree", {"1": ("0", "call_5"), "2": ("0", "call_6")}, raising=False)
+    assert _cu_of(pet, 9) == "1:8" and _cu_of(pet, 5) == "3:10" and _cu_of(pet, 4) is None
+    assert _output_dependences(pet, _OWN_TASKS, _REACHED) == [TaskDependence(0, 1, "p", "WAW")]
 
 
 def test_a_waw_between_two_calls_of_one_function_is_found_by_the_callpath_states(

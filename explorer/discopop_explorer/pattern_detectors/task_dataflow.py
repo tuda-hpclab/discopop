@@ -115,6 +115,21 @@ class GroupDataflow:
     sharing: List[Sharing] = field(default_factory=list)
 
 
+def _cu_of(pet: PEGraphX, instruction: int) -> Optional[NodeID]:
+    """The CU of the PET that holds the instruction: the one of the profiler (instructionToCUIdMap) or, if cold regions
+    were collapsed, the collapsed CU that took its code (pet.collapsed_into). None for an instruction no CU holds."""
+    cu_id = instructionToCUIdMap.get(instruction)
+    collapsed_into = getattr(pet, "collapsed_into", {})
+    while cu_id is not None and cu_id not in pet.g:
+        cu_id = collapsed_into.get(NodeID(cu_id))
+    return None if cu_id is None else NodeID(cu_id)
+
+
+def _cus_of(pet: PEGraphX, instruction_ids: Iterable[int]) -> List[NodeID]:
+    """The CUs holding the instructions (see _cu_of), each once, sorted."""
+    return sorted({cu_id for i in instruction_ids if (cu_id := _cu_of(pet, i)) is not None})
+
+
 def _contexts_of(task: Context) -> Set[Context]:
     return {task} | task.get_contained_contexts(inclusive=True)
 
@@ -223,11 +238,10 @@ def _declared_global_names(pet: PEGraphX) -> Set[str]:
 def _variables_of_instructions(pet: PEGraphX, instruction_ids: Iterable[int]) -> Set[str]:
     """The names of the variables the CUs of the instructions access (the code itself, not its callees)."""
     names: Set[str] = set()
-    for cu_id in {instructionToCUIdMap[i] for i in instruction_ids if i in instructionToCUIdMap}:
-        if cu_id in pet.g:
-            node = pet.node_at(NodeID(cu_id))
-            for variable in list(getattr(node, "local_vars", [])) + list(getattr(node, "global_vars", [])):
-                names.add(variable.name)
+    for cu_id in _cus_of(pet, instruction_ids):
+        node = pet.node_at(cu_id)
+        for variable in list(getattr(node, "local_vars", [])) + list(getattr(node, "global_vars", [])):
+            names.add(variable.name)
     return names
 
 
@@ -365,9 +379,7 @@ def _output_dependences(
     is reported (the earlier task is the one with the lower index). Without ``reached_instructions`` only the
     instructions of the tasks themselves are looked at."""
     reached = reached_instructions if reached_instructions is not None else task_instructions
-    cu_ids = sorted(
-        {NodeID(instructionToCUIdMap[i]) for instructions in reached for i in instructions if i in instructionToCUIdMap}
-    )
+    cu_ids = _cus_of(pet, (i for instructions in reached for i in instructions))
     if scope is not None:
         scope = replace(scope, globals=_declared_global_names(pet))
     found: Dict[Tuple[int, int, str], TaskDependence] = {}
@@ -643,10 +655,10 @@ def instructions_with_callees(pet: PEGraphX, instruction_ids: List[int]) -> Set[
     visited_functions: Set[str] = set()
     while pending:
         instruction = pending.pop()
-        cu_id = instructionToCUIdMap.get(instruction)
-        if cu_id is None or cu_id not in pet.g:
+        cu_id = _cu_of(pet, instruction)
+        if cu_id is None:
             continue
-        for call in pet.node_at(NodeID(cu_id)).node_calls:
+        for call in pet.node_at(cu_id).node_calls:
             if call.get("callInstId") is None or int(call["callInstId"]) != instruction:
                 continue
             if call["cuid"] in visited_functions or call["cuid"] not in pet.g:
@@ -761,7 +773,7 @@ def after_dependences_of_instructions(
         ast_helper, (file_id, task_first_line or last_line, task_last_line or last_line)
     )
     first_line: Dict[Tuple[str, str, bool], Optional[str]] = {}
-    cu_ids = sorted({NodeID(instructionToCUIdMap[i]) for i in written_by_task if i in instructionToCUIdMap})
+    cu_ids = _cus_of(pet, written_by_task)
     for cu_id in cu_ids:
         if cu_id not in pet.g:
             continue

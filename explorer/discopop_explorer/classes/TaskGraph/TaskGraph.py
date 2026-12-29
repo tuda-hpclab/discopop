@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import signal  # noqa: F401  used by the commented-out code
 import logging
+import resource
 import sys
+import time
 from typing import (
     Any,
     Collection,
@@ -238,6 +240,52 @@ def _instruction_id(location: str) -> Optional[int]:
     return int(location) if location.isdigit() else None
 
 
+_Frames = List[Tuple[str, Optional[int], Dict[int, int]]]
+
+
+def collapsed_regions_of(
+    pet: PEGraphX, loopstate_positions: Optional[Dict[str, List[LoopstatePosition]]]
+) -> Tuple[Dict[str, Set[int]], Dict[int, int]]:
+    """What the collapsing of cold regions (functions/PEGraph/collapsing.py) removed, as the callpath states see it:
+    the loopstate positions of the collapsed loops per function name, and the call instructions merged into one
+    collapsed CU mapped to the one the CU is inlined for (the first call of the same callee, as
+    get_call_instruction_id finds it)."""
+    collapsed_into = getattr(pet, "collapsed_into", {})  # PETs of older dumps have none
+    positions: Dict[str, Set[int]] = {}
+    for function_name, entries in (loopstate_positions or {}).items():
+        for entry in entries:
+            if entry.loop_node_id is not None and entry.loop_node_id in collapsed_into:
+                positions.setdefault(function_name, set()).add(entry.position)
+    aliases: Dict[int, int] = {}
+    for cu in all_nodes(pet, CUNode):
+        if not cu.collapsed:
+            continue
+        first: Dict[str, int] = {}
+        for call in cu.node_calls:
+            if "callInstId" in call:
+                instruction = int(call["callInstId"])
+                aliases[instruction] = first.setdefault(call["cuid"], instruction)
+    return positions, {call: first for call, first in aliases.items() if call != first}
+
+
+def frames_without_collapsed_regions(
+    frames: Optional[_Frames], collapsed_positions: Dict[str, Set[int]], call_aliases: Dict[int, int]
+) -> Optional[_Frames]:
+    """The frames of a callpath as the collapsed PET has them: without the iteration buckets of collapsed loops (the
+    state then describes the context the collapsed CU lies in; a dependence carried only by a collapsed loop stays
+    inside the CU), and entered through the call instruction the merged calls of a collapsed CU are inlined for."""
+    if frames is None or (not collapsed_positions and not call_aliases):
+        return frames
+    return [
+        (
+            name,
+            call_aliases.get(call, call) if call is not None else None,
+            {p: b for p, b in buckets.items() if p not in collapsed_positions.get(name, ())},
+        )
+        for name, call, buckets in frames
+    ]
+
+
 class TaskGraph(object):  # type: ignore[misc]
     # Deprecated
     # class TaskGraph(Plottable, object):  # type: ignore[misc]
@@ -248,6 +296,8 @@ class TaskGraph(object):  # type: ignore[misc]
     # fixtures, which bypass it) still read as "states are interpreted"
     ignore_dependency_states: bool = False
     dynamic_dependency_file: Optional[str] = None
+    # the loopstate positions and call instructions of the regions collapsed in the PET, see __frames_of
+    _collapsed_regions: Optional[Tuple[Dict[str, Set[int]], Dict[int, int]]] = None
     static_dependency_file: Optional[str] = None
     root: TGNode
     function_id_map: Dict[PETNodeID, FunctionID] = dict()
@@ -3836,6 +3886,22 @@ class TaskGraph(object):  # type: ignore[misc]
         updated[loopstate_position] = ids
         return signature[:-1] + ((name, call, tuple(sorted(updated.items()))),)
 
+    def __frames_of(self, callpath: List[str]) -> Optional[_Frames]:
+        """The frames of a callpath (_callpath_frames), adapted to the collapsed regions of the PET."""
+        if self._collapsed_regions is None:
+            profiler_dir = (
+                None if self.dynamic_dependency_file is None else str(Path(self.dynamic_dependency_file).parent)
+            )
+            self._collapsed_regions = collapsed_regions_of(
+                self.pet,
+                (
+                    None
+                    if profiler_dir is None or not getattr(self.pet, "collapsed_into", {})
+                    else read_loopstate_positions(os.path.join(profiler_dir, LOOPSTATE_POSITIONS_FILE))
+                ),
+            )
+        return frames_without_collapsed_regions(self._callpath_frames(callpath), *self._collapsed_regions)
+
     @staticmethod
     def _callpath_frames(callpath: List[str]) -> Optional[List[Tuple[str, Optional[int], Dict[int, int]]]]:
         """The frames of a profiler callpath: (function name, call instruction id it was entered
@@ -4191,7 +4257,7 @@ class TaskGraph(object):  # type: ignore[misc]
             # a callpath ending with a call element describes the call instruction itself
             if len(callpath) == 0 or (callpath[-1].startswith("call_") and callpath[-1][5:].isdigit()):
                 continue
-            frames = self._callpath_frames(callpath)
+            frames = self.__frames_of(callpath)
             if frames is None:
                 continue
             observed += 1
@@ -4529,6 +4595,9 @@ class TaskGraph(object):  # type: ignore[misc]
         #        lookup_cache[cache_key] = contexts
         return contexts
 
+    # seconds between the progress messages of the insertion of the data dependencies
+    _PROGRESS_INTERVAL = 60.0
+
     def __insert_data_dependencies_from_files(
         self, dynamic_dependency_file: Optional[str], static_dependency_file: Optional[str]
     ) -> None:
@@ -4558,9 +4627,27 @@ class TaskGraph(object):  # type: ignore[misc]
                                 for var_info in var_infos:
                                     print("-----> VAR INFO: ", var_info)
 
+        step_start = time.monotonic()
+
+        def step_done(step: str, size: str) -> None:
+            """logs a step of the preparation: its time, what it built and the peak memory so far"""
+            nonlocal step_start
+            logger.info(
+                "Inserting data dependencies: %s in %.1f s (%s); peak memory %.1f GB",
+                step,
+                time.monotonic() - step_start,
+                size,
+                resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2,
+            )
+            step_start = time.monotonic()
+
         # collect data dependencies
         dependencies = self.__read_dependencies_from_files(dynamic_dependency_file, static_dependency_file)
         dependencies = self.__apply_dependency_overwrites(dependencies)
+        step_done(
+            "read the dependency files",
+            f"{sum(len(by_source) for by_source in dependencies.values())} source locations",
+        )
 
         # read instructionID to lineID mapping
         warnings.warn("TODO: update available data to use instructionIDs instead of lineIDs as the default.")
@@ -4587,6 +4674,10 @@ class TaskGraph(object):  # type: ignore[misc]
         if dynamic_dependency_file is None:
             raise ValueError("dynamic_dependency_file may not be None!")
         state_mappings_dict = self.__get_state_mappings_from_file(dynamic_dependency_file)
+        step_done(
+            "read the instruction and state mappings",
+            f"{len(mappings_dict)} instructions, {len(state_mappings_dict)} states",
+        )
 
         # build spatial index: LineID -> Set[WorkContext]
         location_to_work_contexts: Dict[str, Set[WorkContext]] = {}
@@ -4602,6 +4693,11 @@ class TaskGraph(object):  # type: ignore[misc]
                 continue
             for _held_instruction in _ctx.get_instruction_scope(self.pet):
                 location_to_work_contexts.setdefault(str(_held_instruction), set()).add(_ctx)
+        step_done(
+            "indexed the work contexts by location",
+            f"{len(location_to_work_contexts)} locations, {sum(len(c) for c in location_to_work_contexts.values())} "
+            "entries",
+        )
         # instructions of CUs the cuts deleted belong to no context: they must not fall back to a line
         for _deleted_cu in self.cus_deleted_by_early_exits | self.cus_deleted_by_exception_unwinding:
             if _deleted_cu is None:
@@ -4617,6 +4713,7 @@ class TaskGraph(object):  # type: ignore[misc]
         _state_ids_cache: Dict[Context, FrozenSet[int]] = {}
         # ends whose state no context at their location carries are mapped approximately
         context_fallback = _ContextFallback(self.__collect_all_contexts())
+        step_done("collected the contexts per state", f"{len(context_fallback.contexts_by_state)} states")
 
         # insert data dependencies into graph
         # ignores WAW dependencies, as they do not represent data flow and thus are not relevant for the TaskGraph.
@@ -4640,6 +4737,7 @@ class TaskGraph(object):  # type: ignore[misc]
         chain_cache: Dict[Context, List[Context]] = {}
         # the lines each variable is written on, for the records without states (see __blamed_loops)
         write_lines = self.__write_lines_of_variables(dependencies, mappings_dict)
+        step_done("collected the lines written per variable", f"{len(write_lines)} variables")
 
         # lines only covered by code the cuts deleted (early exits, exception unwind paths): the
         # records observed there have no context, which is reported below
@@ -4658,7 +4756,7 @@ class TaskGraph(object):  # type: ignore[misc]
         def state_frames(state_id: str) -> Optional[List[Tuple[str, Optional[int], Dict[int, int]]]]:
             if state_id not in frames_cache:
                 callpath = state_mappings_dict.get(state_id)
-                frames_cache[state_id] = self._callpath_frames(callpath) if callpath is not None else None
+                frames_cache[state_id] = self.__frames_of(callpath) if callpath is not None else None
             return frames_cache[state_id]
 
         def _is_approximate(location: str, state_id: str) -> bool:
@@ -4679,6 +4777,25 @@ class TaskGraph(object):  # type: ignore[misc]
                 iteration_ancestors_cache[ctx] = cached
             return cached
 
+        # progress, logged every _PROGRESS_INTERVAL seconds and at the end: records (one per pair of ends with their
+        # states), the pairs of contexts they are registered between (times their variables) and the record with
+        # the most pairs, which shows where a run spends its time and memory
+        progress_counts = {"records": 0, "pairs": 0, "registrations": 0}
+        largest_record: Tuple[int, str] = (0, "none")
+        next_report = time.monotonic() + self._PROGRESS_INTERVAL
+
+        def report_progress(position: str) -> None:
+            logger.info(
+                "Inserting data dependencies: %s; %d records, %d context pairs, %d registrations at most; "
+                "largest record %s; peak memory %.1f GB",
+                position,
+                progress_counts["records"],
+                progress_counts["pairs"],
+                progress_counts["registrations"],
+                largest_record[1],
+                resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024**2,
+            )
+
         for dep_type, dep_type_deps in progress(dependencies.items(), desc="Dependency types"):
             is_static_dep_type = dep_type.startswith("STAT_")
             # remove the DYN_ or STAT_ prefix from dep_type to get the actual dependency type
@@ -4690,8 +4807,8 @@ class TaskGraph(object):  # type: ignore[misc]
             if dep_type_enum_obj == DepType.WAW or dep_type_enum_obj == DepType.INIT:
                 continue
 
-            for source_location, source_location_deps in progress(
-                dep_type_deps.items(), desc="Source locations", leave=False
+            for location_index, (source_location, source_location_deps) in enumerate(
+                progress(dep_type_deps.items(), desc="Source locations", leave=False)
             ):
                 # The line of each end, kept on the dependency to explain the decisions based on it
                 # (see PatternDecisions). The first column of a dependency file line is the sink of
@@ -4730,6 +4847,22 @@ class TaskGraph(object):  # type: ignore[misc]
                                 context_fallback,
                             )
                             approximate_context = source_is_approximate or _is_approximate(sink_location, sink_state_id)
+                            pairs = len(source_contexts) * len(target_contexts)
+                            progress_counts["records"] += 1
+                            progress_counts["pairs"] += pairs
+                            progress_counts["registrations"] += pairs * len(var_infos)
+                            if pairs > largest_record[0]:
+                                largest_record = (
+                                    pairs,
+                                    f"{len(source_contexts)} x {len(target_contexts)} contexts, {len(var_infos)} "
+                                    f"variables: {dep_type} {source_location} (state {source_state_id}) <- "
+                                    f"{sink_location} (state {sink_state_id})",
+                                )
+                            if time.monotonic() >= next_report:
+                                next_report = time.monotonic() + self._PROGRESS_INTERVAL
+                                report_progress(
+                                    f"{dep_type}, source location {location_index + 1}/{len(dep_type_deps)}"
+                                )
                             # the variable name and the memory region depend on the entry alone,
                             # but used to be parsed again for every pair of contexts
                             parsed_var_infos: List[Tuple[str, Optional[MemoryRegion]]] = [
@@ -4967,6 +5100,7 @@ class TaskGraph(object):  # type: ignore[misc]
                                                 ),
                                             )
 
+        report_progress("done")
         if self.records_on_deleted_lines > 0:
             logger.warning(
                 "%d dynamic dependency records have an end on a line of code deleted by cutting early exits "

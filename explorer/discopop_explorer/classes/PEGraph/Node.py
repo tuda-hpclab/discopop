@@ -14,6 +14,11 @@ from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.enums.MWType import MWType
 from discopop_explorer.enums.NodeType import NodeType
 from discopop_explorer.utilities.PEGraphConstruction.ParserUtilities import parse_id
+from discopop_library.HostpotLoader.HotspotType import HotspotType
+
+# lines of nodes without a location: 0 (compiler generated code) and 262143, -1 in the 18 bits of a line in Data.xml
+# ("16383:262143", see profiler/share/lib/DPUtils.cpp)
+NO_LINE = (0, 262143)
 
 
 # TODO make the Node class abstract
@@ -47,6 +52,13 @@ class Node:
     # the file of the node's first line (startsAtLine), which can differ from file_id, the file of its node id: a
     # function defined in a header gets the node id of the file it was compiled in. None if unknown
     source_file_id: Optional[int] = None
+    # the hotspot class of the node's code, set by functions/PEGraph/collapsing.assign_hotspot_types; None: unknown,
+    # which is not NO (NO == 0: compare with `is not None`)
+    hotspot_type: Optional[HotspotType] = None
+    # set on the CUs created by functions/PEGraph/collapsing.apply_collapse: the CU replaces the nodes collapsed_from
+    # (PEGraphX.collapsed_into maps them to it)
+    collapsed: bool = False
+    collapsed_from: List[NodeID] = []
 
     def __init__(self, node_id: NodeID):
         self.id = node_id

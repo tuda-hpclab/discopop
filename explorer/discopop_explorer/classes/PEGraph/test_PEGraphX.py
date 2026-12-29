@@ -200,6 +200,16 @@ def test_validate_keeps_bounds_when_children_are_within_range(
     assert main.end_line == 10
 
 
+def test_validate_ignores_children_without_a_location(make_node: MakeNode, build_pet_graph: BuildPetGraph) -> None:
+    main = make_node("1:1", NodeType.FUNC, name="main", start_line=5, end_line=8)
+    cu1 = make_node("1:2", NodeType.CU, name="cu1", start_line=0, end_line=6)  # compiler generated code first
+    cu2 = make_node("1:3", NodeType.CU, name="cu2", start_line=262143, end_line=262143)  # "16383:262143"
+    cu3 = make_node("1:4", NodeType.CU, name="cu3", start_line=7, end_line=9)
+    pet = build_pet_graph([main, cu1, cu2, cu3], [(main.id, cu.id, EdgeType.CHILD) for cu in (cu1, cu2, cu3)])
+    pet.validate()
+    assert (main.start_line, main.end_line) == (5, 9)
+
+
 # --- calculateLoopMetadata -----------------------------------------------------
 
 
