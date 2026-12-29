@@ -27,7 +27,7 @@ from discopop_library.discopop_optimizer.suggestions.importers.matching import c
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_all_function_nodes,
     get_all_loop_nodes,
-    get_all_parents,
+    get_all_nodes_in_function,
     get_children,
     get_out_mutex_edges,
     get_parents,
@@ -89,8 +89,9 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
     visited_inner_loop: Set[int] = set()
 
     relevant_loops: Set[int] = set()
+    nodes_in_function = set(get_all_nodes_in_function(global_graph, function_node_id))
     for loop in get_all_loop_nodes(global_graph):
-        if function_node_id in get_all_parents(global_graph, loop):
+        if loop in nodes_in_function:
             relevant_loops.add(loop)
 
     while modifiation_found:

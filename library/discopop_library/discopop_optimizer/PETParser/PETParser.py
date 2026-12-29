@@ -8,7 +8,6 @@
 import copy
 import logging
 import os
-import pstats
 from typing import Dict, List, Optional, Tuple, Set, cast
 
 import networkx as nx  # type: ignore
@@ -34,8 +33,8 @@ from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
 from discopop_library.discopop_optimizer.PETParser.DataAccesses.FromCUs import (
     get_data_accesses_for_cu,
 )
+from discopop_library.discopop_optimizer.PETParser.linearization import Linearizer
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
-from discopop_library.discopop_optimizer.classes.edges.SuccessorEdge import SuccessorEdge
 from discopop_library.discopop_optimizer.classes.nodes.ContextMerge import ContextMerge
 from discopop_library.discopop_optimizer.classes.nodes.ContextRestore import ContextRestore
 from discopop_library.discopop_optimizer.classes.nodes.ContextSave import ContextSave
@@ -50,7 +49,6 @@ from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     add_call_edge,
     add_dataflow_edge,
     get_all_nodes_in_function,
-    get_all_parents,
     get_nodes_by_functions,
     get_out_call_edges,
     get_path_entry,
@@ -64,7 +62,6 @@ from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     convert_temporary_edges,
     get_all_function_nodes,
     get_read_and_written_data_from_subgraph,
-    remove_edge,
     show_function,
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
@@ -418,220 +415,24 @@ class PETParser(object):
         return keep_nodes
 
     def __flatten_function_graphs(self) -> None:
-        # TODO: remove deepcopies by storing data independently from the nodes
+        nodes_by_cu_id: Dict[NodeID, List[int]] = dict()
+        for node in self.graph.nodes:
+            cu_id = data_at(self.graph, node).original_cu_id
+            if cu_id is not None:
+                nodes_by_cu_id.setdefault(cu_id, []).append(node)
 
+        def get_loop_body(node: int) -> Optional[Set[int]]:
+            loop_data = data_at(self.graph, node)
+            if type(loop_data) is not Loop or loop_data.original_cu_id is None:
+                return None
+            body: Set[int] = set()
+            for pet_node in subtree_of_type(self.pet, self.pet.node_at(loop_data.original_cu_id)):
+                body.update(nodes_by_cu_id.get(pet_node.id, []))
+            return body - {node}
+
+        linearizer = Linearizer(self.graph, self.experiment, self.get_new_node_id, get_loop_body)
         for function in get_all_function_nodes(self.graph):
-            function_node = cast(FunctionRoot, data_at(self.graph, function))
-            print("Flattening function:", function_node.original_cu_id, function_node.name)
-            # prepare individual branches by replacing nodes with more than one predecessor
-            # effectively, this leads to a full duplication of all possible branches
-
-            modification_found = True
-            dbg_show = False
-            timeout = 30
-            try:
-                start_time = int(time())
-                print("\tfixing predecessors")
-                queue = get_all_nodes_in_function(self.graph, function)
-                while modification_found:
-                    modification_found = False
-                    iteration_time = int(time())
-                    if iteration_time - start_time > timeout:
-                        # show_function(self.graph, function_node, show_dataflow=False, show_mutex_edges=False)
-
-                        # dbg show profiling data
-                        if self.experiment.arguments.profiling and self.experiment.profile is not None:
-                            self.experiment.profile.disable()
-                            if os.path.exists("optimizer_profile.txt"):
-                                os.remove("optimizer_profile.txt")
-                            with open("optimizer_profile.txt", "w+") as f:
-                                stats = (
-                                    pstats.Stats(self.experiment.profile, stream=f).sort_stats("time").reverse_order()
-                                )
-                                stats.print_stats()
-                        raise TimeoutError("Timeout expired.")
-
-                    # for node in get_all_nodes_in_function(self.graph, function):
-                    while len(queue) > 0:
-                        node = queue.pop(0)
-                        if node not in self.graph.nodes:
-                            continue
-                        if len(get_predecessors(self.graph, node)) > 1:
-                            modification_found, modified_nodes = self.__fix_too_many_predecessors(node)
-                            # queue += [n for n in modified_nodes if n not in queue]
-                            queue += modified_nodes
-                            if modification_found:
-                                dbg_show = True
-                                break
-                #            if dbg_show:
-                #                show_function(self.graph, function_node, show_dataflow=False, show_mutex_edges=False)
-
-                # combine branches by adding context nodes
-                # effectively, this step creates a single, long branch from the functions body
-                modification_found = True
-                dbg_show = False
-                print("\tfixing successors")
-                start_time = int(time())
-                while modification_found:
-                    modification_found = False
-                    iteration_time = int(time())
-                    if iteration_time - start_time > timeout:
-                        # dbg show profiling data
-                        if self.experiment.arguments.profiling and self.experiment.profile is not None:
-                            self.experiment.profile.disable()
-                            if os.path.exists("optimizer_profile.txt"):
-                                os.remove("optimizer_profile.txt")
-                            with open("optimizer_profile.txt", "w+") as f:
-                                stats = (
-                                    pstats.Stats(self.experiment.profile, stream=f).sort_stats("time").reverse_order()
-                                )
-                                stats.print_stats()
-                        raise TimeoutError("Timeout expired.")
-
-                    for node in get_all_nodes_in_function(self.graph, function):
-                        if len(get_successors(self.graph, node)) > 1:
-                            modification_found = self.__fix_too_many_successors(node, dbg_function_node=function_node)
-                            if modification_found:
-                                dbg_show = True  # noqa: F841  used by the commented-out code
-                                break
-            #            if dbg_show:
-            #                show_function(self.graph, function_node, show_dataflow=False, show_mutex_edges=False)
-
-            except TimeoutError:
-                print("\tTimeout after: ", timeout, "s")
-                self.invalid_functions.add(function)
-
-    def __fix_too_many_successors(self, node: int, dbg_function_node: Optional[FunctionRoot] = None) -> bool:
-        """Return True if a graph modification has been applied. False otherwise."""
-        retval = False
-
-        # check if a node with more than one successor is located on any of the branches starting at node
-        # if so, this node is not suited for the application of a fix.
-        # Effectively, this leads to a bottom-up branch combination.
-        succeeding_branches: List[Tuple[int, int]] = []  # (branch_entry, branch_exit)
-        for succ in get_successors(self.graph, node):
-            # traverse succeeding branches to check for contained path splits
-            queue = [succ]
-            branch_end = None
-            while len(queue) > 0:
-                current = queue.pop()
-                successors = get_successors(self.graph, current)
-                if len(successors) > 1:
-                    # node not suited for fix application
-                    return False
-                if len(successors) == 0:
-                    branch_end = current
-                queue += [s for s in successors if s not in queue]
-            # end of branch reached without encountering a path split.
-            assert branch_end  # != None
-            succeeding_branches.append((succ, branch_end))
-
-        # none of the succeeding paths contained a path split.
-        # --> node qualifies for the application of a fix
-
-        # create context snapshot
-        context_snapshot_id = self.get_new_node_id()
-        self.graph.add_node(context_snapshot_id, data=ContextSnapshot(context_snapshot_id, self.experiment))
-        add_successor_edge(self.graph, node, context_snapshot_id)
-
-        # create and connect create merge node and snapshot pop node
-        context_merge_node_id = self.get_new_node_id()
-        self.graph.add_node(context_merge_node_id, data=ContextMerge(context_merge_node_id, self.experiment))
-        context_snapshot_pop_node_id = self.get_new_node_id()
-        self.graph.add_node(
-            context_snapshot_pop_node_id, data=ContextSnapshotPop(context_snapshot_pop_node_id, self.experiment)
-        )
-        add_successor_edge(self.graph, context_merge_node_id, context_snapshot_pop_node_id)
-
-        # separate branches from node
-        for branch_entry, branch_exit in succeeding_branches:
-            remove_edge(self.graph, node, branch_entry)
-
-        # linearize branches
-        combined_branch_entry = None
-        combined_branch_exit = None
-        for branch_entry, branch_exit in succeeding_branches:
-            # create and prepend context restore node to branch
-            context_restore_id = self.get_new_node_id()
-            self.graph.add_node(
-                context_restore_id,
-                data=ContextRestore(context_restore_id, self.experiment),
-            )
-            add_successor_edge(self.graph, context_restore_id, branch_entry)
-
-            # append context save node to the branch
-            context_save_id = self.get_new_node_id()
-            self.graph.add_node(context_save_id, data=ContextSave(context_save_id, self.experiment))
-            add_successor_edge(self.graph, branch_exit, context_save_id)
-
-            # concatenate the branch to the prior branch
-            if combined_branch_entry is None:
-                combined_branch_entry = context_restore_id
-                if combined_branch_exit is None:
-                    combined_branch_exit = context_save_id
-                    # initialization with first branch completed
-                    continue
-            if combined_branch_exit is None:
-                raise ValueError("combined_branch_exit must not be None")
-            add_successor_edge(self.graph, combined_branch_exit, context_restore_id)
-
-            # update combined_branch_exit
-            combined_branch_exit = context_save_id
-
-        # connect linearized branch with merge and snapshot pop
-        add_successor_edge(self.graph, cast(int, combined_branch_exit), context_merge_node_id)
-        combined_branch_exit = context_snapshot_pop_node_id
-
-        # connect context snapshot with combined_branch_entry
-        add_successor_edge(self.graph, context_snapshot_id, cast(int, combined_branch_entry))
-
-        retval = True
-        return retval
-
-    def __fix_too_many_predecessors(self, node: int) -> Tuple[bool, List[int]]:
-        """Return True if a graph modification has been applied. False otherwise."""
-        retval = False
-        modified_nodes: List[int] = []
-
-        # check if node is a good candidate (i.e. one that is not succeeded by a path merge)
-
-        queue = get_successors(self.graph, node)
-        while len(queue) > 0:
-            current = queue.pop()
-            if len(get_predecessors(self.graph, current)) > 1:
-                # at least one successor branch of node contains a path merge. hence, node is not a good candidate.
-                return False, [node]
-            queue += [s for s in get_successors(self.graph, current) if s not in queue]
-
-        # node is a good candidate. Apply the transformation.
-        for pred in get_predecessors(self.graph, node):
-            new_node_id = self.get_new_node_id()
-            node_copy_data = copy.deepcopy(data_at(self.graph, node))
-            node_copy_data.node_id = new_node_id
-            self.graph.add_node(new_node_id, data=node_copy_data)
-            modified_nodes.append(new_node_id)
-            # copy non-successors type incoming edges
-            for in_edge in self.graph.in_edges(node, data="data"):
-                if type(in_edge[2]) is SuccessorEdge:
-                    continue
-                edge_type = type(in_edge[2])
-                self.graph.add_edge(in_edge[0], new_node_id, data=edge_type())
-                modified_nodes.append(in_edge[0])
-            # connect copied node to pred
-            self.graph.add_edge(pred, new_node_id, data=SuccessorEdge())
-            modified_nodes.append(pred)
-
-            # copy outgoing edges
-            for out_edge in self.graph.out_edges(node, data="data"):
-                edge_type = type(out_edge[2])
-                self.graph.add_edge(new_node_id, out_edge[1], data=edge_type())
-                modified_nodes.append(out_edge[1])
-
-        # delete node
-        self.graph.remove_node(node)
-
-        retval = True
-        return retval, list(dict.fromkeys(modified_nodes))
+            linearizer.linearize_function(function)
 
     def __remove_non_hotspot_function_bodys(self) -> None:
         if len(self.experiment.hotspot_functions) == 0:
@@ -870,7 +671,6 @@ class PETParser(object):
     def __insert_context_nodes(self, node_list: List[int]) -> None:
         """flattens the graph via inserting context nodes"""
         modification_found = True
-        from time import time
 
         timeout = 30
         start_time = int(time())
@@ -1498,17 +1298,22 @@ class PETParser(object):
                     add_dataflow_edge(self.graph, key, entry)
 
     def __propagate_reads_and_writes(self) -> None:
-        # initialize queue
-        queue = [n for n in self.graph.nodes]
+        parent_by_node: Dict[int, int] = dict()
+        for parent in self.graph.nodes:
+            queue = get_children(self.graph, parent)
+            while queue:
+                node = queue.pop()
+                parent_by_node[node] = parent
+                queue += get_successors(self.graph, node)
 
-        while queue:
-            current = queue.pop()
-            current_data = data_at(self.graph, current)
-            parents = get_all_parents(self.graph, current)
-            queue += [p for p in parents if p not in queue]
-            for p in parents:
-                data_at(self.graph, p).written_memory_regions.update(current_data.written_memory_regions)
-                data_at(self.graph, p).read_memory_regions.update(current_data.read_memory_regions)
+        # all parents (transitively) are updated, hence every node has to be considered once only
+        for node in self.graph.nodes:
+            node_data = data_at(self.graph, node)
+            parent = node
+            while parent in parent_by_node:
+                parent = parent_by_node[parent]
+                data_at(self.graph, parent).written_memory_regions.update(node_data.written_memory_regions)
+                data_at(self.graph, parent).read_memory_regions.update(node_data.read_memory_regions)
 
     def __inline_reads_and_writes_from_call(self) -> None:
         for node in self.graph.nodes:

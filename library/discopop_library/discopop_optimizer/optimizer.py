@@ -5,6 +5,7 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
+import sys
 import cProfile
 import os.path
 import pstats
@@ -62,6 +63,8 @@ from discopop_library.HostpotLoader.hostpot_loader import run as load_hotspots
 
 
 def run(arguments: OptimizerArguments) -> None:
+    # the cost models are created by recursive functions, which descend once per node of a function
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
     if arguments.interactive:
         run_interactive_optimizer(arguments)
     else:
