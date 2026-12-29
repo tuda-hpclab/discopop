@@ -67,6 +67,7 @@ def test_a_decision_shows_the_baseline_and_all_compared_options(
             position="1:275",
             iterations_symbol=iterations,
             suggestion_type=suggestion_type,
+            suggestion=SimpleNamespace(collapse_level=2 if node_id == 3 else 1),
             collapse_level=1,
             device_id=0,
             represents_sequential_version=lambda is_sequential=(suggestion_type is None): is_sequential,
@@ -86,6 +87,7 @@ def test_a_decision_shows_the_baseline_and_all_compared_options(
         factor = 100 if configuration == [1] else 10
         return configuration, factor * _experiment.substitutions[iterations], None
 
+    monkeypatch.setattr(plots, "get_requirements", lambda *_: [])
     monkeypatch.setattr(plots, "data_at", lambda graph, node_id: graph[node_id])
     monkeypatch.setattr(plots, "get_available_decisions_for_functions", lambda *_: {"main": [[2, 1, 3, 4]]})
     monkeypatch.setattr(plots, "evaluate_configuration", evaluate)
@@ -101,7 +103,7 @@ def test_a_decision_shows_the_baseline_and_all_compared_options(
         "A sequential program\n      100.0*n_275\n",
         "B md.cpp:275 do_all [2] (selected)\n      10.0*n_275\n",
         "C md.cpp:275 sequential [1]\n      100.0*n_275\n",
-        "D md.cpp:275 reduction [3]\n      10.0*n_275\n",
+        "D md.cpp:275 reduction collapse(2) [3]\n      10.0*n_275\n",
         "same as A",
         "same as B",
     ):

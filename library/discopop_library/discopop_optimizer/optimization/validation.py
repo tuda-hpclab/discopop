@@ -6,16 +6,19 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-from typing import List, Set
+from typing import List, Optional, Set
+from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.functions.PEGraph.queries.edges import out_edges
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
+from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_all_function_nodes,
     get_children,
     get_in_mutex_edges,
     get_out_mutex_edges,
+    get_parents,
     get_requirements,
     get_successors,
 )
@@ -39,6 +42,12 @@ def check_configuration_validity(
         if len([e for e in configuration if e in mutex_options]) != 0:
             # mutual exclusivity of suggestions violated
             return False
+    # check that the versions of inner loops prepared for a collapsed loop are not used by other loops
+    if not __required_versions_used_exclusively(experiment, configuration):
+        return False
+    # check that a loop of the source code is parallelized in a single way only
+    if __different_suggestions_for_copies(experiment, configuration):
+        return False
     # check for nested parallelism
     if not arguments.allow_nested_parallelism:
         if __nested_parallelism_found(experiment, configuration, arguments):
@@ -53,6 +62,41 @@ def check_configuration_validity(
             applied_suggestion_ids.add(experiment.node_id_to_suggestion_dict[node_id])
 
     return True
+
+
+def __required_versions_used_exclusively(experiment: Experiment, configuration: List[int]) -> bool:
+    """The graph can contain several copies of a loop (one per path to it), which share the inner loops. The version of
+    an inner loop with a single iteration is only correct if all selected loops around it are collapsed with it."""
+    graph = experiment.optimization_graph
+    for node_id in configuration:
+        requirements = get_requirements(graph, node_id)
+        if not requirements or not data_at(graph, node_id).represents_sequential_version():
+            continue
+        queue = get_parents(graph, node_id)
+        visited: Set[int] = set()
+        while queue:
+            current = queue.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            if type(data_at(graph, current)) is not Loop:
+                queue += get_parents(graph, current)
+            elif current in configuration and current not in requirements:
+                return False
+    return True
+
+
+def __different_suggestions_for_copies(experiment: Experiment, configuration: List[int]) -> bool:
+    """Copies of a loop belong to the same source code, which can not be modified by more than one suggestion."""
+    parallelized_loops: Set[Optional[NodeID]] = set()
+    for node_id in configuration:
+        node = data_at(experiment.optimization_graph, node_id)
+        if type(node) is not Loop or node.represents_sequential_version():
+            continue
+        if node.original_cu_id in parallelized_loops:
+            return True
+        parallelized_loops.add(node.original_cu_id)
+    return False
 
 
 def __nested_parallelism_found(experiment: Experiment, configuration: List[int], arguments: OptimizerArguments) -> bool:

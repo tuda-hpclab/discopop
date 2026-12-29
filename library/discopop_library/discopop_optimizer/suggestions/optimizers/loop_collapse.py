@@ -23,6 +23,7 @@ from discopop_library.discopop_optimizer.classes.edges.MutuallyExclusiveEdge imp
 from discopop_library.discopop_optimizer.classes.edges.RequirementEdge import RequirementEdge
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
+from discopop_library.discopop_optimizer.suggestions.importers.matching import copy_classification
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_all_function_nodes,
     get_all_loop_nodes,
@@ -199,6 +200,9 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                     global_experiment.detection_result.pet,
                     global_experiment.detection_result.pet.node_at(node_data_copy.original_cu_id),
                 )
+                if isinstance(node_data_copy.suggestion, DoAllInfo):
+                    # the data sharing clauses are those of the outer loop
+                    copy_classification(node_data_copy.suggestion, pattern_info)
                 pattern_id = pattern_info.pattern_id
                 pattern_info.collapse_level = node_data_copy.collapse_level
                 pattern_info.device_id = node_data_copy.device_id
@@ -249,10 +253,6 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                 )
                 global_graph.add_node(copy_seq_loop_option_id, data=copy_seq_loop_option_data)
 
-                # create a mutex edge between the original seq loop and the copied version
-                global_graph.add_edge(copy_seq_loop_option_id, seq_loop_option, data=MutuallyExclusiveEdge())
-                global_graph.add_edge(seq_loop_option, copy_seq_loop_option_id, data=MutuallyExclusiveEdge())
-
                 # copy edges
                 for edge in global_graph.in_edges(seq_loop_option):
                     edge_data = copy.deepcopy(global_graph.edges[edge]["data"])
@@ -260,6 +260,11 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                 for edge in global_graph.out_edges(seq_loop_option):
                     edge_data = copy.deepcopy(global_graph.edges[edge]["data"])
                     global_graph.add_edge(copy_seq_loop_option_id, edge[1], data=edge_data)
+
+                # create a mutex edge between the original seq loop and the copied version.
+                # note: has to follow the copying of the edges, otherwise the copy would exclude itself
+                global_graph.add_edge(copy_seq_loop_option_id, seq_loop_option, data=MutuallyExclusiveEdge())
+                global_graph.add_edge(seq_loop_option, copy_seq_loop_option_id, data=MutuallyExclusiveEdge())
 
                 # update the iteration count for the collapse root
                 cast(Loop, data_at(global_graph, new_node_id)).iterations *= cast(

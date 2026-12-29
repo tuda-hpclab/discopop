@@ -12,6 +12,8 @@ from typing import Dict, List, Optional, Tuple, cast
 
 from discopop_explorer.aliases.NodeID import NodeID
 
+import networkx as nx  # type: ignore
+
 from discopop_library.discopop_optimizer.optimization.run_tasks import run_tasks
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
@@ -20,6 +22,7 @@ from discopop_library.discopop_optimizer.classes.nodes.FunctionRoot import Funct
 from discopop_library.discopop_optimizer.optimization.evaluate import evaluate_configuration
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
 
+from discopop_library.discopop_optimizer.utilities.MOGUtilities import get_requirements
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
 from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import CostModelPlotter
 from discopop_library.result_classes.OptimizerOutputPattern import OptimizerOutputPattern
@@ -89,7 +92,7 @@ def greedy_search(
                     for entry in made_decisions[key_3]:
                         local_decision_set[key_3].append(copy.deepcopy(entry))
 
-                local_decision_set[function_node.node_id][dcsi] = [decision]
+                __select(experiment, available_decisions, sequential_suggestions, local_decision_set, decision)
                 param_list.append(local_decision_set)
 
             tmp_result: List[Tuple[Dict[int, List[List[int]]], int, ContextObject]] = run_tasks(
@@ -158,6 +161,41 @@ def greedy_search(
     return __get_optimizer_output_pattern(
         __get_dicision_list(made_decisions), made_decisions_context, optimizer_dir, experiment
     )
+
+
+def __select(
+    experiment: Experiment,
+    available_decisions: Dict[FunctionRoot, List[List[int]]],
+    sequential_decisions: Dict[int, List[List[int]]],
+    decisions: Dict[int, List[List[int]]],
+    decision: int,
+) -> None:
+    """Selects the given decision and the versions of other loops it requires, e.g. a collapsed loop requires the
+    version of the inner loop with a single iteration. Loops whose selected versions belong to a replaced decision,
+    e.g. the inner loop of a loop which is not collapsed anymore, are reset to their sequential version."""
+    graph = experiment.optimization_graph
+    positions = {
+        option: (function.node_id, index)
+        for function in available_decisions
+        for index, decision_set in enumerate(available_decisions[function])
+        for option in decision_set
+    }
+    selected = __get_with_requirements(graph, decision)
+    replaced = [decisions[positions[option][0]][positions[option][1]][0] for option in selected]
+    for option in replaced:
+        for required in __get_with_requirements(graph, option):
+            function_id, index = positions[required]
+            decisions[function_id][index] = list(sequential_decisions[function_id][index])
+    for option in selected:
+        function_id, index = positions[option]
+        decisions[function_id][index] = [option]
+
+
+def __get_with_requirements(graph: nx.DiGraph, decision: int) -> List[int]:
+    result = [decision]
+    for node_id in result:  # grows during the iteration
+        result += [requirement for requirement in get_requirements(graph, node_id) if requirement not in result]
+    return result
 
 
 def __get_dicision_list(decisions_dict: Dict[int, List[List[int]]]) -> List[int]:

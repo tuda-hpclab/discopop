@@ -17,8 +17,10 @@ from sympy import Integer  # type: ignore
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.classes.PEGraph.Dependency import Dependency
 from discopop_explorer.enums.EdgeType import EdgeType
+from discopop_library.discopop_optimizer.classes.edges.RequirementEdge import RequirementEdge
 from discopop_library.discopop_optimizer.classes.nodes.ContextSnapshot import ContextSnapshot
 from discopop_library.discopop_optimizer.classes.nodes.FunctionRoot import FunctionRoot
+from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import add_child_edge, add_successor_edge
@@ -65,5 +67,47 @@ def test_nested_parallelism_in_called_functions(callee_loop: int, check_calls: b
         allow_nested_parallelism=False, check_called_function_for_nested_parallelism=check_calls
     )
     configuration: List[int] = [OUTER, callee_loop]
+
+    assert check_configuration_validity(experiment, arguments, configuration) is valid
+
+
+COPY_1, COPY_1_PARALLEL, COPY_1_COLLAPSED, COPY_2, COPY_2_PARALLEL, SHARED_INNER, SHARED_INNER_COLLAPSED = range(30, 37)
+
+
+@pytest.mark.parametrize(
+    "configuration, valid",
+    [
+        ([COPY_1, COPY_2, SHARED_INNER], True),
+        ([COPY_1_PARALLEL, COPY_2, SHARED_INNER], True),
+        # a single loop of the source code would get two pragmas
+        ([COPY_1_PARALLEL, COPY_2_PARALLEL, SHARED_INNER], False),
+        # the inner loop would have a single iteration for the copy which is not collapsed
+        ([COPY_1_COLLAPSED, COPY_2, SHARED_INNER_COLLAPSED], False),
+        ([COPY_1_COLLAPSED, SHARED_INNER_COLLAPSED], True),
+        ([COPY_1_COLLAPSED, SHARED_INNER], False),
+    ],
+)
+def test_copies_of_a_loop(configuration: List[int], valid: bool) -> None:
+    """The graph holds two copies of an outer loop, as two paths lead to it. They share the inner loop."""
+    graph = nx.DiGraph()
+    experiment: Any = SimpleNamespace(
+        optimization_graph=graph,
+        node_id_to_suggestion_dict={},
+        register_free_symbol=lambda *_, **__: None,
+        substitutions={},
+        get_system=lambda: SimpleNamespace(get_host_device_id=lambda: 0),
+    )
+    inner_loops = (SHARED_INNER, SHARED_INNER_COLLAPSED)
+    for node_id in range(COPY_1, SHARED_INNER_COLLAPSED + 1):
+        node = Loop(node_id, experiment, NodeID("1:31" if node_id in inner_loops else "1:30"), 1, 1, "1:1")
+        if node_id in (COPY_1_PARALLEL, COPY_1_COLLAPSED, COPY_2_PARALLEL):
+            node.suggestion = SimpleNamespace()  # type: ignore[assignment]
+        graph.add_node(node_id, data=node)
+    for outer in range(COPY_1, SHARED_INNER):
+        for inner in inner_loops:
+            add_child_edge(graph, outer, inner)
+    graph.add_edge(COPY_1_COLLAPSED, SHARED_INNER_COLLAPSED, data=RequirementEdge())
+    graph.add_edge(SHARED_INNER_COLLAPSED, COPY_1_COLLAPSED, data=RequirementEdge())
+    arguments: Any = SimpleNamespace(allow_nested_parallelism=True)
 
     assert check_configuration_validity(experiment, arguments, configuration) is valid

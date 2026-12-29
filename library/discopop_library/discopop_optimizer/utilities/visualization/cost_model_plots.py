@@ -223,9 +223,17 @@ def _get_position(experiment: Experiment, node_id: int) -> str:
 def _get_label(experiment: Experiment, node_id: int) -> str:
     loop = cast(Loop, data_at(experiment.optimization_graph, node_id))
     label = _get_position(experiment, node_id) + " "
-    label += "sequential" if loop.represents_sequential_version() else str(loop.suggestion_type)
-    if loop.collapse_level > 1:
-        label += " collapse(" + str(loop.collapse_level) + ")"
+    requirements = get_requirements(experiment.optimization_graph, node_id)
+    if not loop.represents_sequential_version():
+        label += str(loop.suggestion_type)
+    elif requirements:
+        label += "part of the collapsed loop " + str(requirements)
+    else:
+        label += "sequential"
+    # the level is stored in the suggestion, if the explorer suggested the collapse
+    collapse_level = max(loop.collapse_level, getattr(loop.suggestion, "collapse_level", 1))
+    if collapse_level > 1:
+        label += " collapse(" + str(collapse_level) + ")"
     if loop.device_id is not None and loop.device_id != experiment.get_system().get_host_device_id():
         label += " device " + str(loop.device_id)
     return label
