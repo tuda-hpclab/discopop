@@ -149,7 +149,9 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `--no-iteration-cap` | cap on | Amdahl ceilings: do not limit a loop's speedup by its iteration count (counts come from the dependence profiling input) |
 | `--skip-removal-pass` | off | `-A 6`: skip the final removal pass; with `-s`: measure exactly the given selection |
 | `--local-workers N` | `1` | Build up to N candidates at the same time; runs are never parallel (see [Parallel builds](#parallel-builds)) |
-| `--executor local\|slurm` | `local` | Where candidates are built and run: on this computer or as jobs of a cluster (see [Slurm](#slurm)) |
+| `--executor local\|slurm\|cluster` | `local` | Where candidates are built and run: on this computer, as jobs of its [Slurm](#slurm), or on [a cluster reached via SSH](#cluster-via-ssh) |
+| `--confirm-transfer` | off | `--executor cluster`: do not ask before the first transfer of the project |
+| `--cluster NAME`, `--cluster-cleanup keep\|keep-project\|all` | the only one, its setting | `--executor cluster`: the cluster, and what is kept there. The options for `--executor slurm` below apply as well |
 | `--max-packages M` | `4` | `--executor slurm`: at most M Slurm jobs per stage |
 | `--jobs-per-package N` | | `--executor slurm`, instead of `--max-packages`: at most N candidates per Slurm job |
 | `--max-parallel P` | `4` | with `--jobs-per-package`: at most P of the Slurm jobs run at the same time (`0`: no limit) |
@@ -198,7 +200,7 @@ discopop_auto_tuner -c large -A 0 -t 32 --executor slurm --slurm-options="-p par
 - **Ctrl-C** cancels the Slurm jobs and ends the search; as on one computer, the best combination so far is then measured once more, which waits in the queue again. A second Ctrl-C skips that and reports the measurement of the search. If the tuner is killed (`kill -9`), the submitted Slurm jobs go on; cancel them with `scancel --name=discopop_autotuner`.
 - The tuner only submits and waits, so it can be started on a login node. `host` in `execution_results.json` names the node of each measurement.
 
-In the GUI, choose *Autotuning* → *Execution* → *Run on: Slurm cluster*, which is available if Slurm was found to be accessible.
+In the GUI, choose *Autotuning* → *Execution* → *Run on: Slurm*, which is available if Slurm was found to be accessible.
 
 ### Header of the job files
 The header consists of ordinary lines of a Slurm job file: `#SBATCH` options and commands that prepare the environment. DiscoPoP adds its own options and the program to start.
@@ -227,6 +229,30 @@ In the GUI, *Autotuning* → *Execution* → *Job file header* → **Edit…** e
 - **Priority**, strongest first: what the tuner relies on (`--array`, `--nodes=1`, `--exclusive` for the measurement jobs, `--no-requeue`), `--slurm-options` / `--slurm-build-options`, the header, the defaults of the tuner (`--job-name`, `--output`, `--mem=0` for measurement jobs). A header with `--array`, several nodes or `--exclusive=user` is refused.
 - **Output.** A relative path in `--output` or `--error` is below `.discopop/project/builds/slurm`, and `~` is your home directory; missing folders are created. Use `%A` and `%a` (or `%j`) in the name, otherwise the Slurm jobs overwrite each other's output. Without `--output`, the output is deleted with the other files of a run that succeeded.
 - **Commands** run once per Slurm job, before its candidates are built or run. Add `-l` in a first line `#!/bin/bash -l` if `module` is only available in a login shell.
+
+## Cluster via SSH
+With `--executor cluster`, the search runs on your computer, and a cluster you reach via SSH builds and runs the candidates with Slurm. Only this way, tools that ask an LLM (patch repair, blocker resolution) can be used for a cluster whose login nodes do not allow such connections: they and all results stay on your computer.
+
+```text
+discopop_cluster add lab --host user@login.example.org --directory /work/user/discopop
+discopop_cluster login lab                 # ssh asks for password, key or second factor
+discopop_cluster check lab --submit        # tests everything, including a small Slurm job
+discopop_auto_tuner -c large -A 0 -t 32 --executor cluster --cluster lab
+```
+
+In the GUI, choose *Autotuning* → *Execution* → *Run on: Cluster (SSH)*. *Settings* → *Clusters…* describes and checks clusters. **Log in** opens a terminal in which `ssh` asks for your password or code; DiscoPoP does not see them. If no terminal is found, enter `discopop_cluster login lab` in one yourself: the GUI notices the connection. The number of threads has to be given, and the first transfer of a project is confirmed. If the connection is lost during a search, a banner with **Log in** appears. The *Report* stage shows the times of one machine at a time (*Measured on*), as does `discopop_project_manager --report --report-cluster lab`.
+
+- **Requirements.** On the cluster: Slurm, `rsync`, Python 3.11 or newer (`--python`, `--setup "module load python"`), access to PyPI from the login node, the compilers of the project, and a directory that is visible on the nodes, which the home directory not always is. DiscoPoP does not need to be installed there: the small part that runs on the nodes is copied. The project is profiled on your computer as usual.
+- **One login.** All requests share one connection, so a second factor is asked for once. DiscoPoP neither sees nor stores what you enter.
+- **Lost connection.** The search pauses and tells you to log in again (`discopop_cluster login lab`, in another terminal); submitted Slurm jobs go on, and their results are collected afterwards. A restart of your computer ends the search. The next one cancels and deletes what is left on the cluster.
+- **What is transferred.** The files of the project, also those git ignores, as they may be inputs; the first time, the tuner shows their size and asks. Later, only changes are sent. Large inputs can stay out with [`copy_exclude.json`](Project_manager.md#builds). Of `.discopop`, only the patches, the configurations and the settings of the builds are sent, but no profiling data, transcripts or LLM settings. Scripts must not contain paths of your computer (use `$DP_PROJECT_ROOT_DIR`); the tuner names those that do.
+- **Compiler.** If it differs on the cluster, put a `par_settings.json` and `seq_settings.json` into `.discopop/project/clusters/<name>/`: they replace those of the project there.
+- **Job file header.** `~/.discopop_config/clusters/<name>/header.sh` and `header_build.sh`, see [Header of the job files](#header-of-the-job-files); `~` is the home directory on the cluster.
+- **Copies.** Everything is below `<directory>/<project>-<id>`. Several Slurm jobs never work in the same copy, as described for [Slurm](#slurm); for large projects, consider `--no-shared-builds`. A program that writes to a fixed path outside the project must not be run several times at once.
+- **Clean-up.** The copy of the project and the build trees are kept, so that the next search sends only changes and, with `--no-shared-builds`, continues the builds (by default, every candidate is built in a copy of its own, which is always deleted). `discopop_cluster add` / `change --cleanup keep-project` or `all` deletes more after every search, and `discopop_cluster clean lab` everything of the project in the current directory.
+- **Failures.** If candidates have no result, the logs of the Slurm jobs are copied to `.discopop/project/builds/slurm/` on your computer.
+- **Results.** Times of the cluster are stored in `.discopop/project/clusters/<name>/execution_results.json`, apart from those of your computer, with which they cannot be compared. The result of the tuner names the cluster as `machine`.
+- **Restrictions.** `-t` has to be given, as the nodes differ from your computer. `-s` measures the selection without refining it. `--time-budget`, `--local-workers` and `--skip-cleanup` cannot be used. Searches that try one candidate after the other wait in the queue for each; use `-A 0` or `-A 3`.
 
 ## What the copies contain
 Every candidate is compiled in a copy of the project. Like the builds of the project manager, the copies leave out configured build directories (CMake, meson, autotools out of source) and the paths of `.discopop/project/copy_exclude.json`, see [What a copy leaves out](Project_manager.md#builds); the compile script has to configure its build directory itself. Of the project's `.discopop`, the profiling data (`profiler`) and the pattern detection results (`explorer`) are not copied.

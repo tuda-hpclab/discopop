@@ -57,6 +57,8 @@ class ProjectManagerArguments(GeneralArguments):
     # discopop_library.ProjectManager.configurations.project_environment.
     project_include_dirs: Optional[str] = None
     project_exclude_dirs: Optional[str] = None
+    # The cluster whose times are reported (see services.reports.results_directory); empty: this computer.
+    report_cluster: str = ""
     # Overrides the stored setting whether the instrumented (dp / hd) compilations remove the OpenMP flags for this
     # invocation; None leaves it alone. See discopop_library.ProjectManager.services.openmp_handling.
     strip_openmp: Optional[bool] = None

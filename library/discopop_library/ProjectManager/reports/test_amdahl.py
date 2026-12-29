@@ -73,7 +73,7 @@ def test_missing_extents_get_a_page_instead_of_a_decode(
         raise AssertionError("decoded in the report")
 
     monkeypatch.setattr(regions, "extract_suggestion_extents", no_decode)
-    arguments = cast(ProjectManagerArguments, SimpleNamespace(project_dir=str(project_dir)))
+    arguments = cast(ProjectManagerArguments, SimpleNamespace(project_dir=str(project_dir), report_cluster=""))
     before = _fignums()
     try:
         generate_amdahl_report(arguments, "now")

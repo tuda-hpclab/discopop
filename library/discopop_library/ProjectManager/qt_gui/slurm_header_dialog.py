@@ -8,8 +8,9 @@
 
 """Edits the header of the job files the autotuner submits to Slurm (``EmpiricalAutotuning/slurm_header.py``).
 
+A header is stored for the project or as the user's default; that of a cluster reached via SSH belongs to the cluster.
 The measurement jobs and the build jobs are shown below each other, each with an editor and, beside it, the complete job
-file. The header is stored for the project or as the user's default.
+file.
 """
 
 import os
@@ -19,6 +20,9 @@ from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QCheckBox, QDialog, QGridLayout, QLabel, QMenu, QWidget
 
+from discopop_library.Cluster.connection import Connection
+from discopop_library.Cluster.project import RemoteProject
+from discopop_library.Cluster.settings import Cluster, ClusterError, cluster_directory
 from discopop_library.EmpiricalAutotuning import slurm
 from discopop_library.EmpiricalAutotuning.slurm_header import (
     FROM_DEFAULT,
@@ -30,11 +34,14 @@ from discopop_library.EmpiricalAutotuning.slurm_header import (
     job_file,
     load_header,
     project_header_directory,
+    read_header,
     required_options,
     save_header,
+    with_setup,
 )
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
 from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
+from discopop_library.ProjectManager.services import cluster_access
 from discopop_library.ProjectManager.services.jobs import WorkEvent, WorkFinished
 
 SOURCES = {
@@ -58,15 +65,29 @@ SNIPPETS: List[Tuple[str, str, str]] = [
     ("E-mail on failure", "#SBATCH --mail-type=", "FAIL"),
     ("Load a module", "module load ", "name"),
 ]
+CLUSTER_SOURCE = "The header of the cluster {name}, for all projects."
 PROGRAM = "<DiscoPoP builds and runs the candidates>"
 
 
 class SlurmHeaderDialog(QDialog):
     saved = Signal()
 
-    def __init__(self, project_dir: str, shared_builds: bool, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self, project_dir: str, shared_builds: bool, parent: Optional[QWidget] = None, cluster: Optional[Cluster] = None
+    ) -> None:
         super().__init__(parent)
         self._project_dir = project_dir
+        self._cluster = cluster
+        # where the project and the logs are, for the preview
+        self._root = os.path.dirname(os.path.dirname(os.path.abspath(project_dir)))
+        self._log = os.path.join(project_dir, "builds", "slurm", "log_%a.txt")
+        if cluster is not None:
+            try:
+                remote = RemoteProject(Connection(cluster), self._root)
+                self._root, self._log = remote.project, remote.exchange + "/<run>/log_%a.txt"
+            except ClusterError:  # not profiled yet
+                self._root = cluster.directory + "/<project>/project"
+                self._log = cluster.directory + "/<project>/exchange/<run>/log_%a.txt"
         self._shared_builds = shared_builds
         self.setWindowTitle("Header of the Slurm job files")
         self.resize(1150, 760)
@@ -144,7 +165,10 @@ class SlurmHeaderDialog(QDialog):
             self.save_as_default,
             tooltip="For all projects without a header of their own.",
         )
-        self.save_button = widgets.primary_button("Save for this project", self.save_for_project)
+        self.save_button = widgets.primary_button(
+            "Save for this project" if cluster is None else "Save for " + cluster.name, self.save_for_project
+        )
+        self.save_default_button.setVisible(cluster is None)
         self.close_button = widgets.create_button("Close", self.reject)
         for button in (self.insert_button, self.check_button, self.use_default_button, self.save_default_button):
             button.setAutoDefault(False)
@@ -182,7 +206,10 @@ class SlurmHeaderDialog(QDialog):
 
     def _load(self) -> None:
         try:
-            header, source = load_header(self._project_dir)
+            if self._cluster is None:
+                header, source = load_header(self._project_dir)
+            else:
+                header, source = read_header(self._directory()) or SlurmHeader(), FROM_PROJECT
             self._show_source(source)
         except (OSError, ValueError) as error:
             header = SlurmHeader()
@@ -193,7 +220,17 @@ class SlurmHeaderDialog(QDialog):
         self._baseline = self.header()
         self._changed()
 
+    def _directory(self) -> str:
+        """Where the header is saved, unless as the default."""
+        if self._cluster is not None:
+            return cluster_directory(self._cluster.name)
+        return project_header_directory(self._project_dir)
+
     def _show_source(self, source: str) -> None:
+        if self._cluster is not None:
+            self.source_label.setText(CLUSTER_SOURCE.format(name=self._cluster.name))
+            self.use_default_button.hide()
+            return
         self.source_label.setText(SOURCES[source])
         self.use_default_button.setVisible(source == FROM_PROJECT)
 
@@ -223,9 +260,11 @@ class SlurmHeaderDialog(QDialog):
 
     def _job_file(self, header: SlurmHeader, exclusive: bool, command: str = PROGRAM) -> Tuple[str, List[str]]:
         # as for a stage with 4 Slurm jobs
-        root = os.path.dirname(os.path.dirname(os.path.abspath(self._project_dir)))
-        log = os.path.join(self._project_dir, "builds", "slurm", "log_%a.txt")
-        file = job_file(header, exclusive, [], required_options(exclusive, 4, 4), root, log, command)
+        required = required_options(exclusive, 4, 4)
+        if self._cluster is not None:
+            header = with_setup(header, self._cluster.setup)
+        local = self._cluster is None
+        file = job_file(header, exclusive, [], required, self._root, self._log, command, expand_home=local)
         return file.text, file.notes + file.warnings
 
     # ── actions ──────────────────────────────────────────────────────────────
@@ -261,10 +300,15 @@ class SlurmHeaderDialog(QDialog):
             self.check_button.setEnabled(True)
             self.check_label.setText(event.result if event.error is None else event.error)
 
-        start_work(self, lambda _context: "\n".join(_answer(title, text) for title, text in files), show)
+        def ask(text: str) -> Tuple[bool, str]:
+            if self._cluster is None:
+                return slurm.check_job_file(text)
+            return cluster_access.check_job_file(self._cluster, text)
+
+        start_work(self, lambda _context: "\n".join(_answer(title, *ask(text)) for title, text in files), show)
 
     def save_for_project(self) -> None:
-        self.save(project_header_directory(self._project_dir))
+        self.save(self._directory())
 
     def save_as_default(self) -> None:
         self.save(default_header_directory())
@@ -277,7 +321,7 @@ class SlurmHeaderDialog(QDialog):
             return False
         self._baseline = self.header()
         self.saved.emit()
-        in_use = directory == project_header_directory(self._project_dir)
+        in_use = directory == self._directory()
         if not in_use and load_header(self._project_dir)[1] == FROM_PROJECT:
             self.source_label.setText("Saved as your default. This project keeps using its own header.")
         else:
@@ -310,9 +354,8 @@ class SlurmHeaderDialog(QDialog):
         if problems:
             dialogs.show_error(self, "The header cannot be saved", "\n".join(problems))
             return False
-        return self.save(project_header_directory(self._project_dir))
+        return self.save(self._directory())
 
 
-def _answer(title: str, text: str) -> str:
-    accepted, answer = slurm.check_job_file(text)
+def _answer(title: str, accepted: bool, answer: str) -> str:
     return title + (": accepted. " if accepted else ": refused. ") + answer

@@ -29,6 +29,7 @@ from discopop_library.Amdahl.regions import EXTRACT_COMMAND_HINT, load_regions, 
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
 from discopop_library.ProjectManager.plots import report_charts
 from discopop_library.ProjectManager.plots.data import ExecutionRecord, parse_execution_results
+from discopop_library.ProjectManager.reports.entries import execution_results_path
 
 logger = logging.getLogger("ProjectManager")
 
@@ -72,7 +73,7 @@ def best_rows(records: List[ExecutionRecord]) -> List[List[str]]:
 def generate_amdahl_report(arguments: ProjectManagerArguments, timestamp: str, allow_decode: bool = False) -> None:
     """The Amdahl pages. ``allow_decode``: a detection result without suggestion extents is decoded to get them
     (slow, memory hungry; only for a process of its own, as the command line, never in the GUI)."""
-    path = os.path.join(arguments.project_dir, "execution_results.json")
+    path = execution_results_path(arguments)
     if not os.path.exists(path):
         return
     with open(path, "r") as f:

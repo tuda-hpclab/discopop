@@ -11,6 +11,7 @@ import logging
 from logging import Logger
 import os
 import time
+from dataclasses import replace
 from typing import List, Optional, Tuple, cast
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
@@ -193,6 +194,14 @@ def run(arguments: AutotunerArguments) -> None:
         from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor
 
         executor = SlurmExecutor(arguments, get_unique_configuration_id)
+    elif arguments.executor == "cluster":
+        from discopop_library.Cluster.settings import load_cluster
+        from discopop_library.EmpiricalAutotuning.cluster_site import ClusterSite
+        from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor
+
+        cluster = load_cluster(arguments.cluster)
+        cluster = replace(cluster, cleanup=arguments.cluster_cleanup or cluster.cleanup)
+        executor = SlurmExecutor(arguments, get_unique_configuration_id, ClusterSite(arguments, cluster))
     else:
         executor = LocalExecutor(arguments, get_unique_configuration_id)
     try:
@@ -565,6 +574,10 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
         results_dict[arguments.configuration]["applied_suggestions"] = [
             str(s) for s in best_suggestion_configuration[0]
         ]
+        # where the times are from: a cluster, or (missing) this computer
+        results_dict[arguments.configuration].pop("machine", None)
+        if arguments.executor == "cluster":
+            results_dict[arguments.configuration]["machine"] = arguments.cluster
         results_dict[arguments.configuration]["speedup"] = round(speedup, 3)
         results_dict[arguments.configuration]["efficiency"] = round(parallel_efficiency, 3)
         results_dict[arguments.configuration]["time"] = cast(

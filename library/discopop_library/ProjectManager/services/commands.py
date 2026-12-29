@@ -72,7 +72,11 @@ def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optio
     if request.local_workers > 1:
         command += ["--local-workers", str(request.local_workers)]
     if request.slurm is not None:
-        command += ["--executor", "slurm"]
+        if request.slurm.cluster:
+            # the GUI has asked before
+            command += ["--executor", "cluster", "--cluster", request.slurm.cluster, "--confirm-transfer"]
+        else:
+            command += ["--executor", "slurm"]
         if request.slurm.jobs_per_package is None:
             command += ["--max-packages", str(request.slurm.max_packages)]
         else:

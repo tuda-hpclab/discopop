@@ -108,9 +108,10 @@ class JobArray:
             return False
 
 
-def submit_array(script: str, required: Sequence[Option], options: str) -> JobArray:
+def submit_array(script: str, required: Sequence[Option], options: str, header_place: str = "") -> JobArray:
     """Submit the job file ``script``. The ``options`` of the command line win over those in the file, and ``required``
-    over everything (they are in the file as well, but a variable like SBATCH_REQUEUE would win)."""
+    over everything (they are in the file as well, but a variable like SBATCH_REQUEUE would win). ``header_place`` is
+    where the user finds the header, if not in this computer's default."""
     command = ["sbatch", *shlex.split(options), "--parsable"]
     command += ["--" + option.name + ("" if option.value is None else "=" + option.value) for option in required]
     command.append(script)
@@ -133,9 +134,11 @@ def submit_array(script: str, required: Sequence[Option], options: str) -> JobAr
         "sbatch refused the job: "
         + problem
         + os.linesep
-        + "Account, partition and the like belong into the header of the job file: Autotuning > Execution in the GUI "
-        + "or "
-        + os.path.join(default_header_directory(), HEADER_FILE)
+        + "Account, partition and the like belong into the header of the job file: "
+        + (
+            header_place
+            or "Autotuning > Execution in the GUI or " + os.path.join(default_header_directory(), HEADER_FILE)
+        )
         + os.linesep
         + "Command: "
         + shlex.join(command)

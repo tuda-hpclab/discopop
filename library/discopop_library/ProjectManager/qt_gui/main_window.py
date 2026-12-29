@@ -41,6 +41,7 @@ from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManag
 from discopop_library.ProjectManager.qt_gui import dialogs, llm_dialogs, llm_logic, preferences, theme, widgets
 from discopop_library.ProjectManager.qt_gui.output_pane import OutputPane
 from discopop_library.ProjectManager.qt_gui.panel import Panel
+from discopop_library.ProjectManager.qt_gui.clusters_dialog import ClustersDialog
 from discopop_library.ProjectManager.qt_gui.mode_settings_dialog import ModeSettingsDialog
 from discopop_library.ProjectManager.qt_gui.prompt_settings_dialog import PromptSettingsDialog
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
@@ -230,7 +231,7 @@ class MainWindow(QMainWindow):
         self.pattern_detection_panel = PatternDetectionPanel(args, state, status, self)
         self.blocker_resolution_panel = BlockerResolutionPanel(args, state, status)
         self.patch_repair_panel = PatchRepairPanel(args, state, status)
-        self.autotuning_panel = AutotuningPanel(args, state, status, self)
+        self.autotuning_panel = AutotuningPanel(args, state, status, self, open_clusters=lambda: self.open_clusters())
         self.apply_panel = ApplyPanel(args, state, status, self)
         self.config_list = ConfigListPanel(
             args,
@@ -340,6 +341,11 @@ class MainWindow(QMainWindow):
         self.mode_settings_action.triggered.connect(lambda _checked=False: self.open_mode_settings())
         self.mode_settings_dialog: Optional[ModeSettingsDialog] = None
         self.settings_menu.addSeparator()
+        self.clusters_action = self.settings_menu.addAction("Clusters\u2026")
+        self.clusters_action.setToolTip("The clusters the autotuner can use via SSH")
+        self.clusters_action.triggered.connect(lambda _checked=False: self.open_clusters())
+        self.clusters_dialog: Optional[ClustersDialog] = None
+        self.settings_menu.addSeparator()
         self.updates_menu = self.updates.build_settings_menu(self.settings_menu)
         self.help_menu = self.menuBar().addMenu("&Help")
         self.version_action = self.help_menu.addAction("&Version")
@@ -358,6 +364,21 @@ class MainWindow(QMainWindow):
             self.mode_settings_dialog = dialog
             dialog.saved.connect(self.blocker_resolution_panel.reload_default_modes)
             dialog.finished.connect(lambda _result=0: setattr(self, "mode_settings_dialog", None))
+            dialog.finished.connect(dialog.deleteLater)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def open_clusters(self) -> ClustersDialog:
+        """Open (or raise) the settings of the clusters; a change shows in the Autotuning stage at once."""
+        dialog = self.clusters_dialog
+        if dialog is None:
+            panel = self.autotuning_panel
+            dialog = ClustersDialog(self.arguments.project_dir, lambda: panel.cluster_in_use, self)
+            self.clusters_dialog = dialog
+            dialog.saved.connect(panel.execution_section.reload_clusters)
+            dialog.finished.connect(lambda _result=0: setattr(self, "clusters_dialog", None))
             dialog.finished.connect(dialog.deleteLater)
         dialog.show()
         dialog.raise_()

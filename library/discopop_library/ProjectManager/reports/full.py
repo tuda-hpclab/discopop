@@ -40,6 +40,8 @@ def generate_full_report(arguments: ProjectManagerArguments, allow_decode: bool 
 
     settings_text = ""
     settings_text += "Project path: " + "\n    ".join(textwrap.wrap(arguments.project_root, width=70))
+    if arguments.report_cluster:
+        settings_text += "\nTimes of the cluster: " + arguments.report_cluster
 
     text_obj = settings_page.text(0.05, 0.75, settings_text, transform=settings_page.transFigure, ha="left")  # type: ignore
     text_obj.set_fontsize("small")

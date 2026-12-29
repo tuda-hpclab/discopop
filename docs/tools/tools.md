@@ -75,6 +75,7 @@ The [project manager](Project_manager.md) and the [GUI](GUI.md) store how your p
 | `discopop_patch_repair` | Repair patches that do not compile, using an LLM agent | [Patch repair](Patch_repair.md) |
 | `discopop_blocker_resolution` | Let an LLM agent check loops that are almost parallelizable | [Blocker resolution](Blocker_resolution.md) |
 | `discopop_auto_tuner` | Measure and select the best combination of suggestions | [Empirical autotuner](Autotuner.md) |
+| `discopop_cluster` | Describe, log in on and check the clusters the autotuner can use via SSH | [Empirical autotuner](Autotuner.md#cluster-via-ssh) |
 | `discopop_mcp_server` | MCP server for LLM agents | [MCP server](MCP_server.md) |
 | `discopop_optimizer` | Select suggestions using a performance model (experimental) | [Optimizer](Optimizer.md) |
 

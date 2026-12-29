@@ -39,17 +39,20 @@ from discopop_library.ProjectManager.plots.data import parse_progress_jsonl, spl
 from discopop_library.ProjectManager.plots.hotspot_data import hotspots_available_for_explorer
 from discopop_library.ProjectManager.plots.stage_graph import STAGE_EVENTS, StageGraphModel
 from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, widgets
-from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
+from discopop_library.ProjectManager.qt_gui.cluster_connection import log_in
+from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter, start_work
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_AUTOTUNING, TAB_PATTERN_DETECTION, TAB_PROFILING
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
-from discopop_library.ProjectManager.qt_gui.execution_section import ExecutionSection
+from discopop_library.ProjectManager.qt_gui.execution_section import CLUSTER, ExecutionSection
 from discopop_library.ProjectManager.qt_gui.stage_graph_view import StageGraphView
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_browser import open_suggestion_browser
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
+from discopop_library.ProjectManager.services import cluster_access
 from discopop_library.ProjectManager.services.autotuner_results import (
     autotuner_results_exist,
     read_autotuner_applied_suggestions,
+    read_autotuner_machine,
 )
 from discopop_library.ProjectManager.services.commands import autotuner_command
 from discopop_library.ProjectManager.services.configurations import list_configurations
@@ -61,6 +64,8 @@ from discopop_library.ProjectManager.services.jobs import (
     JobOutput,
     JobRunner,
     JobSpec,
+    WorkEvent,
+    WorkFinished,
 )
 from discopop_library.ProjectManager.services.patches import sort_suggestion_ids
 from discopop_library.ProjectManager.services.project_state import (
@@ -150,10 +155,17 @@ class AutotuningPanel(Panel):
         status: StatusLine,
         tabs: TabHost,
         parent: Optional[QWidget] = None,
+        open_clusters: Callable[[], object] = lambda: None,
     ) -> None:
+        """``open_clusters`` shows *Settings > Clusters*."""
         super().__init__(arguments, project_state, status, parent)
         self._tabs = tabs
+        self._open_clusters = open_clusters
         self.running = False
+        # a run on a cluster is about to start: login, first transfer
+        self._preparing = False
+        # the cluster the present run uses
+        self._running_on = ""
         self._job: Optional[JobRunner] = None
         self._reported_not_applied = 0
         self.progress_model = ProgressModel()
@@ -200,7 +212,7 @@ class AutotuningPanel(Panel):
         options = QWidget()
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
-        self.execution_section = ExecutionSection(self.arguments.project_dir)
+        self.execution_section = ExecutionSection(self.arguments.project_dir, open_clusters=self._open_clusters)
         self.execution_section.changed.connect(self._update_algorithm_hint)
         options_layout.addWidget(self._build_settings())
         options_layout.addWidget(self.execution_section)
@@ -384,6 +396,11 @@ class AutotuningPanel(Panel):
         plot_tab = QWidget()
         plot_layout = QVBoxLayout(plot_tab)
         plot_layout.addLayout(tiles)
+        self.connection_banner = widgets.WarningBanner()
+        self.login_button = widgets.primary_button("Log in", self._log_in_again)
+        self.connection_banner.add_action(self.login_button)
+        self.connection_banner.hide()
+        plot_layout.addWidget(self.connection_banner)
         plot_layout.addWidget(self.warning_label)
         self.stage_view = StageGraphView()
         self.views = QTabWidget()
@@ -476,7 +493,7 @@ class AutotuningPanel(Panel):
         self.goto_profiling_button.setVisible(missing == MISSING_PROFILING_DATA)
         self.goto_pattern_detection_button.setVisible(missing == MISSING_SUGGESTIONS)
         # a running tuning keeps showing Stop and Run unavailable; _on_complete decides again at its end
-        self.run_button.setEnabled(missing is None and not self.running)
+        self.run_button.setEnabled(missing is None and not self.running and not self._preparing)
         self.run_button.setToolTip("" if missing is None else PREREQUISITE_TEXTS[missing][0])
         self._tabs.set_tab_enabled(TAB_AUTOTUNING, True, "")
 
@@ -491,18 +508,23 @@ class AutotuningPanel(Panel):
             return  # the chip shows the run
         autotuner_executed = autotuner_results_exist(self.arguments.dot_dp)
         suggested_ids: List[str] = []
+        machine = ""
         if autotuner_executed:
             config_key = self.project_state.current_config or ""
             suggested_ids = sort_suggestion_ids(read_autotuner_applied_suggestions(self.arguments.dot_dp, config_key))
+            machine = read_autotuner_machine(self.arguments.dot_dp, config_key)
 
         # what the box "Selected Suggestion IDs" showed: the combination the last run chose
         chip = self.header.chip
         if suggested_ids:
             joined = ", ".join(suggested_ids)
+            # another machine may prefer another combination
+            measured = " (measured on " + machine + ")" if machine else ""
             if len(suggested_ids) > _MAX_CHIP_IDS:
-                chip.set_status(widgets.CHIP_OK, f"Best combination: {len(suggested_ids)} suggestions", joined)
+                text = f"Best combination: {len(suggested_ids)} suggestions{measured}"
+                chip.set_status(widgets.CHIP_OK, text, joined)
             else:
-                chip.set_status(widgets.CHIP_OK, "Best combination: " + joined, joined)
+                chip.set_status(widgets.CHIP_OK, "Best combination: " + joined + measured, joined)
         elif autotuner_executed:
             chip.set_status(widgets.CHIP_IDLE, "No suggestions selected")
         else:
@@ -512,6 +534,9 @@ class AutotuningPanel(Panel):
 
     def _on_progress(self, event: Dict[str, Any]) -> None:
         """Ingest one progress event and refresh the stage graph and the live plot."""
+        if event.get("event") == "connection":
+            self._show_connection(str(event.get("cluster", "")), bool(event.get("connected")))
+            return
         self.stage_view.ingest(event)
         if event.get("event") in STAGE_EVENTS:
             return  # nothing in the plot changes, and drawing it is slow
@@ -520,6 +545,24 @@ class AutotuningPanel(Panel):
         self._announce_not_applied(event)
         self._redraw_plot()
         self._update_tiles()
+
+    def _show_connection(self, cluster: str, connected: bool) -> None:
+        """The search pauses while the connection to its cluster is lost, until there is a new login."""
+        self.connection_banner.set_message(
+            "Connection to " + cluster + " lost",
+            "The search pauses until you log in again. Submitted Slurm jobs go on, and their results are kept. The "
+            "states below are the last known.",
+        )
+        self.connection_banner.setVisible(not connected)
+        if connected:
+            self.header.chip.set_status(widgets.CHIP_BUSY, "Tuning on " + cluster + "\u2026")
+        else:
+            self.header.chip.set_status(widgets.CHIP_WARN, "Connection lost")
+
+    def _log_in_again(self) -> None:
+        self.login_button.setEnabled(False)
+        # the tuner notices the login and says so
+        log_in(self, self._running_on, lambda _connected: self.login_button.setEnabled(True))
 
     def _announce_not_applied(self, event: Dict[str, Any]) -> None:
         """Echo a not-applied measurement to the console as it happens.
@@ -598,7 +641,7 @@ class AutotuningPanel(Panel):
     # ── running ──────────────────────────────────────────────────────────────
 
     def run(self) -> None:
-        if self.running:
+        if self.running or self._preparing:
             dialogs.show_error(self, "Already Running", "Autotuning is already running.")
             return
         if not self.project_state.current_config:
@@ -608,7 +651,51 @@ class AutotuningPanel(Panel):
         if missing is not None:
             dialogs.show_error(self, "Prerequisites Not Met", "\n\n".join(PREREQUISITE_TEXTS[missing]))
             return
+        if self.execution_section.place != CLUSTER:
+            self._start(self._snapshot_request())
+        elif not self.execution_section.cluster:
+            dialogs.show_error(self, "No Cluster Selected", "Set up a cluster in the card Execution first.")
+        elif self.threads.value() == widgets.THREAD_AUTO:
+            text = "Enter the number of threads: the nodes of the cluster differ from this computer."
+            dialogs.show_error(self, "Number of Threads", text)
+        else:
+            self._prepare(self._snapshot_request(), self.execution_section.cluster)
 
+    def _prepare(self, request: AutotunerRequest, cluster: str) -> None:
+        """Log in on the cluster, and ask before the project is transferred for the first time."""
+        self._preparing = True
+        self.run_button.setEnabled(False)
+        self.status.set("Connecting to " + cluster + "...", widgets.STATUS_BUSY)
+        project = os.path.dirname(os.path.abspath(self.arguments.dot_dp))
+
+        def end(start: bool) -> None:
+            self._preparing = False
+            self.execution_section.connection.refresh()
+            self.update_tab_state()
+            if start:
+                self._start(request)
+            else:
+                self.status.set("Autotuning was not started", widgets.STATUS_IDLE, reset_ms=3000)
+
+        def ask(event: WorkEvent) -> None:
+            if not isinstance(event, WorkFinished):
+                return
+            if event.error is not None:
+                dialogs.show_error(self, "Cluster " + cluster, event.error)
+                end(False)
+                return
+            title = "Transfer the project to " + cluster + "?"
+            end(event.result is None or dialogs.ask_yes_no(self, title, event.result))
+
+        def logged_in(connected: bool) -> None:
+            if connected:
+                start_work(self, lambda _context: cluster_access.first_transfer(cluster, project), ask)
+            else:
+                end(False)
+
+        log_in(self, cluster, logged_in)
+
+    def _start(self, request: AutotunerRequest) -> None:
         self.running = True
         self.run_button.set_running(True)
         self.set_busy(True)
@@ -626,8 +713,7 @@ class AutotuningPanel(Panel):
         self._redraw_plot()
         self._update_tiles()
 
-        # the job's thread must not read the widgets
-        request = self._snapshot_request()
+        self._running_on = request.slurm.cluster if request.slurm is not None else ""
         dot_discopop = self.arguments.dot_dp
         self.console.append_text("Starting autotuning...\n")
         self._announce_request(request)
@@ -747,7 +833,8 @@ class AutotuningPanel(Panel):
             output(f"  Time budget: {budget}\n")
             output(f"  Correctness on: {request.correctness_config or request.configuration}\n")
         if request.slurm is not None:
-            output(f"  Run on: Slurm cluster (job file header: {self.execution_section.header_label.text()})\n")
+            place = request.slurm.cluster or "Slurm"
+            output(f"  Run on: {place} (job file header: {self.execution_section.header_label.text()})\n")
         output(f"  Log Level: {request.log_level}\n\n")
 
         if request.mode == EVALUATE_MODE:
@@ -763,8 +850,15 @@ class AutotuningPanel(Panel):
             )
         output("Running autotuner...\n\n")
 
+    @property
+    def cluster_in_use(self) -> str:
+        """The cluster a search is running on; empty: none."""
+        return self._running_on
+
     def _on_complete(self, error: bool = False, stopped: bool = False) -> None:
         self.running = False
+        self._running_on = ""
+        self.connection_banner.hide()
 
         # progress.jsonl is the authoritative record of the finished run: rebuild the plot from it, so the final view
         # is complete even if a live event was lost

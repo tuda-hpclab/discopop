@@ -149,6 +149,22 @@ def no_slurm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_clusters(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> List[str]:
+    """The clusters of the user are not touched, and ssh is never started: there is no connection until a login, which
+    succeeds. Returns the names of the clusters with a connection."""
+    from discopop_library.Cluster import settings
+    from discopop_library.ProjectManager.services import cluster_access
+
+    connected: List[str] = []
+    monkeypatch.setattr(settings, "clusters_directory", lambda: str(tmp_path / "clusters_of_the_user"))
+    monkeypatch.setattr(cluster_access, "is_connected", lambda name: name in connected)
+    monkeypatch.setattr(cluster_access, "log_in", connected.append)
+    monkeypatch.setattr(cluster_access, "log_out", connected.remove)
+    monkeypatch.setattr(cluster_access, "first_transfer", lambda name, project: None)
+    return connected
+
+
+@pytest.fixture(autouse=True)
 def delete_leftover_widgets(qapp: QApplication) -> Iterator[None]:
     """Delete the windows a test left behind, while the application still exists.
 

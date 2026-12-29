@@ -38,6 +38,7 @@ from discopop_library.ProjectManager.services.hotspot_session import forget_buil
 from discopop_library.ProjectManager.services.patch_repair_view import load_results as load_patch_repair_results
 from discopop_library.ProjectManager.services.patches import applied_suggestions, count_patches, has_patches
 from discopop_library.ProjectManager.services import blocker_resolution_view
+from discopop_library.ProjectManager.services.reports import measured_clusters, results_path
 
 # The keys of the stages; they equal the names of the tabs of the main window (qt_gui/tabs.py re-exports them).
 STAGE_SETUP = "Setup"
@@ -90,23 +91,23 @@ def autotuning_ready(dot_dp: str) -> bool:
     return autotuning_missing(dot_dp) is None
 
 
-# the count of the last execution_results.json read, by (path, size, mtime_ns): the file holds the output of every
-# run and can be tens of megabytes, the sidebar asks after every burst of events
-_execution_result_counts: Dict[Tuple[str, int, int], int] = {}
+# (size, mtime_ns) and count of every execution_results.json read, by path: the file holds the output of every run and
+# can be tens of megabytes, the sidebar asks after every burst of events
+_execution_result_counts: Dict[str, Tuple[Tuple[int, int], int]] = {}
 
 
-def count_execution_results(project_dir: str) -> int:
+def count_execution_results(project_dir: str, machine: str = "") -> int:
     """The number of recorded runs in ``execution_results.json`` (configuration -> script -> settings -> runs)."""
-    path = os.path.abspath(os.path.join(project_dir, "execution_results.json"))
+    path = os.path.abspath(results_path(project_dir, machine))
     try:
         stat = os.stat(path)
     except OSError:
         return 0
-    key = (path, stat.st_size, stat.st_mtime_ns)
-    if key not in _execution_result_counts:
-        _execution_result_counts.clear()
-        _execution_result_counts[key] = _count_execution_results(path)
-    return _execution_result_counts[key]
+    state = (stat.st_size, stat.st_mtime_ns)
+    known = _execution_result_counts.get(path)
+    if known is None or known[0] != state:
+        known = _execution_result_counts[path] = (state, _count_execution_results(path))
+    return known[1]
 
 
 def _count_execution_results(path: str) -> int:
@@ -364,6 +365,8 @@ def _apply_status(arguments: ProjectManagerArguments) -> StageStatus:
 def stage_statuses(arguments: ProjectManagerArguments, config: Optional[str]) -> Dict[str, StageStatus]:
     """The status of every stage of the workflow, by stage key; cheap enough to call after every project event."""
     runs = count_execution_results(arguments.project_dir)
+    clusters = measured_clusters(arguments.project_dir)
+    reported = runs + sum(count_execution_results(arguments.project_dir, name) for name in clusters)
     return {
         STAGE_SETUP: _setup_status(arguments),
         STAGE_EDITOR: _editor_status(arguments, config),
@@ -376,7 +379,9 @@ def stage_statuses(arguments: ProjectManagerArguments, config: Optional[str]) ->
         STAGE_PATCH_REPAIR: _patch_repair_status(arguments),
         STAGE_AUTOTUNING: _autotuning_status(arguments),
         STAGE_APPLY: _apply_status(arguments),
-        STAGE_REPORT: StageStatus(StageState.DONE if runs else StageState.NOT_RUN, _plural(runs, "execution result")),
+        STAGE_REPORT: StageStatus(
+            StageState.DONE if reported else StageState.NOT_RUN, _plural(reported, "execution result")
+        ),
     }
 
 
