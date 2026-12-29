@@ -308,7 +308,7 @@ def canonicalize_delta(original: PatchSet, replacements: Dict[int, str]) -> Opti
         for file_id, path in copies.items():
             with open(path, "r", newline="") as f:
                 modified_code[file_id] = f.read()
-        diffs = get_diffs_from_modified_code(dict(targets), modified_code, _diff_arguments())
+        diffs = _derive_diffs(dict(targets), modified_code, workspace)
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
@@ -414,7 +414,7 @@ def canonicalize(patch_set: PatchSet) -> PatchSet:
 
         # The generator's own diffing, so a repaired patch is indistinguishable in form
         # from a generated one.
-        diffs = get_diffs_from_modified_code(file_mapping, modified_code, _diff_arguments())
+        diffs = _derive_diffs(file_mapping, modified_code, workspace)
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
@@ -422,6 +422,15 @@ def canonicalize(patch_set: PatchSet) -> PatchSet:
     for file_id, entry in sorted(patch_set.entries.items()):
         canonical.entries[file_id] = PatchEntry(file_id=file_id, text=diffs.get(file_id, ""), target=entry.target)
     return canonical.without_empty()
+
+
+def _derive_diffs(targets: Dict[int, Path], modified_code: Dict[int, str], workspace: str) -> Dict[int, str]:
+    """The patch generator's diffs, without its temporary file next to the original.
+
+    That file has a fixed name: suggestions of the same source file repaired at the same
+    time would read each other's code, and a build copying the project could trip over it.
+    """
+    return get_diffs_from_modified_code(targets, modified_code, _diff_arguments(), Path(workspace) / "modified")
 
 
 def _diff_arguments() -> PatchGeneratorArguments:

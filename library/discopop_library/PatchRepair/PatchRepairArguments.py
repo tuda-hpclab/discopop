@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from discopop_library.ArgumentClasses.GeneralArguments import GeneralArguments
+from discopop_library.PatchRepair.workers import DEFAULT_AGENT_JOBS
 from discopop_library.ProjectManager.configurations.compile_script import resolve_compile_script_path
 
 logger = logging.getLogger("PatchRepairArguments")
@@ -59,6 +60,10 @@ class PatchRepairArguments(GeneralArguments):
     agent_error_retries: int = 2
     # Stop after this many repaired suggestions. 0 disables the limit.
     max_repairs: int = 0
+
+    # Suggestions repaired at the same time, each with one agent at a time. 0: all. The
+    # builds that verify their candidates still run one after another.
+    agent_jobs: int = DEFAULT_AGENT_JOBS
 
     # -- agent -------------------------------------------------------------------
     # A stored connection from the LLM configuration, or None to use the only one
@@ -128,6 +133,7 @@ class PatchRepairArguments(GeneralArguments):
             (self.prompts, "--prompts"),
             (self.retries, "--retries"),
             (self.agent_error_retries, "--agent-error-retries"),
+            (self.agent_jobs, "--agent-jobs"),
         ):
             if value < 0:
                 raise ValueError(name + " must not be negative.")

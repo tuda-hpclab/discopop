@@ -15,6 +15,7 @@ from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TY
 from discopop_library.PatchRepair.llm_backends import available_backends
 from discopop_library.PatchRepair.llm_config import CONFIG_ENV_VAR, CONFIG_FILE_NAME
 from discopop_library.PatchRepair.repair import run
+from discopop_library.PatchRepair.workers import DEFAULT_AGENT_JOBS
 
 
 def parse_args() -> PatchRepairArguments:
@@ -52,6 +53,11 @@ def parse_args() -> PatchRepairArguments:
     "response within --agent-timeout). Such a call costs no tokens and gives the model no chance, so it is repeated in "
     "place instead of consuming a prompt or a retry. Once this allowance is used up the suggestion is recorded as "
     "'agent_unreachable' rather than as a failed repair. Default: 2")
+
+    parser.add_argument("--agent-jobs", dest="agent_jobs", type=int, default=DEFAULT_AGENT_JOBS, help="Repair this "
+    "many suggestions at the same time, each with one agent at a time (0: all, 1: one after another). The builds that "
+    "verify the answers still run one after another. More agents finish sooner, but reach the rate limits of the model "
+    "sooner. Default: " + str(DEFAULT_AGENT_JOBS))
 
     parser.add_argument("--connection", default=None, help="Name of a connection from the LLM configuration (which "
     "model, through which backend). Default: the only connection defined, or an implicit one through the first "
@@ -100,6 +106,7 @@ def parse_args() -> PatchRepairArguments:
             max_attempts=arguments.max_attempts,
             max_repairs=arguments.max_repairs,
             agent_error_retries=arguments.agent_error_retries,
+            agent_jobs=arguments.agent_jobs,
             connection=arguments.connection,
             backend=arguments.backend,
             model=arguments.model,

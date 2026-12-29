@@ -87,6 +87,7 @@ def stubbed(monkeypatch: pytest.MonkeyPatch) -> Any:
         arguments = _arguments(**argument_overrides)
         recorder = _Recorder(script)
         monkeypatch.setattr(repair_loop, "_one_turn", recorder.turn)
+        monkeypatch.setattr(repair_loop, "AGENT_ERROR_DELAY", 0.0)
         monkeypatch.setattr(repair_loop, "_attempt_dir", lambda *a, **k: "")
         monkeypatch.setattr(repair_loop, "_session_after", lambda *a, **k: "session")
         monkeypatch.setattr(repair_loop, "render_retry", lambda *a, **k: "retry")

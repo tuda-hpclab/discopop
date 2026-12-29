@@ -59,6 +59,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 import uuid
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -151,6 +152,57 @@ def resolve_binary(env_var: str, configured: Any, default: str) -> str:
     return text or default
 
 
+# How often a call that can be cancelled looks whether it was.
+CANCEL_POLL_SECONDS = 0.2
+
+
+class Cancelled(Exception):
+    """The caller gave up on a running call; the agent was stopped."""
+
+
+def _run_process(
+    argv: Sequence[str],
+    cwd: str,
+    env: Dict[str, str],
+    timeout: Optional[float],
+    cancel: Optional[threading.Event],
+) -> "subprocess.CompletedProcess[str]":
+    """``subprocess.run`` with captured text output, which also ends when ``cancel`` is set (:class:`Cancelled`).
+
+    An agent running in a worker thread does not see the KeyboardInterrupt of the main thread, so it has to be told.
+    Nobody is there to type: a prompt for input must fail, not block forever, hence no stdin.
+    """
+    if cancel is None:
+        return subprocess.run(
+            argv, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=timeout
+        )
+    deadline = None if timeout is None else time.monotonic() + timeout
+    with subprocess.Popen(
+        argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, env=env
+    ) as process:
+        try:
+            while True:
+                if cancel.is_set():
+                    raise Cancelled()
+                wait = CANCEL_POLL_SECONDS
+                if deadline is not None:
+                    wait = min(wait, max(deadline - time.monotonic(), 0.0))
+                try:
+                    stdout, stderr = process.communicate(timeout=wait)
+                    return subprocess.CompletedProcess(list(argv), process.returncode, stdout, stderr)
+                except subprocess.TimeoutExpired as expired:
+                    # communicate keeps what it read so far, and can be called again
+                    if deadline is not None and time.monotonic() >= deadline:
+                        # not communicate() again: it would wait for every process the agent started that
+                        # still holds the pipes, not only for the agent
+                        raise subprocess.TimeoutExpired(
+                            list(argv), timeout or 0.0, output=expired.output, stderr=expired.stderr
+                        )
+        except BaseException:
+            process.kill()
+            raise
+
+
 # ---- the outcome of one invocation -------------------------------------------
 
 
@@ -208,6 +260,7 @@ def run_agent(
     env: Optional[Dict[str, str]] = None,
     session: Optional[str] = None,
     new_session: Optional[str] = None,
+    cancel: Optional[threading.Event] = None,
 ) -> Invocation:
     """Invoke ``backend`` once and record everything about it.
 
@@ -219,7 +272,8 @@ def run_agent(
 
     Never raises for a failed invocation: the outcome, including a timeout, is reported
     in the result, because a failed attempt is data the run reports rather than an error
-    that aborts it.
+    that aborts it. The one exception is :class:`Cancelled`: once ``cancel`` is set, the agent
+    is stopped and there is no outcome.
     """
     new_session = None if session else new_session
     argv = [str(a) for a in backend.build_argv(profile, prompt, cwd, session=session, new_session=new_session)]
@@ -247,16 +301,7 @@ def run_agent(
     logger.debug("Command: " + " ".join(shown) + "; cwd " + str(cwd) + "; timeout " + str(effective_timeout or "none"))
     started = time.time()
     try:
-        completed = subprocess.run(
-            argv,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            # Nobody is there to type: a prompt for input must fail, not block forever.
-            stdin=subprocess.DEVNULL,
-            env=process_env,
-            timeout=effective_timeout,
-        )
+        completed = _run_process(argv, cwd, process_env, effective_timeout, cancel)
         result.returncode = completed.returncode
         result.raw = completed.stdout or ""
         result.stderr = completed.stderr or ""

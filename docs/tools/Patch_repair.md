@@ -55,12 +55,17 @@ Once the allowance is used up the suggestion is recorded as `agent_unreachable` 
 
 The prompt ladder goes from terse to increasingly explicit: the patch and the diagnostics; then the source with line numbers; then DiscoPoP's own findings for the region (its shared, private, firstprivate and reduction variables), which is usually exactly what a missing-clause error needs.
 
+## Parallel agents
+A repair waits for the model most of the time, so several suggestions are repaired at the same time (`--agent-jobs`, 4 by default). The calls for one suggestion stay in order. The builds that verify the answers run one after another, because the candidate, the results of the build and the compiler's output are in files that all builds share; a project that builds slowly therefore gains less. What an agent is asked and how many calls are made does not change, but the calls are spent in less time, so a run reaches the rate limits of the model sooner. A call without an answer is repeated after 5 seconds, the next one after 10.
+
+If the run is stopped, the running agents and the running build are stopped and their suggestions get no result; `patch_generator/` keeps exactly the repairs `results.json` lists.
+
 ## Controlling the cost
 Every repair costs agent tokens and at least one build, so the default is deliberately narrow:
 
 - `--hotspot-types` defaults to `yes,maybe`. A suggestion classified `NO` contributes negligibly to the runtime, so repairing it spends effort on code that will never be worth parallelizing. Where no hotspot information exists every suggestion counts as `YES` and nothing is skipped.
 - `-s/--suggestions` restricts the run to explicit ids, overriding the hotspot filter. The compile checks build exactly the considered ids, whatever their hotspot type, including suggestions the hotspot loader could not classify.
-- `--max-repairs` stops after a given number of successful repairs.
+- `--max-repairs` stops after a given number of successful repairs. It holds exactly, also with several agents: those still working on another suggestion are stopped, and their suggestions get no result.
 - `--dry-run` performs the whole pipeline but leaves `patch_generator/` as it found it. Note that a candidate is still *built* to check it, so a patch file is written and put back; the run ends with the file exactly as it started.
 
 ## When a repair is accepted
@@ -126,6 +131,7 @@ Run the tool from inside `.discopop`, or pass `--dot-dp-path`.
 | `--max-attempts` | `6` | Hard ceiling on agent calls per suggestion. |
 | `--max-repairs` | `0` | Stop after this many repaired suggestions. `0` disables the limit. |
 | `--agent-error-retries` | `2` | Extra calls when a call produces no answer. |
+| `--agent-jobs` | `4` | Repair this many suggestions at the same time (see [Parallel agents](#parallel-agents)); `0`: all, `1`: one after another. |
 | `--connection` | the only one defined | Name of a connection of the LLM configuration. Required when several are defined, unless `--backend` is given. |
 | `--backend` | from the connection | Agent backend: `opencode` or `claude`. |
 | `--model` | from the connection | Backend-specific model id. |
