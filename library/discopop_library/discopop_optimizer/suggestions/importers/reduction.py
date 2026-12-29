@@ -25,6 +25,7 @@ from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
 from discopop_library.discopop_optimizer.classes.system.devices.CPU import CPU
 from discopop_library.discopop_optimizer.classes.system.devices.GPU import GPU
+from discopop_library.discopop_optimizer.suggestions.importers.matching import is_pattern_of_loop
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
 
 suggestion_device_types = [CPU, GPU]
@@ -45,7 +46,9 @@ def import_suggestion(
 
     for node in buffer:
         introduced_options: Set[int] = set()
-        if suggestion.node_id == data_at(graph, node).cu_id and type(data_at(graph, node)) is Loop:
+        if type(data_at(graph, node)) is Loop and is_pattern_of_loop(
+            environment.detection_result.pet, data_at(graph, node).cu_id, suggestion.node_id
+        ):
             # save node in introduced_options to mark as mutually exclusive
             introduced_options.add(node)
             environment.pattern_id_to_decisions_dict[suggestion.pattern_id] = [node]
