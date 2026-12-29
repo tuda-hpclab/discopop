@@ -32,6 +32,8 @@ dependencies = [
     # the Project Manager GUI's hotspot tab identifies code regions with the
     # region-key helpers that live next to the instrumentation pass writing them
     "discopop-hotspot-detection>=0.0.1",
+    # the optimizer measures the start-up delays of parallel loops with it
+    "discopop-microbenchmark>=0.1.0a1",
     "extrap",
     "filelock",
     # version 5 is typed, which mypy reports errors for, and is not tested with existing .discopop data yet
