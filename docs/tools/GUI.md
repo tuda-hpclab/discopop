@@ -237,24 +237,27 @@ The right side shows *Results* (one row per suggestion) and *Patch*, the patch o
 ![A run that repairs several suggestions at the same time: the chip counts the finished ones](../assets/screenshots/gui_patch_repair_running.svg)
 
 ## Autotuning
-The stage finds a fast combination of suggestions for the selected configuration. **Predict and Measure** does this in two quick steps:
+The stage finds a fast combination of suggestions for the selected configuration.
 
-1. **Predict**: the [optimizer](Optimizer.md) selects the most beneficial do-all and reduction loops from the hotspot data. *Rated loops* lists them with their predicted saving, a share of the sequential time which ranks the loops, and why a loop was not selected. The step needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
-2. **Measure**: the autotuner compares exactly this selection with the sequential program. *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. The results are only checked if a configuration has a `validate.sh`. Every program runs at least three times. The result of an earlier search is kept if it was faster.
+**Predict Selection** lets the [optimizer](Optimizer.md) select the most beneficial do-all and reduction loops from the hotspot data; nothing is executed. The tab *Results* shows the predicted saving per loop, a share of the sequential time which ranks the loops, and *Rated Loops* lists all of them with the reason why a loop was not selected. The prediction needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the validation, also if the validation runs on a cluster.
 
-**Apply Selection** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not measured or is not faster, and is not available if the selection is invalid. A change of the sources, the suggestions or the hotspot data afterwards marks the selection as out of date.
+Then there are three ways to go on; the recommended one is highlighted:
 
-If no good selection was found (nothing to select, wrong results, a failing build, or less than 2 % faster over all measured inputs), the stage says so and offers **Continue with Autotuning**. It never starts the search by itself.
+- **Apply Selection** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not validated or is not faster, and is not available if the results are wrong.
+- **Validate Using Measurement** compares exactly this selection with the sequential program and adds the measured speedup to the chart. *Also validate the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. The output is only checked if a configuration has a `validate.sh`. Every program runs at least three times. The result of an earlier search is kept if it was faster.
+- **Continue with Autotuning** searches for a better combination, see below. The stage recommends it if no good selection was found (nothing to select, wrong results, a failing build, or less than 2 % faster over all validated inputs), but never starts the search by itself.
 
-**Run settings** at the top say where and how programs are measured, for the two steps and the search alike. The line shows the present settings (e.g. *this computer, 4 threads, 3 runs per program*); a click opens them:
+A change of the sources, the suggestions or the hotspot data afterwards marks the selection as out of date.
+
+**Change…** resp. **Show Settings** opens the settings of the measurements, which the validation and the search share:
 
 | Card | Setting |
 |---|---|
 | Execution | *Run on*: this computer, or a Slurm cluster, where the candidates run as Slurm jobs, several at a time. The cluster can only be selected if Slurm is accessible from this computer (its tooltip says what is missing), a hint says when it was found. For this computer: *Parallel builds*, how many candidates are built at the same time (algorithms `0` and `3`; see [Parallel builds](Autotuner.md#parallel-builds)). For the cluster: how a stage is divided into Slurm jobs (their number, or the candidates per job), the [header of the job files](Autotuner.md#header-of-the-job-files) (account, partition, time limit, modules; **Edit…** shows a preview of the job files and can ask Slurm whether it accepts them), and whether candidates are built on shared nodes, so that only the runs reserve whole nodes; see [Slurm](Autotuner.md#slurm). The selection is kept for the next start |
-| Measurement | `Threads`: `OMP_NUM_THREADS` of the measurements (`auto` = CPU count / 2). `Repetitions`: runs per candidate (default 1; a predicted selection is compared with at least 3). |
+| Measurement | `Threads`: `OMP_NUM_THREADS` of the measurements (`auto` = CPU count / 2). `Repetitions`: runs per candidate (default 1; a predicted selection is validated with at least 3). |
 
 ### Searching with the autotuner
-**Continue with Autotuning** shows the settings and charts of [`discopop_auto_tuner`](Autotuner.md), which searches for the fastest combination by measuring many of them; **Run Autotuning** starts it. **Back to Prediction** returns to the two steps.
+**Continue with Autotuning** shows the settings and charts of [`discopop_auto_tuner`](Autotuner.md), which searches for the fastest combination by measuring many of them; **Run Autotuning** starts it. **Hide Autotuning** hides them again.
 
 ![Autotuning stage with the live plot](../assets/screenshots/gui_autotuning.svg)
 

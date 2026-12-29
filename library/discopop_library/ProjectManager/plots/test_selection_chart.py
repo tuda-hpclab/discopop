@@ -1,0 +1,44 @@
+# This file is part of the DiscoPoP software (http://www.discopop.tu-darmstadt.de)
+#
+# Copyright (c) 2020, Technische Universitaet Darmstadt, Germany
+#
+# This software may be modified and distributed under the terms of
+# the 3-Clause BSD License.  See the LICENSE file in the package base
+# directory for details.
+
+from typing import Any, List
+
+from matplotlib.figure import Figure
+
+from discopop_library.ProjectManager.plots import selection_chart
+from discopop_library.ProjectManager.services.optimizer_selection import RatedLoop, Selection, SelectionMeasurement
+
+
+def _texts(axes: Any) -> List[str]:
+    return [text.get_text() for text in axes.texts]
+
+
+def test_the_selected_loops_come_first_and_the_rest_is_cut() -> None:
+    loops = [RatedLoop(str(i), f"a.cpp:{i} do_all", i in (3, 30), 0.5 - i / 50, ()) for i in range(40)]
+    shown = selection_chart.shown_loops(loops)
+    assert [loop.suggestion for loop in shown[:3]] == ["3", "30", "0"] and len(shown) == selection_chart.MAX_LOOPS
+    figure: Any = Figure()
+    selection_chart.render(figure, Selection(tuple(loops), (), ("3", "30")), [])
+    [axes] = figure.axes
+    assert "(15 of 40 loops)" in axes.get_title(loc="left") and axes.get_legend() is not None
+
+
+def test_the_measured_speedups_are_shown_next_to_the_prediction() -> None:
+    loops = (RatedLoop("1", "a.cpp:1 do_all", True, 0.4, ()), RatedLoop("2", "a.cpp:2 do_all", False, -20.0, ()))
+    measurements = [
+        SelectionMeasurement("large", "valid", 10.0, 5.0, True),
+        SelectionMeasurement("small", "valid", 1.0, 2.0, True),
+        SelectionMeasurement("wrong", "invalid", 1.0, 0.1, True),
+    ]
+    figure: Any = Figure()
+    selection_chart.render(figure, Selection(loops, (), ("1",)), measurements)
+    prediction, validation = figure.axes
+    # a loop which gets much slower does not hide the others, the label tells the value
+    assert min(bar.get_width() for bar in prediction.patches) == -100 and "-2000%" in _texts(prediction)
+    assert [bar.get_width() for bar in validation.patches] == [2.0, 0.5, 0.0]
+    assert _texts(validation)[:3] == ["2.00x", "0.50x", "wrong output"]

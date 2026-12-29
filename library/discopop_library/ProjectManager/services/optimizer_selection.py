@@ -138,9 +138,14 @@ def get_system_configuration(dot_dp: str, threads: int) -> str:
 
 
 def discard_selection(dot_dp: str) -> None:
-    for path in (_selection_path(dot_dp), _measurements_path(dot_dp)):
-        if os.path.exists(path):
-            os.remove(path)
+    if os.path.exists(_selection_path(dot_dp)):
+        os.remove(_selection_path(dot_dp))
+    discard_measurements(dot_dp)
+
+
+def discard_measurements(dot_dp: str) -> None:
+    if os.path.exists(_measurements_path(dot_dp)):
+        os.remove(_measurements_path(dot_dp))
 
 
 def read_selection(dot_dp: str) -> Optional[Selection]:

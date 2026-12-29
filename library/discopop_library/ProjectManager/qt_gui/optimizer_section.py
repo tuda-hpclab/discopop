@@ -6,9 +6,10 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""The first steps of the Autotuning stage: the predicted selection, its measurement and what to do with it.
+"""The predicted selection in the Autotuning stage: its state, its chart and what to do with it.
 
-Shows what ``services/optimizer_selection.py`` reads from the disk; the panel runs the jobs.
+Shows what ``services/optimizer_selection.py`` reads from the disk; the panel runs the jobs and places the chart and the
+table.
 """
 
 from typing import Callable, List, Optional, Sequence, Tuple
@@ -19,22 +20,27 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QHeaderView,
     QLabel,
+    QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from discopop_library.ProjectManager.qt_gui import widgets
+from discopop_library.ProjectManager.plots import selection_chart
+from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
 from discopop_library.ProjectManager.services import optimizer_selection as service
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
 
 COLUMNS = ("ID", "Loop", "Predicted saving", "Result")
 CONTINUE = "Continue with Autotuning"
-BACK = "Back to Prediction"
+HIDE = "Hide Autotuning"
+VALIDATE = "Validate Using Measurement"
 NOT_PREDICTED = "Not run yet: the optimizer predicts the most beneficial loops from the hotspot data."
-NOT_MEASURED = "Not run yet: the selection is compared with the sequential program."
+NOT_MEASURED = "Not run yet: compares the selection with the sequential program."
+NO_CHART = "Predict a selection to see which loops pay off."
 OUTDATED = "Out of date: the suggestions, the hotspot data or the sources changed since."
 NOTHING_SELECTED = "The optimizer expects none of the rated loops to pay off."
 COVERAGE = (
@@ -49,16 +55,16 @@ OPEN = "open"  # nothing predicted or measured yet, or outdated
 
 
 class OptimizerSection(QWidget):
-    """The two steps, the actions and the table of the rated loops.
-
-    ``apply_selection`` / ``toggle_autotuning``: the actions of the user, handled by the panel.
-    """
+    """The card with the state of the prediction and the actions. ``chart`` and ``loops`` are placed by the panel."""
 
     def __init__(
         self,
         dot_dp: str,
         apply_selection: Callable[[], None],
+        validate: Callable[[], None],
+        stop: Callable[[], None],
         toggle_autotuning: Callable[[], None],
+        change_settings: Callable[[], None],
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -81,13 +87,27 @@ class OptimizerSection(QWidget):
         )
         self.banner = widgets.WarningBanner()
         self.apply_button = widgets.create_button("Apply Selection", apply_selection)
+        self.validate_button = widgets.RunStopButton(VALIDATE, validate, stop)
         self.continue_button = widgets.create_button(CONTINUE, toggle_autotuning)
+        self.run_label = widgets.caption_label("")
+        self.run_label.setWordWrap(False)
+        self.settings_button = widgets.create_button("Change…", change_settings)
 
         steps = widgets.FormSection("Predicted Selection")
-        steps.add_row("1. Predict:", self.predict_label, stretch_field=True)
-        steps.add_row("2. Measure:", self.measure_label, stretch_field=True)
-        steps.add_widget(self.all_inputs_check)
-        self.steps = steps
+        steps.add_row("Prediction:", self.predict_label, stretch_field=True)
+        steps.add_row("Validation:", self.measure_label, stretch_field=True)
+        # how it is validated; while a search is set up, its settings say that
+        self.validation_settings = QWidget()
+        run_row = widgets.hbox(self.run_label, self.settings_button, None, spacing=10)
+        self.validation_settings.setLayout(widgets.vbox(run_row, self.all_inputs_check))
+        steps.add_row("", self.validation_settings, stretch_field=True)
+        actions = widgets.hbox(self.apply_button, self.validate_button, self.continue_button, None)
+        steps.add_widget(actions)
+
+        canvas_widget, self.figure, self.canvas, _toolbar = chart_embedding.create_canvas(toolbar=False)
+        self.chart = QStackedWidget()
+        self.chart.addWidget(widgets.empty_state_label(NO_CHART))
+        self.chart.addWidget(canvas_widget)
 
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(list(COLUMNS))
@@ -98,27 +118,20 @@ class OptimizerSection(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
-        content = QWidget()
-        content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.addWidget(widgets.caption_label(COVERAGE))
-        content_layout.addWidget(self.table)
-        self.loops = widgets.CollapsibleSection("Rated loops", content)
+        self.loops = QWidget()
+        self.loops.setLayout(widgets.vbox(widgets.caption_label(COVERAGE), self.table))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(widgets.CARD_SPACING)
-        # hidden while the autotuning is shown, whose charts and settings need the room
-        self.details = QWidget()
-        self.details.setLayout(widgets.vbox(steps, self.banner, self.loops, spacing=widgets.CARD_SPACING))
-        layout.addWidget(self.details)
-        layout.addLayout(widgets.hbox(self.apply_button, self.continue_button, None))
+        layout.addWidget(steps)
+        layout.addWidget(self.banner)
         self.set_autotuning_shown(False)
         self.banner.hide()
 
     def set_autotuning_shown(self, shown: bool) -> None:
-        self.continue_button.setText(BACK if shown else CONTINUE)
-        self.details.setVisible(not shown)
+        self.continue_button.setText(HIDE if shown else CONTINUE)
+        self.validation_settings.setVisible(not shown)
 
     def other_configurations(self, configuration: Optional[str]) -> List[str]:
         """The other configurations to be measured: those with hotspot data, if the user wants it."""
@@ -133,6 +146,7 @@ class OptimizerSection(QWidget):
         """What a running step does. The results of an earlier run are not valid any more."""
         self.banner.hide()
         self.apply_button.setEnabled(False)
+        self.validate_button.setEnabled(False)
         label = self.predict_label if step == 1 else self.measure_label
         label.setText(text)
         widgets.set_label_color(label, widgets.STATUS_BUSY)
@@ -141,7 +155,7 @@ class OptimizerSection(QWidget):
         """Show what is on the disk; ``error``: why the last run ended early."""
         others = self._get_others(configuration)
         self.all_inputs_check.setVisible(bool(others))
-        self.all_inputs_check.setText("Also measure the other inputs with hotspot data: " + ", ".join(others))
+        self.all_inputs_check.setText("Also validate the other inputs with hotspot data: " + ", ".join(others))
         self.selection = service.read_selection(self._dot_dp)
         measurements = service.read_measurements(self._dot_dp).values() if self.selection else []
         self.measurements = sorted(measurements, key=lambda m: m.configuration != configuration)
@@ -154,10 +168,22 @@ class OptimizerSection(QWidget):
         self.banner.setVisible(bool(problem))
         if problem:
             self.banner.set_message("No good selection found", problem)
-        self.apply_button.setEnabled(self._can_be_applied() and not outdated)
+        selected = self.selection is not None and bool(self.selection.suggestions) and not outdated
+        self.apply_button.setEnabled(selected and all(m.status == service.VALID for m in self.measurements))
+        self.validate_button.setEnabled(selected)
         # what to do next is the primary action
         self._set_primary(self.apply_button, self.verdict == GOOD)
+        self._set_primary(self.validate_button, selected and self.verdict == OPEN)
         self._set_primary(self.continue_button, self.verdict == BAD)
+        self._draw_chart()
+
+    def _draw_chart(self) -> None:
+        if self.selection is None or not self.selection.loops:
+            self.chart.setCurrentIndex(0)
+            return
+        selection_chart.render(self.figure, self.selection, self.measurements)
+        chart_embedding.redraw(self.canvas)
+        self.chart.setCurrentIndex(1)
 
     def _show_prediction(self, outdated: bool) -> None:
         if self.selection is None:
@@ -166,7 +192,10 @@ class OptimizerSection(QWidget):
             text, color = OUTDATED, widgets.STATUS_STOP
         else:
             selected = sum(loop.selected for loop in self.selection.loops)
+            saving = sum(loop.saved_share for loop in self.selection.loops if loop.selected)
             text, color = f"{selected} of {len(self.selection.loops)} rated loops selected", widgets.STATUS_OK
+            if selected:
+                text += f", saving {saving:.0%} of the sequential time"
             if self.selection.without_patch:
                 text += "; without a patch: " + ", ".join(self.selection.without_patch)
         self.predict_label.setText(text)
@@ -200,16 +229,8 @@ class OptimizerSection(QWidget):
     def _continue_hint() -> str:
         return "The autotuning can search for a better combination by measuring many of them, which takes longer."
 
-    def _can_be_applied(self) -> bool:
-        return (
-            self.selection is not None
-            and bool(self.selection.suggestions)
-            and all(m.status == service.VALID for m in self.measurements)
-        )
-
     def _fill_table(self) -> None:
         loops = self.selection.loops if self.selection is not None else ()
-        self.loops.setVisible(bool(loops))
         self.table.setRowCount(len(loops))
         for row, loop in enumerate(loops):
             texts: Sequence[str] = (loop.suggestion, loop.loop, f"{loop.saved_share:.1%}", loop.reason)
@@ -225,16 +246,16 @@ class OptimizerSection(QWidget):
                 self.table.setItem(row, column, item)
 
     @staticmethod
-    def _set_primary(button: QWidget, primary: bool) -> None:
-        button.setObjectName(widgets.VARIANT_PRIMARY if primary else widgets.VARIANT_DEFAULT)
-        button.style().unpolish(button)
-        button.style().polish(button)
+    def _set_primary(button: QPushButton, primary: bool) -> None:
+        widgets.set_button_variant(button, widgets.VARIANT_PRIMARY if primary else widgets.VARIANT_DEFAULT)
 
     def chip(self) -> Optional[Tuple[str, str]]:
-        """Level and text for the header of the panel; None: nothing was measured."""
+        """Level and text for the header of the panel; None: nothing was predicted."""
         if self.verdict == BAD:
             return widgets.CHIP_WARN, "No good selection found"
         if self.verdict == GOOD:
             speedups = [f"{m.speedup:.2f}x" for m in self.measurements]
-            return widgets.CHIP_OK, "Selection measured: " + ", ".join(speedups)
+            return widgets.CHIP_OK, "Selection validated: " + ", ".join(speedups)
+        if self.selection is not None and not service.is_outdated(self._dot_dp):
+            return widgets.CHIP_IDLE, "Selection predicted, not validated"
         return None

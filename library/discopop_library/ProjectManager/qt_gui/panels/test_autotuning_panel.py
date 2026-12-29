@@ -648,7 +648,12 @@ def test_ceiling_progress_events_drive_the_tiles_and_the_warning(fixture: Fixtur
 
 def test_the_stages_of_a_run_are_shown_live_and_after_it(fixture: Fixture, qtbot: QtBot) -> None:
     panel = fixture.panel
-    assert [panel.views.tabText(i) for i in range(panel.views.count())] == ["Speedup", "Stages"]
+    assert [panel.views.tabText(i) for i in range(panel.views.count())] == [
+        "Results",
+        "Rated Loops",
+        "Speedup",
+        "Stages",
+    ]
     code = (
         'print(\'@@AT_PROGRESS {"event": "stage_started", "stage": 1, "name": "Reference", "t": 0.0, '
         '"jobs": [{"kind": "measure", "suggestions": []}]}\')\n'
@@ -829,24 +834,34 @@ def find(
     ):
         fixture.panel.find_button.click()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
+        assert requests == []  # a prediction measures nothing
+        if fixture.panel.optimizer_section.validate_button.isEnabled():
+            fixture.panel.optimizer_section.validate_button.click()
+            qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     return requests
 
 
 def test_the_search_is_hidden_until_the_user_asks_for_it(fixture: Fixture) -> None:
     panel = fixture.panel
+    panel.resize(1200, 800)
     panel.show()
     section = panel.optimizer_section
-    assert panel.find_button.isVisible() and not panel.run_button.isVisible() and not panel.splitter.isVisible()
-    assert not section.apply_button.isEnabled() and not section.loops.isVisible()
-    panel.resize(1200, 800)
+    tabs = [panel.views.tabText(index) for index in range(panel.views.count())]
+    assert tabs == ["Results", "Rated Loops", "Speedup", "Stages"]
+    assert [panel.views.isTabVisible(index) for index in range(4)] == [True, True, False, False]
+    assert panel.find_button.isVisible() and not panel.run_button.isVisible()
+    assert not panel.splitter.settings_visible()
+    assert not section.apply_button.isEnabled() and not section.validate_button.isEnabled()
     QApplication.processEvents()
     for label in (section.predict_label, section.measure_label):
         assert label.height() >= label.heightForWidth(label.width())  # not cut off
+
     section.continue_button.click()
-    assert panel.run_button.isVisible() and panel.splitter.isVisible() and not section.details.isVisible()
-    assert section.continue_button.text() == "Back to Prediction"
+    assert panel.run_button.isVisible() and panel.algorithm_combo.isVisible() and panel.threads.isVisible()
+    assert panel.views.isTabVisible(2) and panel.views.currentWidget() is panel.search_view
     section.continue_button.click()
-    assert not panel.run_button.isVisible() and section.continue_button.text() == "Continue with Autotuning"
+    assert not panel.run_button.isVisible() and not panel.splitter.settings_visible()
+    assert panel.views.currentWidget() is section.chart
 
 
 def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qtbot: QtBot) -> None:
@@ -857,7 +872,6 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     add_patches(fixture, "3", "4", "5")
     add_hotspots(fixture, "tiny")
     panel.show_autotuning(True)
-    panel.run_settings.set_expanded(True)
     panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
     panel.budget_minutes.setValue(5)
     panel.repetitions.setValue(4)
@@ -869,16 +883,15 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     assert (request.mode, request.evaluate_ids, request.exact_combination) == ("evaluate", ("3",), True)
     assert (request.algorithm, request.time_budget_s, request.repetitions) == ("0", 0.0, 4)
     section = panel.optimizer_section
-    assert section.predict_label.text() == "1 of 3 rated loops selected"
+    assert section.predict_label.text() == "1 of 3 rated loops selected, saving 40% of the sequential time"
     assert section.measure_label.text() == "tiny: sequential 10 s → 5 s (2.00x), output not checked (no validate.sh)"
     assert [section.table.model().index(row, 3).data() for row in range(3)] == [
         "selected",
         "excluded by a.cpp:3 do_all",
         "does not pay off",
     ]
-    assert panel.header.chip.text() == "Selection measured: 2.00x" and section.banner.isHidden()
-    assert not panel.autotuning_shown() and not panel.run_settings.is_expanded()
-    assert not panel.find_button.is_running() and panel.run_button.isEnabled()
+    assert panel.header.chip.text() == "Selection validated: 2.00x" and section.banner.isHidden()
+    assert not panel.autotuning_shown() and not panel.find_button.is_running() and panel.run_button.isEnabled()
     assert fixture.events == [AutotuningFinished()]
     section.apply_button.click()
     assert applied == [["3"]]
@@ -941,10 +954,12 @@ def test_the_other_inputs_are_measured_on_request(fixture: Fixture, qtbot: QtBot
 
     assert [request.configuration for request in requests] == ["small", "tiny"]
     assert "small: sequential 10 s → 11 s (0.91x), not faster, output" in section.measure_label.text()
-    assert fixture.panel.header.chip.text() == "Selection measured: 2.00x, 0.91x"
+    assert fixture.panel.header.chip.text() == "Selection validated: 2.00x, 0.91x"
 
 
 def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
+    opened: List[bool] = []
+    fixture.panel.output_requested.connect(lambda: opened.append(True))
     add_patches(fixture, "3")
     add_hotspots(fixture, "tiny")
     with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: program("import sys; sys.exit(2)")):
@@ -952,6 +967,7 @@ def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     assert "The optimizer failed" in fixture.panel.optimizer_section.banner.text()
     assert fixture.panel.header.chip.text() == "No selection found"
+    assert opened == [True]  # the reason is in the output
     with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: ["/nonexistent/optimizer"]):
         fixture.panel.find_selection()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
@@ -985,6 +1001,8 @@ def test_an_unmeasured_or_outdated_selection(
     # as after a stop between the two steps
     (fixture.dot_dp / "optimizer" / "selection_measurements.json").unlink()
     panel.project_state.publish(PatternsChanged())
+    assert panel.header.chip.text() == "Selection predicted, not validated"
+    assert section.validate_button.objectName() == widgets.VARIANT_PRIMARY
     applied: List[Any] = []
     panel._apply_selection = applied.append
     dialog_answers.answer("ask_yes_no", False)
@@ -998,31 +1016,29 @@ def test_an_unmeasured_or_outdated_selection(
     assert "Out of date" in section.predict_label.text() and not section.apply_button.isEnabled()
 
 
-def test_the_run_settings_are_shared_by_the_selection_and_the_search(
-    fixture: Fixture, dialog_answers: DialogRecorder
+def test_the_settings_of_the_validation_open_next_to_the_prediction(
+    fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder
 ) -> None:
-    panel = fixture.panel
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+    panel, section = fixture.panel, fixture.panel.optimizer_section
+    find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
     panel.show()
-    settings = panel.run_settings
-    with mock.patch("os.cpu_count", return_value=12):
-        settings.refresh_summary()
-    assert settings.toggle.text() == "▸ Run settings — this computer, 6 threads, 3 runs per program"
-    assert not panel.threads.isVisible()
-    settings.toggle.click()
-    # without opening the search, whose settings are left out
-    assert not panel.execution_section.local_workers.isVisible()
-    assert panel.threads.isVisible() and panel.execution_section.isVisible() and not panel.autotuning_shown()
     panel.threads.setCurrentText("4")
-    panel.show_autotuning(True)
-    assert panel.threads.isVisible() and panel.execution_section.local_workers.isVisible()
-    settings.toggle.click()
-    assert settings.toggle.text().endswith("this computer, 4 threads, 1 run per program")
-    panel.show_autotuning(False)
+    assert section.run_label.text() == "Validated on this computer, 4 threads, 3 runs per program"
+    section.settings_button.click()
+    # without the settings of the search
+    assert panel.threads.isVisible() and panel.execution_section.isVisible()
+    assert not panel.algorithm_combo.isVisible() and not panel.execution_section.local_workers.isVisible()
+    panel.repetitions.setValue(5)
+    assert section.run_label.text().endswith("4 threads, 5 runs per program")
+    section.settings_button.click()
+    assert not panel.threads.isVisible()
 
     # a missing setting is shown right there
     panel.execution_section.cluster_radio.click()
-    assert "no cluster selected" in settings.toggle.text()
-    panel.find_selection()
+    assert "a cluster (none selected)" in section.run_label.text()
+    panel.validate_selection()
     assert dialog_answers.titles("show_error") == ["No Cluster Selected"]
     assert panel.execution_section.isVisible() and not panel.autotuning_shown() and not panel.running
 
