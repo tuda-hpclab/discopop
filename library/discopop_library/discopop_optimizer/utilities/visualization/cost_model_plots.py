@@ -98,7 +98,7 @@ class CostModelPlotter(object):
         print(
             _draw_bars(
                 [
-                    (label, float(costs.subs(self.evaluator.profiled_iterations)) / 1000)
+                    (label, float(costs.xreplace(self.evaluator.profiled_iterations)) / 1000)
                     for label, costs in labeled_costs
                 ]
             )
@@ -128,7 +128,7 @@ class CostModelPlotter(object):
         """The first entry is the sequential version. Returns False if nothing is printed."""
         symbol = self.evaluator.symbol_by_loop[original]
         others = {s: v for s, v in self.evaluator.profiled_iterations.items() if s != symbol}
-        curves = [(label, costs.subs(others)) for label, costs in labeled_costs]
+        curves = [(label, costs.xreplace(others)) for label, costs in labeled_costs]
         x_values = _get_x_values(self.evaluator.profiled_iterations[symbol])
         samples = [_sample(costs, symbol, x_values) for _, costs in curves]
         if only_if_faster and not any(

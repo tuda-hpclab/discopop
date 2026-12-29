@@ -97,30 +97,12 @@ def evaluate_configuration(
     result_model = copy.deepcopy(selected_function_models[main_function][0])
     result_context = copy.deepcopy(selected_function_models[main_function][1])
 
-    _remove_recursive_calls(
+    resolved = _resolve_symbols(
         local_substitutions, result_model.parallelizable_costs.free_symbols | result_model.sequential_costs.free_symbols
     )
-
-    # perform iterative substitutions
-    modification_found = True
-    while modification_found:
-        modification_found = False
-        # note: xreplace is much faster than subs and equivalent here, as only symbols are replaced
-        # apply substitution to parallelizable costs
-        tmp_model = result_model.parallelizable_costs.xreplace(local_substitutions)
-        if tmp_model != result_model.parallelizable_costs:
-            modification_found = True
-        result_model.parallelizable_costs = tmp_model
-
-        # apply substitutions to sequential costs
-        tmp_model = result_model.sequential_costs.xreplace(local_substitutions)
-        if tmp_model != result_model.sequential_costs:
-            modification_found = True
-        result_model.sequential_costs = tmp_model
-
-    # replace Expr(0) with 0
-    result_model.sequential_costs = result_model.sequential_costs.subs({Expr(Integer(0)): Integer(0)})
-    result_model.parallelizable_costs = result_model.parallelizable_costs.subs({Expr(Integer(0)): Integer(0)})
+    # note: xreplace is much faster than subs and equivalent here, as only symbols and Expr(0) are replaced
+    result_model.parallelizable_costs = result_model.parallelizable_costs.xreplace(resolved)
+    result_model.sequential_costs = result_model.sequential_costs.xreplace(resolved)
 
     # unmark replaced free symbols
     for symbol in experiment.substitutions:
@@ -135,18 +117,21 @@ def evaluate_configuration(
     return (tuple(decisions), result, result_context)
 
 
-def _remove_recursive_calls(substitutions: Dict[Symbol, Expr], symbols: Set[Symbol]) -> None:
-    """The costs of a recursive function contain themselves, so replacing the symbols would never end. The recursive
-    calls are regarded as free. symbols: the symbols of the expression the substitutions will be applied to."""
+def _resolve_symbols(substitutions: Dict[Symbol, Expr], symbols: Set[Symbol]) -> Dict[Expr, Expr]:
+    """Returns the values of the symbols and of all symbols they depend on, free of further symbols to be substituted.
+    Every symbol is resolved once, after those its value contains: repeated substitutions in the growing formula of the
+    program take a multiple of the time. The costs of a recursive function contain themselves, the recursive calls are
+    regarded as free."""
+    resolved: Dict[Expr, Expr] = {Expr(Integer(0)): Integer(0)}
     active: Set[Symbol] = set()
-    finished: Set[Symbol] = set()
-    stack = [(symbol, False) for symbol in symbols]
+    # sorted, since the order decides which call of a recursion is regarded as the recursive one
+    stack = [(symbol, False) for symbol in sorted(symbols, key=str)]
     while stack:
-        symbol, is_done = stack.pop()
-        if is_done:
+        symbol, is_prepared = stack.pop()
+        if is_prepared:
             active.remove(symbol)
-            finished.add(symbol)
-        elif symbol in substitutions and symbol not in finished and symbol not in active:
+            resolved[symbol] = sympy.expand(sympify(substitutions[symbol]).xreplace(resolved))
+        elif symbol in substitutions and symbol not in resolved and symbol not in active:
             contained = sympify(substitutions[symbol]).free_symbols
             active.add(symbol)
             recursive = contained & active
@@ -154,7 +139,8 @@ def _remove_recursive_calls(substitutions: Dict[Symbol, Expr], symbols: Set[Symb
                 warnings.warn("The costs of recursive function calls are not considered: " + str(recursive))
                 substitutions[symbol] = substitutions[symbol].xreplace({s: Integer(0) for s in recursive})
             stack.append((symbol, True))
-            stack += [(s, False) for s in contained - recursive]
+            stack += [(s, False) for s in sorted(contained - recursive, key=str)]
+    return resolved
 
 
 def __evaluate_function(
