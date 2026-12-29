@@ -31,7 +31,8 @@ classifiers = [
 dependencies = [
     "discopop-library>=0.0.1",
     "filelock",
-    "jsonpickle",
+    # version 5 is typed, which mypy reports errors for, and is not tested with existing .discopop data yet
+    "jsonpickle<5",
     "lxml>=4.3.3",
     "matplotlib",
     "networkx",
