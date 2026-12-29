@@ -7,7 +7,7 @@
 # directory for details.
 """Creates the system configuration with values measured on this machine, or updates the ones of an existing file.
 
-The measurements are taken by the package discopop-openmp-microbench. The start-up delays decide which small loops are
+The measurements are taken by the package discopop-microbenchmark. The start-up delays decide which small loops are
 worth being parallelized, and they depend on the machine, the number of threads and the OpenMP runtime."""
 
 import json
@@ -70,9 +70,9 @@ def _update_configuration(path: str) -> None:
 def _measure(threads: int) -> Dict[str, Any]:
     """The values for the given number of threads. Raises CalibrationFailure."""
     try:
-        import discopop_openmp_microbench as microbench  # type: ignore
+        import discopop_microbenchmark as microbench  # type: ignore
     except ImportError as error:
-        raise CalibrationFailure("the package discopop-openmp-microbench is not installed") from error
+        raise CalibrationFailure("the package discopop-microbenchmark is not installed") from error
     print(f"Measuring the start-up delays of parallel loops with {threads} thread(s)...")
     try:
         result = microbench.calibrate(threads=threads)

@@ -32,7 +32,7 @@ class _CalibrationError(Exception):
 
 
 class _Microbench:
-    """Stands for the package discopop-openmp-microbench."""
+    """Stands for the package discopop-microbenchmark."""
 
     CalibrationError = _CalibrationError
 
@@ -51,7 +51,7 @@ class _Microbench:
 @pytest.fixture
 def microbench(monkeypatch: pytest.MonkeyPatch) -> _Microbench:
     result = _Microbench()
-    monkeypatch.setitem(sys.modules, "discopop_openmp_microbench", result)  # type: ignore[arg-type]
+    monkeypatch.setitem(sys.modules, "discopop_microbenchmark", result)  # type: ignore[arg-type]
     monkeypatch.setattr(calibration, "_get_cpu_count", lambda: 8)
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     return result
@@ -112,7 +112,7 @@ def test_the_defaults_are_used_if_the_calibration_fails(
     microbench: _Microbench, prepare: Prepare, path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
 ) -> None:
     if problem == "not installed":
-        monkeypatch.setitem(sys.modules, "discopop_openmp_microbench", None)
+        monkeypatch.setitem(sys.modules, "discopop_microbenchmark", None)
     elif problem == "not plausible":
         microbench.values["doall_delay_us"] = -1.0
     else:
@@ -182,7 +182,7 @@ def test_a_low_speedup_causes_a_warning(microbench: _Microbench, prepare: Prepar
 
 def test_the_real_benchmark(path: Path, prepare: Prepare, monkeypatch: pytest.MonkeyPatch) -> None:
     """The interface of the package. Only the plausibility of the values, which depend on the machine."""
-    microbench = pytest.importorskip("discopop_openmp_microbench")
+    microbench = pytest.importorskip("discopop_microbenchmark")
     try:
         microbench.find_compiler()
     except microbench.CalibrationError as error:

@@ -32,7 +32,7 @@ Run the tool from inside the `.discopop` directory.
 - [Hotspot detection](Hotspot_detection.md) results. Only the loops of hot functions (`YES`) and of the functions calling them are considered then, and `-o 1` selects the loops by their measured behavior (see below).
 
 ## Calibration
-When the optimizer creates the system configuration file, it measures the CPU of the machine with the package `discopop-openmp-microbench` (about 2 seconds): the start-up delays of parallel loops (`compute_init_delays[us]`) and the `speedup` of a compute-bound loop, for `OMP_NUM_THREADS` threads or, if it is not set, all CPUs. The entry `calibration` of the file names the compiler and the number of threads.
+When the optimizer creates the system configuration file, it measures the CPU of the machine with the package `discopop-microbenchmark` (about 2 seconds): the start-up delays of parallel loops (`compute_init_delays[us]`) and the `speedup` of a compute-bound loop, for `OMP_NUM_THREADS` threads or, if it is not set, all CPUs. The entry `calibration` of the file names the compiler and the number of threads.
 
 - Without the package or a usable compiler, the default delays are used and a warning tells the reason. `--no-calibrate` skips the measurement.
 - `--calibrate` repeats the measurement for the `threads` in an existing file. It replaces `compute_init_delays[us]`, `speedup` and `processors` of the host and keeps everything else. If the measurement fails, the optimizer stops and the file is not changed.

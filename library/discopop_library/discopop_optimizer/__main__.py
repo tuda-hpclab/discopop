@@ -52,7 +52,7 @@ def parse_args() -> OptimizerArguments:
         help="System configuration file"
     )
     parser.add_argument("--calibrate", action=BooleanOptionalAction, default=None,
-        help="Measure the start-up delays and the speedup of this machine (requires discopop-openmp-microbench). By "
+        help="Measure the start-up delays and the speedup of this machine (requires discopop-microbenchmark). By "
         "default, only if the system configuration file does not exist. --calibrate also updates an existing file, "
         "--no-calibrate uses the default values.")
     parser.add_argument("--profiling", action="store_true",
