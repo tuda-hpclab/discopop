@@ -8,12 +8,11 @@
 
 import copy
 import json
-from multiprocessing import Pool
 import os
 from typing import Dict, List, Optional, Set, Tuple, cast
 
-import tqdm  # type: ignore
 from discopop_explorer.aliases.NodeID import NodeID
+from discopop_library.discopop_optimizer.optimization.run_tasks import run_tasks
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
@@ -91,14 +90,7 @@ def __calculate_fitness(
 
     print("Calculating fitness...")
     param_list = [(element) for element in population]
-    with Pool(
-        initializer=__initialize_fitness_worker,
-        initargs=(
-            experiment,
-            arguments,
-        ),
-    ) as pool:
-        tmp_result = list(tqdm.tqdm(pool.imap_unordered(__get_score, param_list), total=len(param_list)))
+    tmp_result = run_tasks(__get_score, param_list, __initialize_fitness_worker, (experiment, arguments))
     population = []
     fitness = []
     contexts = []
@@ -213,17 +205,12 @@ def __fill_population(
     # select random candidates
     print("Filling the population...")
     param_list = [(None) for element in range(len(population), population_size)]
-    with Pool(
-        initializer=__initialize_fill_worker,
-        initargs=(
-            experiment,
-            available_decisions,
-            arguments,
-        ),
-    ) as pool:
-        tmp_result = list(
-            tqdm.tqdm(pool.imap_unordered(__parallel_get_random_configuration, param_list), total=len(param_list))
-        )
+    tmp_result = run_tasks(
+        __parallel_get_random_configuration,
+        param_list,
+        __initialize_fill_worker,
+        (experiment, available_decisions, arguments),
+    )
 
     #    tmp_result = []
     #    for p in param_list:
@@ -280,11 +267,9 @@ def __crossover(
 
     print("Calculating crossovers...")
     param_list = [(None) for element in range(0, crossovers)]
-    with Pool(
-        initializer=__initialize_crossover_worker,
-        initargs=(experiment, arguments, population),
-    ) as pool:
-        tmp_result = list(tqdm.tqdm(pool.imap_unordered(__parallel_crossover, param_list), total=len(param_list)))
+    tmp_result = run_tasks(
+        __parallel_crossover, param_list, __initialize_crossover_worker, (experiment, arguments, population)
+    )
     for local_result in tmp_result:
         if local_result is None:
             continue
@@ -362,11 +347,9 @@ def __mutate(
 
     print("Calculating mutations...")
     param_list = [(None) for element in range(0, mutations)]
-    with Pool(
-        initializer=__initialize_mutate_worker,
-        initargs=(experiment, arguments, population),
-    ) as pool:
-        tmp_result = list(tqdm.tqdm(pool.imap_unordered(__parallel_mutate, param_list), total=len(param_list)))
+    tmp_result = run_tasks(
+        __parallel_mutate, param_list, __initialize_mutate_worker, (experiment, arguments, population)
+    )
     for local_result in tmp_result:
         if local_result is None:
             continue

@@ -7,13 +7,12 @@
 # directory for details.
 import copy
 import logging
-from multiprocessing import Pool
 import os
 from typing import Dict, List, Optional, Tuple, cast
 
-import tqdm  # type: ignore
 from discopop_explorer.aliases.NodeID import NodeID
 
+from discopop_library.discopop_optimizer.optimization.run_tasks import run_tasks
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.context.ContextObject import ContextObject
@@ -91,18 +90,13 @@ def greedy_search(
                 local_decision_set[function_node.node_id][dcsi] = [decision]
                 param_list.append(local_decision_set)
 
-            tmp_result: List[Tuple[Dict[int, List[List[int]]], int, ContextObject]] = []
-            if True:
-                # calculate costs in parallel
-                with Pool(initializer=__initialize_cost_caluclation_worker, initargs=(experiment, arguments)) as pool:
-                    tmp_result = list(
-                        tqdm.tqdm(pool.imap_unordered(__get_score, param_list), total=len(param_list), disable=True)
-                    )
-            else:
-                # calculate costs sequentially
-                tmp_result = []
-                for param in param_list:
-                    tmp_result.append(__get_score(param))
+            tmp_result: List[Tuple[Dict[int, List[List[int]]], int, ContextObject]] = run_tasks(
+                __get_score,
+                param_list,
+                __initialize_cost_caluclation_worker,
+                (experiment, arguments),
+                show_progress=False,
+            )
 
             for local_result in tmp_result:
                 # remove invalid elements

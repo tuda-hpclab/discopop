@@ -11,7 +11,7 @@ nav_order: 12
 
 {: .note }
 The optimizer is experimental. It is not part of the [GUI](GUI.md) or [MCP server](MCP_server.md) pipeline; both use the [autotuner](Autotuner.md) to select suggestions.
-<!-- Known on example/example.cpp: the suggestions are imported, but -o 1, 2 and 3 stop with an error, and the GPU patches (-s) do not compile, as they map the loop variable before it is declared -->
+<!-- Known on example/example.cpp: the GPU patches (-s) do not compile, as they map the loop variable before it is declared -->
 
 ## Purpose
 - Build an optimization graph from the program execution graph and the patterns found by the [explorer](Explorer.md), and evaluate mappings of the patterns to the devices described in a system configuration.
