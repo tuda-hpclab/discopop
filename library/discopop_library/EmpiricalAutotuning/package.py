@@ -99,7 +99,7 @@ def job_of(data: Dict[str, Any]) -> Job:
 
 
 def write(path: Path, content: str) -> None:
-    """The file appears complete or not at all."""
+    """The file appears complete or not at all; one that exists is kept until then."""
     temporary = path.with_name("tmp." + path.name)
     temporary.write_text(content)
     os.replace(temporary, path)

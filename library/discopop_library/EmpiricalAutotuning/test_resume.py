@@ -324,6 +324,33 @@ def test_a_line_cut_off_by_a_crash_is_ignored(project: Path) -> None:
     assert path.read_bytes().startswith(before + b"{")
 
 
+@pytest.mark.parametrize("name", ["results.json", "measurements.json"])
+def test_a_tuner_killed_while_it_writes_a_result_file_can_be_resumed(project: Path, name: str) -> None:
+    killed = f"""
+import os, signal
+replace = os.replace
+def killing(source, target):
+    if os.path.basename(target) == "{name}":
+        os.kill(os.getpid(), signal.SIGKILL)
+    replace(source, target)
+os.replace = killing
+"""
+    path = project / ".discopop" / "auto_tuner" / name
+    path.parent.mkdir(exist_ok=True)
+    earlier = {"other": {"speedup": 2.0}}
+    path.write_text(json.dumps(earlier))
+    search = _start(project, *_search("-A", "0"), before=killed)
+    said = search.communicate(timeout=60)[0]
+    assert search.returncode == -signal.SIGKILL, said
+    assert json.loads(path.read_text()) == earlier
+    resumed = _start(project, "--resume")
+    said = resumed.communicate(timeout=60)[0]
+    assert resumed.returncode == 0, said
+    results = _outcome(project)[0]
+    assert results["cfg"]["applied_suggestions"] == ["1"]
+    assert name != "results.json" or results["other"] == earlier["other"]
+
+
 def test_an_unfinished_search_does_not_disturb_a_check_of_patches(project: Path) -> None:
     _left_search(project)
     before = _entries(project)
@@ -504,6 +531,7 @@ def test_slurm_jobs_are_picked_up(project: Path, place: List[str], fake_slurm: P
                 break  # it had finished
             assert search.returncode in (143, -signal.SIGTERM, -signal.SIGKILL), said
             kills += 1
+            said = ""
             search = _start(project, "--resume", hash_seed=kills)
     assert _entries(project)[-1] == {"entry": "end", "reason": "finished"}, said or search.communicate()[0]
     assert kills > 2

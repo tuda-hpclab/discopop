@@ -97,6 +97,7 @@ import math
 import os
 from dataclasses import dataclass, field
 from logging import Logger
+from pathlib import Path
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, cast
 
 from discopop_library.EmpiricalAutotuning import search_clock
@@ -114,6 +115,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
     candidate_job,
     configuration_of,
 )
+from discopop_library.EmpiricalAutotuning.package import write
 from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combination import (
     execute_coordinate_descent_combination,
 )
@@ -1088,8 +1090,7 @@ def execute_ceiling_guided_combination(
 
 def _write_result(path: str, content: Dict[str, object]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w+") as f:
-        json.dump(content, f, sort_keys=True, indent=4)
+    write(Path(path), json.dumps(content, sort_keys=True, indent=4))
 
 
 def _correctness_reference(

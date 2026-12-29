@@ -14,6 +14,7 @@ import random
 import time
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 from typing import Callable, List, Optional, Tuple, cast
 
 from discopop_library.EmpiricalAutotuning import search_clock
@@ -54,6 +55,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
     candidate_job,
     configuration_of,
 )
+from discopop_library.EmpiricalAutotuning.package import write
 from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, is_leaving, recorded_stop
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.output.progress import (
@@ -136,26 +138,28 @@ def report_compile_only_results(
     if not reference_built:
         logger.error("The reference configuration does not build; candidate build failures are inconclusive.")
 
-    with open(os.path.join(auto_tuner_dir, "compile_results.json"), "w+") as f:
-        json.dump(
+    write(
+        Path(auto_tuner_dir) / "compile_results.json",
+        json.dumps(
             {
                 "reference_built": reference_built,
                 "built": [[int(s) for s in entry] for entry in built],
                 "failed": [[int(s) for s in entry] for entry in failed],
                 "not_applied": [[int(s) for s in entry] for entry in not_applied],
             },
-            f,
             sort_keys=True,
             indent=4,
-        )
+        ),
+    )
 
     progress_reporter.compile_summary(built, failed, not_applied, optimization_time_s)
 
 
 def write_measurements(auto_tuner_dir: str, debug_stats: List[DebugStatEntry]) -> None:
     """Persist the full measurement trace so the GUI can redraw a run without repeating it."""
-    with open(os.path.join(auto_tuner_dir, "measurements.json"), "w+") as f:
-        json.dump(
+    write(
+        Path(auto_tuner_dir) / "measurements.json",
+        json.dumps(
             [
                 {
                     "suggestions": [int(s) for s in entry[0]],
@@ -168,9 +172,9 @@ def write_measurements(auto_tuner_dir: str, debug_stats: List[DebugStatEntry]) -
                 }
                 for entry in debug_stats
             ],
-            f,
             indent=4,
-        )
+        ),
+    )
 
 
 class ReferenceConfigurationFailed(Exception):
@@ -718,8 +722,8 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
                 }
             )
 
-        with open(results_json_path, "w+") as f:
-            json.dump(results_dict, f, sort_keys=True, indent=4)
+        # it holds the results of the other configurations as well
+        write(Path(results_json_path), json.dumps(results_dict, sort_keys=True, indent=4))
 
     # output statistics graph
     statistics_graph.output()
