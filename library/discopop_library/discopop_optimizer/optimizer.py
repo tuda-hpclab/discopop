@@ -42,7 +42,7 @@ from discopop_library.discopop_optimizer.utilities.insert_device_switch_nodes im
     insert_device_switch_nodes,
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
-from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import print_cost_model_plots
+from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import CostModelPlotter
 from discopop_library.global_data.version.utils import get_version
 from discopop_library.result_classes.DetectionResult import DetectionResult
 from discopop_library.discopop_optimizer.classes.system.System import System
@@ -240,6 +240,8 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     if arguments.single_suggestions:
         calculate_data_movement(experiment)
 
+    plotter = CostModelPlotter(experiment, arguments)
+
     # apply optimization steps if requested
     best_configuration = None
     if arguments.optimization_level != 0:
@@ -247,7 +249,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         available_decisions = get_available_decisions_for_functions(experiment.optimization_graph, arguments)
 
         if arguments.optimization_level == 1:
-            best_configuration = greedy_search(experiment, available_decisions, arguments, optimizer_dir)
+            best_configuration = greedy_search(experiment, available_decisions, arguments, optimizer_dir, plotter)
         elif arguments.optimization_level == 2:
             # perform evolutionary search
             best_configuration = perform_evolutionary_search(
@@ -295,6 +297,4 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     export_detection_result_to_json(experiment, os.path.join(optimizer_dir, "detection_result_dump.json"))
 
     # show the predicted execution times. The results are saved already, so this can be interrupted
-    print_cost_model_plots(
-        experiment, arguments, best_configuration.decisions if best_configuration is not None else []
-    )
+    plotter.print_summary(best_configuration.decisions if best_configuration is not None else [])

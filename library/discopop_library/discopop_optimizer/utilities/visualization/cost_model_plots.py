@@ -8,7 +8,7 @@
 """Terminal plots of the predicted execution times."""
 
 import math
-from typing import Dict, List, Optional, Tuple, cast
+from typing import Dict, List, Tuple, cast
 
 import plotille  # type: ignore
 import sympy  # type: ignore
@@ -33,134 +33,167 @@ _BAR_WIDTH = 40
 _NUMBER_OF_SAMPLES = 70
 
 
-def print_cost_model_plots(experiment: Experiment, arguments: OptimizerArguments, selection: List[int]) -> None:
-    """Compares the predicted execution times of the parallelization options, each applied on its own, and shows how
-    they scale with the iterations of the loop, if they are faster than the sequential version for any of the shown
-    numbers. Only the loops of the selection are considered, or all loops with options if nothing is selected."""
-    substitutions = dict(experiment.substitutions)
-    try:
-        _print_plots(experiment, arguments, selection)
-    finally:
-        # the evaluation of a configuration modifies the substitutions
-        experiment.substitutions.clear()
-        experiment.substitutions.update(substitutions)
+class CostModelPlotter(object):
+    """Prints plots of the predicted execution time of the program. All configurations are evaluated once only, with
+    the iterations of all loops with parallelization options kept symbolic."""
 
+    def __init__(self, experiment: Experiment, arguments: OptimizerArguments):
+        self.experiment = experiment
+        self.arguments = arguments
+        self.sequential: List[int] = []  # the configuration without any parallelization
+        self.options_by_loop: Dict[int, List[int]] = dict()  # sequential version of the loop -> parallel versions
+        self.symbol_by_loop: Dict[int, Symbol] = dict()
+        self.profiled_iterations: Dict[Symbol, float] = dict()
+        self.substitutions = dict(experiment.substitutions)
+        self.costs: Dict[Tuple[int, ...], Expr] = dict()
 
-def _print_plots(experiment: Experiment, arguments: OptimizerArguments, selection: List[int]) -> None:
-    graph = experiment.optimization_graph
-    sequential: List[int] = []
-    options_by_loop: Dict[int, List[int]] = dict()  # sequential version of the loop -> parallel versions
-    for decision_sets in get_available_decisions_for_functions(graph, arguments).values():
-        for decision_set in decision_sets:
-            original = min(d for d in decision_set if data_at(graph, d).represents_sequential_version())
-            sequential.append(original)
-            options = [d for d in decision_set if not data_at(graph, d).represents_sequential_version()]
-            if options and (not selection or any(d in selection for d in options)):
-                options_by_loop[original] = sorted(options)
-    if not options_by_loop:
-        print("No parallelization options to plot.")
-        return
+        graph = experiment.optimization_graph
+        for decision_sets in get_available_decisions_for_functions(graph, arguments).values():
+            for decision_set in decision_sets:
+                original = self.get_sequential_version(decision_set)
+                self.sequential.append(original)
+                options = [d for d in decision_set if not data_at(graph, d).represents_sequential_version()]
+                if options:
+                    self.options_by_loop[original] = sorted(options)
+                    self.__keep_iterations_symbolic(original, options)
 
-    # keep the iterations of the considered loops symbolic. The versions of a loop share the symbol
-    profiled_iterations: Dict[Symbol, float] = dict()
-    symbol_by_loop: Dict[int, Symbol] = dict()
-    for original, options in options_by_loop.items():
+    def get_sequential_version(self, decision_set: List[int]) -> int:
+        graph = self.experiment.optimization_graph
+        return min(d for d in decision_set if data_at(graph, d).represents_sequential_version())
+
+    def __keep_iterations_symbolic(self, original: int, options: List[int]) -> None:
+        graph = self.experiment.optimization_graph
         loop = cast(Loop, data_at(graph, original))
-        original_symbol = loop.iterations_symbol
-        if original_symbol in symbol_by_loop.values():
-            symbol_by_loop[original] = original_symbol
-            continue
-        value = experiment.substitutions[original_symbol]
+        value = self.substitutions[loop.iterations_symbol]
         if value.free_symbols:
-            # set by another version of the same loop already
-            symbol_by_loop[original] = next(iter(value.free_symbols))
+            # copies of a loop share the symbol, which is replaced already
+            symbol = next(iter(value.free_symbols))
         else:
-            symbol = Symbol("n_" + loop.position, positive=True)
-            symbol_by_loop[original] = symbol
-            profiled_iterations[symbol] = float(value)
-            experiment.substitutions[original_symbol] = symbol
-        symbol = symbol_by_loop[original]
+            name = "n_" + loop.position.split(":")[1]
+            if name in [s.name for s in self.profiled_iterations]:
+                # the same line of another file
+                name += "_" + str(original)
+            symbol = Symbol(name, positive=True)
+            self.profiled_iterations[symbol] = float(value)
+            self.substitutions[loop.iterations_symbol] = symbol
+        self.symbol_by_loop[original] = symbol
         for option in options:
             # a collapsed loop has the iterations of the entire nest
             option_symbol = cast(Loop, data_at(graph, option)).iterations_symbol
-            value = experiment.substitutions[option_symbol]
+            value = self.substitutions[option_symbol]
             if not value.free_symbols:
-                experiment.substitutions[option_symbol] = symbol * (value / profiled_iterations[symbol])
-    symbolic = dict(experiment.substitutions)
+                self.substitutions[option_symbol] = symbol * (value / self.profiled_iterations[symbol])
 
-    def get_costs(configuration: List[int]) -> Expr:
-        experiment.substitutions.clear()
-        experiment.substitutions.update(symbolic)
-        return sympy.expand(evaluate_configuration(experiment, configuration, arguments)[1].evalf())
+    def get_costs(self, configuration: List[int]) -> Expr:
+        key = tuple(sorted(configuration))
+        if key not in self.costs:
+            substitutions = dict(self.experiment.substitutions)
+            try:
+                # the evaluation modifies the substitutions
+                self.experiment.substitutions.clear()
+                self.experiment.substitutions.update(self.substitutions)
+                costs = evaluate_configuration(self.experiment, configuration, self.arguments)[1]
+                self.costs[key] = sympy.expand(costs.evalf())
+            finally:
+                self.experiment.substitutions.clear()
+                self.experiment.substitutions.update(substitutions)
+        return self.costs[key]
 
-    sequential_costs = get_costs(sequential)
-    option_costs: Dict[int, Expr] = dict()
-    for options in options_by_loop.values():
-        for option in options:
-            configuration = _apply(experiment, sequential, [option])
-            if check_configuration_validity(experiment, arguments, configuration):
-                option_costs[option] = get_costs(configuration)
-            else:
-                print(
-                    "Not plotted, as the optimizer regards it as invalid: "
-                    + _get_label(experiment, option)
-                    + " ["
-                    + str(option)
-                    + "]"
-                )
-    selection_costs: Optional[Expr] = None
-    if len(selection) > 1:
-        selection_costs = get_costs(_apply(experiment, sequential, selection))
+    def print_decision(self, decision_set: List[int], configurations: Dict[int, List[int]], selected: int) -> None:
+        """Plots the options compared for a loop during the search next to the entirely sequential program.
+        configurations holds the compared configuration for every valid option of the decision set."""
+        original = self.get_sequential_version(decision_set)
+        if original not in self.options_by_loop:
+            return
+        print("Decision for the loop at " + _get_position(self.experiment, original))
+        for option in decision_set:
+            if option not in configurations:
+                print("  rejected as invalid: " + self.__get_label(option))
+        if len(configurations) < 2:
+            print("  selected without alternatives: " + self.__get_label(selected))
+            return
+        labeled_costs = [("sequential program", self.get_costs(self.sequential))]
+        for option, configuration in configurations.items():
+            label = self.__get_label(option) + (" (selected)" if option == selected else "")
+            labeled_costs.append((label, self.get_costs(configuration)))
+        self.__print_curves(original, labeled_costs)
 
-    # compare the options for the profiled input
-    labeled_costs = [("sequential", sequential_costs)]
-    for options in options_by_loop.values():
-        labeled_costs += _get_labeled_costs(experiment, options, option_costs)
-    if selection_costs is not None:
-        labeled_costs.append(("entire selection", selection_costs))
-    print(
-        "Predicted execution time of the program for the profiled input\n"
-        + _draw_bars([(label, float(costs.subs(profiled_iterations)) / 1000) for label, costs in labeled_costs])
-    )
+    def print_summary(self, selection: List[int]) -> None:
+        """Compares the parallelization options, each applied on its own, and shows how they scale with the iterations
+        of the loop, if they are faster than the sequential version for any of the shown numbers. Only the loops of
+        the selection are considered, or all loops with options if nothing is selected."""
+        options_by_loop = {
+            original: options
+            for original, options in self.options_by_loop.items()
+            if not selection or any(option in selection for option in options)
+        }
+        if not options_by_loop:
+            print("No parallelization options to plot.")
+            return
 
-    # show the scaling with the iterations of the individual loops
-    not_faster: List[str] = []
-    for original, options in options_by_loop.items():
-        symbol = symbol_by_loop[original]
-        labeled_costs = [("sequential", sequential_costs)] + _get_labeled_costs(experiment, options, option_costs)
-        if len(labeled_costs) == 1:
-            continue
-        if selection_costs is not None:
-            labeled_costs.append(("entire selection", selection_costs))
-        others = {s: v for s, v in profiled_iterations.items() if s != symbol}
+        sequential_costs = self.get_costs(self.sequential)
+        labeled_costs_by_loop: Dict[int, List[Tuple[str, Expr]]] = dict()
+        for original, options in options_by_loop.items():
+            labeled_costs_by_loop[original] = []
+            for option in options:
+                configuration = _apply(self.experiment, self.sequential, [option])
+                if check_configuration_validity(self.experiment, self.arguments, configuration):
+                    labeled_costs_by_loop[original].append((self.__get_label(option), self.get_costs(configuration)))
+                else:
+                    print("Not plotted, as the optimizer regards it as invalid: " + self.__get_label(option))
+        selection_costs: List[Tuple[str, Expr]] = []
+        if len(selection) > 1:
+            configuration = _apply(self.experiment, self.sequential, selection)
+            selection_costs = [("entire selection", self.get_costs(configuration))]
+
+        # compare the options for the profiled input
+        labeled_costs = [("sequential", sequential_costs)]
+        for option_costs in labeled_costs_by_loop.values():
+            labeled_costs += option_costs
+        labeled_costs += selection_costs
+        print("Predicted execution time of the program for the profiled input")
+        print(
+            _draw_bars([(label, float(costs.subs(self.profiled_iterations)) / 1000) for label, costs in labeled_costs])
+        )
+
+        # show the scaling with the iterations of the individual loops
+        not_faster: List[str] = []
+        for original, option_costs in labeled_costs_by_loop.items():
+            if not option_costs:
+                continue
+            labeled_costs = [("sequential", sequential_costs)] + option_costs + selection_costs
+            if not self.__print_curves(original, labeled_costs, only_if_faster=True):
+                not_faster.append(_get_position(self.experiment, original))
+        if not_faster:
+            print(
+                "No scaling plots, as no option is faster than the sequential version for up to twice the profiled "
+                + "iterations: "
+                + ", ".join(dict.fromkeys(not_faster))
+            )
+
+    def __get_label(self, node_id: int) -> str:
+        return _get_label(self.experiment, node_id) + " [" + str(node_id) + "]"
+
+    def __print_curves(
+        self, original: int, labeled_costs: List[Tuple[str, Expr]], only_if_faster: bool = False
+    ) -> bool:
+        """The first entry is the sequential version. Returns False if nothing is printed."""
+        symbol = self.symbol_by_loop[original]
+        others = {s: v for s, v in self.profiled_iterations.items() if s != symbol}
         curves = [(label, costs.subs(others)) for label, costs in labeled_costs]
-        x_values = _get_x_values(profiled_iterations[symbol])
+        x_values = _get_x_values(self.profiled_iterations[symbol])
         samples = [_sample(costs, symbol, x_values) for _, costs in curves]
-        if not any(y < reference for y_values in samples[1:] for y, reference in zip(y_values, samples[0])):
-            not_faster.append(_get_position(experiment, original))
-            continue
+        if only_if_faster and not any(
+            y < reference for y_values in samples[1:] for y, reference in zip(y_values, samples[0])
+        ):
+            return False
         print(
             "Predicted execution time of the program over the iterations of the loop at "
-            + _get_position(experiment, original)
-            + "\n"
-            + _draw_curves(curves, samples, x_values, symbol, profiled_iterations[symbol])
+            + _get_position(self.experiment, original)
         )
-    if not_faster:
-        print(
-            "No scaling plots, as no option is faster than the sequential version for up to twice the profiled "
-            + "iterations: "
-            + ", ".join(dict.fromkeys(not_faster))
-        )
-
-
-def _get_labeled_costs(
-    experiment: Experiment, options: List[int], option_costs: Dict[int, Expr]
-) -> List[Tuple[str, Expr]]:
-    return [
-        (_get_label(experiment, option) + " [" + str(option) + "]", option_costs[option])
-        for option in options
-        if option in option_costs
-    ]
+        print(_describe_models(labeled_costs, curves, symbol))
+        print(_draw_curves(curves, samples, x_values, self.profiled_iterations[symbol]))
+        return True
 
 
 def _apply(experiment: Experiment, sequential: List[int], options: List[int]) -> List[int]:
@@ -189,7 +222,8 @@ def _get_position(experiment: Experiment, node_id: int) -> str:
 
 def _get_label(experiment: Experiment, node_id: int) -> str:
     loop = cast(Loop, data_at(experiment.optimization_graph, node_id))
-    label = _get_position(experiment, node_id) + " " + str(loop.suggestion_type)
+    label = _get_position(experiment, node_id) + " "
+    label += "sequential" if loop.represents_sequential_version() else str(loop.suggestion_type)
     if loop.collapse_level > 1:
         label += " collapse(" + str(loop.collapse_level) + ")"
     if loop.device_id is not None and loop.device_id != experiment.get_system().get_host_device_id():
@@ -222,11 +256,30 @@ def _sample(costs: Expr, symbol: Symbol, x_values: List[float]) -> List[float]:
     return [float(function(x)) / 1000 for x in x_values]
 
 
+def _describe_models(models: List[Tuple[str, Expr]], curves: List[Tuple[str, Expr]], symbol: Symbol) -> str:
+    """The complete models, and the ones which are plotted, i.e. depend on the iterations of a single loop only."""
+    lines = ["  Models in us, n_<line>: iterations of the loop at this line"]
+    for index, ((label, model), (_, reduced_model)) in enumerate(zip(models, curves)):
+        lines.append("  " + _get_colored_name(index, label))
+        lines.append("      " + str(sympy.N(model, 6)))
+        if model.free_symbols - {symbol}:
+            lines.append("      other loops as profiled: " + str(sympy.N(reduced_model, 6)))
+    return "\n".join(lines) + "\n"
+
+
+def _get_colored_name(index: int, label: str) -> str:
+    return colored(_get_letter(index) + " " + label, _COLORS[index % len(_COLORS)])
+
+
+def _get_letter(index: int) -> str:
+    """Identifies a curve if colors are not available"""
+    return chr(ord("A") + index % 26)
+
+
 def _draw_curves(
     curves: List[Tuple[str, Expr]],
     samples: List[List[float]],
     x_values: List[float],
-    symbol: Symbol,
     profiled: float,
 ) -> str:
     """The first curve is the sequential version."""
@@ -235,18 +288,16 @@ def _draw_curves(
     figure.x_label, figure.y_label = "iterations", "ms"
     figure.register_label_formatter(float, _format_tick)
     legend = [f"  profiled: {profiled:g} iterations"]
-    for index, ((label, costs), y_values) in enumerate(zip(curves, samples)):
+    for index, ((label, _), y_values) in enumerate(zip(curves, samples)):
         color = _COLORS[index % len(_COLORS)]
-        # the letter at the end of the line identifies it if colors are not available
-        letter = chr(ord("A") + index % 26)
         figure.plot(x_values, y_values, lc=color)
-        figure.text([x_values[-2]], [y_values[-2]], [letter], lc=color)  # text at the edge would be cut off
-        formula = str(sympy.N(costs, 6)).replace(str(symbol), "n")
-        legend.append("  " + colored(f"{letter} {label}", color) + f": {formula} us")
+        figure.text([x_values[-2]], [y_values[-2]], [_get_letter(index)], lc=color)  # text at the edge would be cut off
+        legend.append("  " + _get_colored_name(index, label))
         if index > 0:
-            legend.append("      " + _describe_break_even(x_values, samples[0], y_values))
-            if y_values in samples[1:index]:
-                legend.append("      same as " + chr(ord("A") + samples.index(y_values) % 26))
+            if y_values != samples[0]:
+                legend.append("      " + _describe_break_even(x_values, samples[0], y_values))
+            if y_values in samples[:index]:
+                legend.append("      same as " + _get_letter(samples.index(y_values)))
     # fit the axis to the values, otherwise the differences between options of small loops are invisible
     minimum, maximum = min(map(min, samples)), max(map(max, samples))
     margin = 0.05 * (maximum - minimum) or 1.0

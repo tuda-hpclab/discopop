@@ -21,6 +21,7 @@ from discopop_library.discopop_optimizer.optimization.evaluate import evaluate_c
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
 
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
+from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import CostModelPlotter
 from discopop_library.result_classes.OptimizerOutputPattern import OptimizerOutputPattern
 
 logger = logging.getLogger("Optimizer")
@@ -34,6 +35,7 @@ def greedy_search(
     available_decisions: Dict[FunctionRoot, List[List[int]]],
     arguments: OptimizerArguments,
     optimizer_dir: str,
+    plotter: CostModelPlotter,
 ) -> Optional[OptimizerOutputPattern]:
     """find a good combination of suggestions via greedy search"""
     global global_experiment
@@ -140,6 +142,14 @@ def greedy_search(
 
             #            made_decisions = sorted(local_results, key=lambda x: x[1])[0][0]
             print("Selection: ", __get_dicision_list(made_decisions), "costs:", best_option[1])
+
+            # show the compared options. __get_score returns the unmodified parameters
+            compared = {res[0][function_node.node_id][dcsi][0]: __get_dicision_list(res[0]) for res in local_results}
+            plotter.print_decision(
+                decision_set,
+                {decision: compared[decision] for decision in decision_set if decision in compared},
+                made_decisions[function_node.node_id][dcsi][0],
+            )
 
     if made_decisions_context is None:
         return None

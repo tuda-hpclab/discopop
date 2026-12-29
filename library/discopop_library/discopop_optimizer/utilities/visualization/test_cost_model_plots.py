@@ -7,14 +7,16 @@
 # directory for details.
 """Terminal plots of the predicted execution times."""
 
-from typing import Any, List
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, List, cast
 
 import pytest
 from sympy import Integer, Symbol  # type: ignore
 
 from discopop_library.discopop_optimizer.utilities.visualization import cost_model_plots as plots
 
-N = Symbol("n_1:275", positive=True)
+N = Symbol("n_275", positive=True)
 
 
 @pytest.mark.parametrize(
@@ -39,7 +41,7 @@ def test_the_baseline_and_all_options_are_drawn_in_braille(option_costs: Any) ->
     curves = [("sequential", 100 * N), ("do_all", option_costs), ("reduction", 200 + 20 * N), ("copy", option_costs)]
     samples: List[List[float]] = [plots._sample(costs, N, x_values) for _, costs in curves]
 
-    text = plots._draw_curves(curves, samples, x_values, N, 20)
+    text = plots._draw_curves(curves, samples, x_values, 20)
 
     plot, legend = text.split("profiled: 20 iterations")
     assert any("\u2801" <= character <= "\u28ff" for character in plot)
@@ -53,3 +55,64 @@ def test_a_bad_option_does_not_hide_the_differences_between_the_others() -> None
     assert (sequential.count("█"), parallel.count("█")) == (20, 5)
     assert "4x" in parallel
     assert "▶" in bad and "1,000,000.00 ms" in bad
+
+
+def test_a_decision_shows_the_baseline_and_all_compared_options(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The loop 1 has the parallel versions 2, 3 (identical costs) and 4 (invalid)."""
+    iterations = Symbol("iterations")
+    nodes = {
+        node_id: SimpleNamespace(
+            position="1:275",
+            iterations_symbol=iterations,
+            suggestion_type=suggestion_type,
+            collapse_level=1,
+            device_id=0,
+            represents_sequential_version=lambda is_sequential=(suggestion_type is None): is_sequential,
+        )
+        for node_id, suggestion_type in ((1, None), (2, "do_all"), (3, "reduction"), (4, "do_all"))
+    }
+    experiment: Any = SimpleNamespace(
+        optimization_graph=nodes,
+        substitutions={iterations: Integer(20)},
+        file_mapping={1: Path("md.cpp")},
+        get_system=lambda: SimpleNamespace(get_host_device_id=lambda: 0),
+    )
+    evaluated = []
+
+    def evaluate(_experiment: Any, configuration: List[int], _arguments: Any) -> Any:
+        evaluated.append(configuration)
+        factor = 100 if configuration == [1] else 10
+        return configuration, factor * _experiment.substitutions[iterations], None
+
+    monkeypatch.setattr(plots, "data_at", lambda graph, node_id: graph[node_id])
+    monkeypatch.setattr(plots, "get_available_decisions_for_functions", lambda *_: {"main": [[2, 1, 3, 4]]})
+    monkeypatch.setattr(plots, "evaluate_configuration", evaluate)
+    plotter = plots.CostModelPlotter(experiment, cast(Any, None))
+
+    plotter.print_decision([2, 1, 3, 4], {2: [2], 1: [1], 3: [3]}, selected=2)
+
+    output = capsys.readouterr().out
+    assert "rejected as invalid: md.cpp:275 do_all [4]" in output
+    models, _ = output.split("   (ms)")
+    assert models.count("100.0*n_275") == 2  # above the plot
+    for line in (
+        "A sequential program\n      100.0*n_275\n",
+        "B md.cpp:275 do_all [2] (selected)\n      10.0*n_275\n",
+        "C md.cpp:275 sequential [1]\n      100.0*n_275\n",
+        "D md.cpp:275 reduction [3]\n      10.0*n_275\n",
+        "same as A",
+        "same as B",
+    ):
+        assert line in output
+    assert evaluated == [[1], [2], [3]]  # the baseline is evaluated once only
+    assert experiment.substitutions == {iterations: Integer(20)}
+
+
+def test_the_plotted_model_is_shown_next_to_the_complete_one() -> None:
+    other = Symbol("n_280", positive=True)
+
+    text = plots._describe_models([("sequential", N * other + 5)], [("sequential", 3 * N + 5)], N)
+
+    assert "      n_275*n_280 + 5.0\n      other loops as profiled: 3.0*n_275 + 5.0\n" in text

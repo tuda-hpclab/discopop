@@ -31,7 +31,7 @@ Run the tool from inside the `.discopop` directory.
 ## Output
 The optimizer extends the original set of patterns with its results and stores them in `optimizer/patterns.json` (inside `.discopop`), next to the experiment data of the run.
 
-After saving the results, the optimizer plots the predicted execution times in the terminal: the parallelization options compared for the profiled input, and how they scale with the iterations of their loops next to the sequential version. It considers the selected loops, or all loops with options if nothing is selected (e.g. `-o 0`). The plots can be interrupted with Ctrl+C.
+The greedy search (`-o 1`) shows for every decision the performance models of the compared options and plots the predicted execution time of the program over the iterations of the loop, next to the entirely sequential program. After saving the results, the optimizer plots the predicted execution times in the terminal: the parallelization options compared for the profiled input, and how they scale with the iterations of their loops next to the sequential version. It considers the selected loops, or all loops with options if nothing is selected (e.g. `-o 0`). The plots can be interrupted with Ctrl+C.
 
 The [patch generator](Patch_generator.md) does not read this file by default. To create patches for it, run:
 ```bash
