@@ -6,8 +6,7 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-from typing import List, cast, Set
-from discopop_explorer.aliases.NodeID import NodeID
+from typing import List, Set
 from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.functions.PEGraph.queries.edges import out_edges
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
@@ -103,12 +102,13 @@ def __nested_parallelism_found(experiment: Experiment, configuration: List[int],
                 if cid not in visited_nodes and cid not in children_queue
             ],
         )
-        if arguments.check_called_function_for_nested_parallelism:
+        # nodes without a CU (e.g. ContextSnapshot) call nothing, but out_edges(pet, None) returns all edges
+        if arguments.check_called_function_for_nested_parallelism and current_node.original_cu_id is not None:
             # add called functions
             called_cu_ids: List[str] = [
                 str(t)
                 for s, t, d in out_edges(
-                    experiment.detection_result.pet, cast(NodeID, current_node.original_cu_id), EdgeType.CALLSNODE
+                    experiment.detection_result.pet, current_node.original_cu_id, EdgeType.CALLSNODE
                 )
             ]
             # filter for called FunctionRoots
