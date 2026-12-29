@@ -28,6 +28,7 @@ from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
 from discopop_library.discopop_optimizer.classes.system.devices.CPU import CPU
 from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system.devices.GPU import GPU
+from discopop_library.discopop_optimizer.suggestions.importers.matching import copy_classification, is_pattern_of_loop
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
 from discopop_library.result_classes.OptimizerOutputPattern import OptimizerOutputPattern
 
@@ -36,8 +37,13 @@ logger = logging.getLogger("Optimizer")
 
 
 def import_suggestion(
-    graph: nx.DiGraph, suggestion: DoAllInfo, get_next_free_node_id_function: Callable[[], int], environment: Experiment
+    graph: nx.DiGraph,
+    suggestion: DoAllInfo,
+    get_next_free_node_id_function: Callable[[], int],
+    environment: Experiment,
+    loops: Set[int],
 ) -> nx.DiGraph:
+    """loops: the loops which can be parallelized by the suggestion"""
     # find a node which belongs to the suggestion
     buffer = [n for n in graph.nodes]
     # get all devices which can be used to execute the suggestion
@@ -47,7 +53,9 @@ def import_suggestion(
 
     for node in buffer:
         introduced_options: Set[int] = set()
-        if suggestion.node_id == data_at(graph, node).cu_id and type(data_at(graph, node)) is Loop:
+        if node in loops and is_pattern_of_loop(
+            environment.detection_result.pet, data_at(graph, node).cu_id, suggestion.node_id
+        ):
             # save node in introduced_options to mark as mutually exclusive
             introduced_options.add(node)
             environment.pattern_id_to_decisions_dict[suggestion.pattern_id] = [node]
@@ -122,6 +130,7 @@ def import_suggestion(
                         environment.detection_result.pet,
                         environment.detection_result.pet.node_at(cast(NodeID, node_data_copy.original_cu_id)),
                     )
+                    copy_classification(suggestion, pattern_info)
                     pattern_info.collapse_level = suggestion.collapse_level
                     pattern_info.device_id = device_id
                     pattern_info.device_type = environment.get_system().get_device(device_id).get_device_type()

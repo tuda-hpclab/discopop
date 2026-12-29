@@ -1,0 +1,169 @@
+# This file is part of the DiscoPoP software (http://www.discopop.tu-darmstadt.de)
+#
+# Copyright (c) 2020, Technische Universitaet Darmstadt, Germany
+#
+# This software may be modified and distributed under the terms of
+# the 3-Clause BSD License.  See the LICENSE file in the package base
+# directory for details.
+"""The loops are selected by their times and entries in the runs of the hotspot detection."""
+
+import itertools
+import json
+import random
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+import pytest
+
+from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
+from discopop_library.discopop_optimizer.classes.system.System import System
+from discopop_library.discopop_optimizer.classes.system.system_utils import DEFAULT_HOTSPOT_SLOWDOWN
+from discopop_library.discopop_optimizer.optimization import measured_selection
+from discopop_library.discopop_optimizer.optimization.measured_selection import Candidate
+from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
+
+Optimize = Callable[..., Experiment]
+# line -> time and entries in every run, None if the run did not execute the loop
+Runs = Dict[int, List[Optional[Tuple[float, Optional[int]]]]]
+
+
+def _write_hotspots(directory: Path, main: List[float], loops: Runs) -> None:
+    """The program of the fixture explored_program: the loop in line 6 contains the one in line 7."""
+    regions: List[Dict[str, Any]] = [
+        {"typ": "FUNCTION", "lineNum": line, "name": name, "runtimes": main, "entries": [1] * len(main)}
+        for name, line in (("main", 18), ("_Z4fillv", 5), ("_Z3sumv", 11))
+    ]
+    for region in regions:
+        region["runs"] = list(range(len(main)))
+    for line, values in loops.items():
+        measured = [(run, value) for run, value in enumerate(values) if value is not None]
+        region = {"typ": "LOOP", "lineNum": line, "name": "", "runs": [run for run, _ in measured]}
+        region["runtimes"] = [time for _, (time, _) in measured]
+        region["entries"] = [entries for _, (_, entries) in measured]
+        regions.append(region)
+    for index, region in enumerate(regions):
+        region.update({"csid": index, "fid": 1, "hotness": "YES", "avr": sum(region["runtimes"])})
+    path = directory / "hotspot_detection" / "Hotspots.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"code_regions": regions}))
+
+
+def _get_selection(experiment: Experiment) -> Set[Tuple[str, int]]:
+    """The positions of the selected loops and the numbers of collapsed loops."""
+    # the explorer results can contain earlier entries
+    output: Any = experiment.detection_result.patterns.optimizer_output[-1]
+    loops: List[Any] = [data_at(experiment.optimization_graph, node) for node in output.decisions]
+    return {
+        (loop.position, max(loop.collapse_level, getattr(loop.suggestion, "collapse_level", 1)))
+        for loop in loops
+        if not loop.represents_sequential_version()
+    }
+
+
+def test_the_runs_are_weighted_by_their_time(
+    explored_program: Path, optimize: Optimize, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Both loops lose time in the small runs. The one in line 19 gains more in the large run, the reduction less."""
+    _write_hotspots(
+        explored_program,
+        [1.0, 1.0, 100.0],
+        {19: [(0.1, 1000), (0.1, 1000), (50.0, 1000)], 13: [(0.1, 1000), (0.1, 1000), (1.0, 1000)]},
+    )
+
+    assert _get_selection(optimize(explored_program, optimization_level=1)) == {("1:19", 1)}
+
+    output = capsys.readouterr().out
+    assert "* code.cpp:19 do_all" in output and "  code.cpp:13 reduction" in output
+    assert "Not considered, as the hotspot data holds no time or entries: code.cpp:6, code.cpp:7" in output
+
+
+@pytest.mark.parametrize("entries, expected", [(1000, {("1:19", 1)}), (1000000, set())])
+def test_the_entries_decide_for_the_same_time(
+    explored_program: Path, optimize: Optimize, entries: int, expected: Set[Tuple[str, int]]
+) -> None:
+    _write_hotspots(explored_program, [1.0, 100.0], {19: [(0.5, 1000), (50.0, entries)]})
+
+    assert _get_selection(optimize(explored_program, optimization_level=1)) == expected
+
+
+@pytest.mark.parametrize("inner_entries, expected", [(1, {("1:7", 1)}), (10000, {("1:6", 1)})])
+def test_the_better_loop_of_a_nest_is_selected(
+    explored_program: Path, optimize: Optimize, inner_entries: int, expected: Set[Tuple[str, int]]
+) -> None:
+    """The outer loop is entered often. It is not collapsed, as the measurements do not tell a difference."""
+    _write_hotspots(explored_program, [10.0], {6: [(9.0, 1000)], 7: [(8.9, inner_entries)]})
+
+    assert _get_selection(optimize(explored_program, optimization_level=1)) == expected
+
+
+def test_a_loop_which_was_not_executed_in_every_run(explored_program: Path, optimize: Optimize) -> None:
+    _write_hotspots(explored_program, [1.0, 10.0], {19: [None, (5.0, 1)]})
+
+    assert _get_selection(optimize(explored_program, optimization_level=1)) == {("1:19", 1)}
+
+
+def test_without_entries_the_performance_models_are_compared(
+    explored_program: Path, optimize: Optimize, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_hotspots(explored_program, [1.0, 10.0], {19: [(0.5, None), (5.0, 1)]})
+
+    optimize(explored_program, optimization_level=1)
+
+    output = capsys.readouterr().out
+    assert "Measure again" in output and "Greedy searching function" in output
+
+
+def test_the_best_combination_is_found() -> None:
+    """An outer loop has to save more than its inner loops together. Compared with all combinations."""
+    conflicts = {1: {2, 3}, 2: {1}, 3: {1}}
+    find = measured_selection._find_best_combination
+    assert find({1: (10, 0), 2: (6, 0), 3: (6, 0)}, conflicts) == [2, 3]
+    assert find({1: (10, 0), 2: (6, 0), 3: (3, 0)}, conflicts) == [1]
+    # equal savings: the version which is not collapsed
+    assert find({1: (10, -1), 2: (10, 0)}, {1: {2}, 2: {1}}) == [2]
+
+    generator = random.Random(0)
+    for _ in range(30):
+        ranks = {option: (generator.randint(1, 50), 0) for option in range(9)}
+        conflicts = {option: set() for option in ranks}
+        for first, second in itertools.combinations(ranks, 2):
+            if generator.random() < 0.3:
+                conflicts[first].add(second)
+                conflicts[second].add(first)
+        combinations = itertools.chain.from_iterable(itertools.combinations(ranks, n) for n in range(10))
+        best = max(
+            sum(ranks[o][0] for o in combination)
+            for combination in combinations
+            if not any(conflicts[o].intersection(combination) for o in combination)
+        )
+        found = find(ranks, conflicts)
+        assert not any(conflicts[o].intersection(found) for o in found)
+        assert sum(ranks[o][0] for o in found) == best
+
+
+def test_loops_at_the_same_position_are_alternatives(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The instances of a template share the measured time and the pragma."""
+    monkeypatch.setattr(measured_selection, "check_configuration_validity", lambda *_: True)
+    monkeypatch.setattr(measured_selection, "apply_options", lambda _, __, options: options)
+    evaluator: Any = SimpleNamespace(experiment=SimpleNamespace(optimization_graph=None), arguments=None, sequential=[])
+    candidates = [Candidate(option, (1, line), "", False, {0: 1.0}) for option, line in ((1, 5), (2, 5), (3, 9))]
+
+    assert measured_selection._get_conflicts(evaluator, candidates) == {1: {2}, 2: {1}, 3: set()}
+
+
+@pytest.mark.parametrize("value", [None, 45, 0])
+def test_the_slowdown_of_the_system_configuration(experiment: Experiment, value: Optional[int]) -> None:
+    path = Path(experiment.arguments.system_configuration_path)
+    configuration = json.loads(path.read_text())
+    assert configuration.pop("hotspot_slowdown") == DEFAULT_HOTSPOT_SLOWDOWN
+    if value is not None:
+        configuration["hotspot_slowdown"] = value
+    path.write_text(json.dumps(configuration))
+
+    if value == 0:
+        with pytest.raises(ValueError, match="hotspot_slowdown"):
+            System(experiment.arguments)
+    else:
+        expected = DEFAULT_HOTSPOT_SLOWDOWN if value is None else value
+        assert System(experiment.arguments).get_hotspot_slowdown() == expected

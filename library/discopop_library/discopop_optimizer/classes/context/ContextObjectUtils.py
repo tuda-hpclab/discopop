@@ -7,7 +7,7 @@
 # directory for details.
 from typing import cast
 
-from sympy import Integer, Symbol  # type: ignore
+from sympy import Add, Integer, Symbol  # type: ignore
 
 from discopop_library.discopop_optimizer.CostModels.CostModel import CostModel
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
@@ -19,7 +19,7 @@ def get_transfer_costs(context: ContextObject, environment: Experiment) -> CostM
     calculates an estimation for the added transfer costs under the assumption,
     that no transfers happen concurrently and every transfer is executed in a blocking, synchronous manner.
     """
-    total_transfer_costs = Integer(0)
+    costs = []
     symbolic_memory_region_sizes = True
     symbol_value_suggestions = dict()
     for update in context.necessary_updates:
@@ -29,7 +29,7 @@ def get_transfer_costs(context: ContextObject, environment: Experiment) -> CostM
         target_device = system.get_device(cast(int, update.target_device_id))
         initialization_costs = system.get_network().get_transfer_initialization_costs(source_device, target_device)
 
-        total_transfer_costs += initialization_costs
+        costs.append(initialization_costs)
 
         # add costs incurred by the transfer itself
         transfer_speed = system.get_network().get_transfer_speed(source_device, target_device)
@@ -49,7 +49,9 @@ def get_transfer_costs(context: ContextObject, environment: Experiment) -> CostM
         # * 1000000 gets removed due to mathematics
         transfer_costs = transfer_size / transfer_speed
 
-        total_transfer_costs += transfer_costs
+        costs.append(transfer_costs)
+    # a single sum is much faster than adding the costs one after the other
+    total_transfer_costs = Add(*costs)
     if symbolic_memory_region_sizes:
         return CostModel(Integer(0), total_transfer_costs, symbol_value_suggestions=symbol_value_suggestions)
     else:

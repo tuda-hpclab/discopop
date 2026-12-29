@@ -119,6 +119,10 @@ class MeasurementRun:
     its own log (the Project Manager GUI does; the CLI, the MCP server and the
     benchmark harnesses do not), which are synthesized from the result files on
     disk and displayed as external.
+
+    ``regions`` holds the runtime of every measured region and ``entries`` how
+    often it was entered. A region without an entry count (a result of an older
+    runtime) is missing in ``entries``: the count is unknown, not zero.
     """
 
     index: int
@@ -127,6 +131,7 @@ class MeasurementRun:
     time: Optional[float] = None
     code: Optional[int] = None
     regions: Dict[str, float] = field(default_factory=dict)
+    entries: Dict[str, int] = field(default_factory=dict)
 
     @property
     def is_external(self) -> bool:
@@ -227,6 +232,51 @@ def parse_hotspot_result(text: str) -> Dict[int, float]:
     return runtimes
 
 
+def parse_hotspot_entries(text: str) -> Dict[int, int]:
+    """The entry counts of one ``hotspot_result_<N>.txt`` as ``{id: entries}``.
+
+    The count is the optional third field of a line. Ids without one are left
+    out: results of older runtimes do not have it, and the runtime omits it for a
+    region it did not see the end of.
+    """
+    entries: Dict[int, int] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        try:
+            entries[int(fields[0])] = int(fields[2])
+        except ValueError:
+            continue
+    return entries
+
+
+def render_result_line(csid: int, runtime: float, entries: Optional[int]) -> str:
+    """One line of a ``hotspot_result_<N>.txt``; an unknown entry count is left out."""
+    return f"{csid} {runtime:.9f}" + ("" if entries is None else f" {entries}") + "\n"
+
+
+def resolve_measurements(text: str, keys: Dict[int, RegionKey]) -> Tuple[Dict[str, float], Dict[str, int]]:
+    """The runtimes and the entry counts of one result file by region key.
+
+    Regions without a runtime are left out of both (see :func:`collect_runs`).
+    """
+    counts = parse_hotspot_entries(text)
+    regions: Dict[str, float] = {}
+    entries: Dict[str, int] = {}
+    for csid, runtime in parse_hotspot_result(text).items():
+        key = keys.get(csid)
+        if key is None or runtime <= 0:
+            continue
+        serialized = key.serialize()
+        regions[serialized] = runtime
+        # several ids can have the same key: time and count have to be those of the same id
+        entries.pop(serialized, None)
+        if csid in counts:
+            entries[serialized] = counts[csid]
+    return regions, entries
+
+
 # ---------------------------------------------------------------------------
 # merging runs across builds
 # ---------------------------------------------------------------------------
@@ -297,13 +347,9 @@ def collect_runs(private: str, keys: Dict[int, RegionKey]) -> List[MeasurementRu
                 text = f.read()
         except OSError:
             continue
-        regions: Dict[str, float] = {}
-        for csid, runtime in parse_hotspot_result(text).items():
-            key = keys.get(csid)
-            if key is not None and runtime > 0:
-                regions[key.serialize()] = runtime
+        regions, entries = resolve_measurements(text, keys)
         if regions:
-            runs.append(MeasurementRun(index=index, regions=regions))
+            runs.append(MeasurementRun(index=index, regions=regions, entries=entries))
     return runs
 
 
@@ -345,7 +391,7 @@ def write_merged_analysis_input(
             for serialized, runtime in sorted(run.regions.items()):
                 csid = ids.get(serialized)
                 if csid is not None:
-                    f.write(f"{csid} {runtime:.9f}\n")
+                    f.write(render_result_line(csid, runtime, run.entries.get(serialized)))
 
     return len(keys)
 

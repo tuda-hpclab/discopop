@@ -64,6 +64,10 @@ def from_optimizer_output(
         suggestion_strings_with_mapping["device_update"] = []
     for data_movement in optimizer_output["data_movement"]:
         update_obj = construct_update_from_dict(data_movement)
+        if update_obj.source_device_id == update_obj.target_device_id == optimizer_output["host_device_id"]:
+            # no pragma is required for data that stays on the host. Such updates may be located at function exit nodes,
+            # which do not belong to a source file
+            continue
         suggestion_strings_with_mapping["device_update"].append(
             (update_obj.get_pattern_string(detection_result.pet), None, None)
         )

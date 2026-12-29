@@ -19,7 +19,7 @@ views, the MCP server) is unchanged.
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Tuple
 
 from discopop_library.ProjectManager.plots import hotspot_data
@@ -32,10 +32,13 @@ _KIND_WORDS = {hotspot_data.KIND_FUNCTION: "func", hotspot_data.KIND_LOOP: "loop
 
 @dataclass(frozen=True)
 class ImportedRun:
-    """A run as stored in the project: its result file number and its runtimes by region key (idle regions left out)."""
+    """A run as stored in the project: its result file number and its runtimes by region key (idle regions left out).
+
+    ``entries``: how often each region was entered, without the regions this is unknown for."""
 
     index: int
     regions: Dict[str, float]
+    entries: Dict[str, int] = field(default_factory=dict)
 
 
 def _read(path: PATH) -> str:
@@ -140,18 +143,18 @@ def import_run(project_root: PATH, dot_dp: PATH, tree: PATH, run_dot: PATH) -> L
     index = max(taken + [-1]) + 1
     imported: List[ImportedRun] = []
     for name in names:
-        runtimes = hotspot_data.parse_hotspot_result(_read(os.path.join(run_private, name)))
-        regions: Dict[str, float] = {}
+        text = _read(os.path.join(run_private, name))
+        runtimes = hotspot_data.parse_hotspot_result(text)
+        counts = hotspot_data.parse_hotspot_entries(text)
         lines = ""
         for csid, runtime in sorted(runtimes.items()):
             # a region that never ran carries no information (the program writes a row for every region)
             if runtime <= 0 or csid not in global_ids:
                 continue
-            lines += f"{global_ids[csid]} {runtime:.9f}\n"
-            regions[keys[csid].serialize()] = runtime
+            lines += hotspot_data.render_result_line(global_ids[csid], runtime, counts.get(csid))
         with open(os.path.join(private, f"hotspot_result_{index}.txt"), "w") as f:
             f.write(lines)
-        imported.append(ImportedRun(index, regions))
+        imported.append(ImportedRun(index, *hotspot_data.resolve_measurements(text, keys)))
         index += 1
 
     _record_instrumented_directories(os.path.abspath(run_dot), dot_dp)

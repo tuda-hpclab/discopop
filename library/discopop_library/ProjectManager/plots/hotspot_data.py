@@ -17,7 +17,7 @@ Three artefacts of the hotspot detection tooling are read:
   the instrumentation pass: ``<id> loop <line> <fid>`` or
   ``<id> func <line> <fid> <name>``.
 * ``hotspot_detection/private/hotspot_result_<N>.txt`` -- one profiled run:
-  ``<id> <runtime>`` per line.
+  ``<id> <runtime> [<entries>]`` per line (no entry count: unknown).
 * ``hotspot_detection/Hotspots.json`` -- the analyzer's output, one entry per
   code region with its per-run runtimes and its ``YES``/``MAYBE``/``NO`` hotness.
 
@@ -56,10 +56,13 @@ from discopop_hotspot_analyzer.region_keys import (  # noqa: F401  (re-exported)
     merged_dir,
     parse_cs_id,
     parse_file_mapping,
+    parse_hotspot_entries,
     parse_hotspot_result,
     private_dir,
     render_merged_analysis_input,
+    render_result_line,
     resolve_keys,
+    resolve_measurements,
     result_file_indices,
     write_merged_analysis_input,
 )
@@ -82,10 +85,13 @@ __all__ = [
     "merged_dir",
     "parse_cs_id",
     "parse_file_mapping",
+    "parse_hotspot_entries",
     "parse_hotspot_result",
     "private_dir",
     "render_merged_analysis_input",
+    "render_result_line",
     "resolve_keys",
+    "resolve_measurements",
     "result_file_indices",
     "write_merged_analysis_input",
 ]
@@ -116,6 +122,8 @@ class HotspotRegion:
     ratio: float
     hotness: str
     share: float = 0.0  # avg / sum of all avgs; filled in by parse_hotspots_json
+    # how often the region was entered in each run of ``runtimes`` (None: unknown); empty for older results
+    entries: List[Optional[int]] = field(default_factory=list)
 
 
 @dataclass
@@ -186,6 +194,7 @@ def parse_hotspots_json(data: Dict[str, Any], keys: Dict[int, RegionKey]) -> Lis
                 maximum=float(entry.get("maxVal", 0.0)),
                 ratio=float(entry.get("ratio", 0.0)),
                 hotness=str(entry.get("hotness", HOTNESS_NO)),
+                entries=[None if value is None else int(value) for value in entry.get("entries", [])],
             )
         )
 
@@ -273,6 +282,7 @@ def deserialize_log(data: Dict[str, Any]) -> MeasurementLog:
             continue
         raw_regions = entry.get("regions", {})
         regions = {str(key): float(value) for key, value in raw_regions.items()}
+        entries = {str(key): int(value) for key, value in entry.get("entries", {}).items()}
         runs.append(
             MeasurementRun(
                 index=index,
@@ -281,6 +291,7 @@ def deserialize_log(data: Dict[str, Any]) -> MeasurementLog:
                 time=entry.get("time"),
                 code=entry.get("code"),
                 regions=regions,
+                entries=entries,
             )
         )
     runs.sort(key=lambda run: run.index)
@@ -306,6 +317,7 @@ def serialize_log(log: MeasurementLog) -> Dict[str, Any]:
                 "time": run.time,
                 "code": run.code,
                 "regions": run.regions,
+                "entries": run.entries,
             }
             for run in log.runs
         ],

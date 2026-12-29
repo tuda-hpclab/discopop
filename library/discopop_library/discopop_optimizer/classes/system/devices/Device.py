@@ -45,6 +45,14 @@ class Device(object):
     def get_compute_init_delays(self) -> Dict[str, float]:
         return self.__compute_init_delays
 
+    def get_start_up_delay(self, suggestion_type: str) -> float:
+        """The time in micro seconds it takes a CPU to start a parallel loop of the type do_all or reduction. A
+        reduction without a value of its own is regarded as a do-all."""
+        do_all_delay = self.__compute_init_delays.get("doall", 0)
+        if suggestion_type == "reduction":
+            return self.__compute_init_delays.get("reduction", do_all_delay)
+        return do_all_delay
+
     def get_compute_capability(self) -> Expr:
         return self.__frequency
 

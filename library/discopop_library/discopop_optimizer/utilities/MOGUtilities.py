@@ -90,6 +90,11 @@ def get_in_mutex_edges(graph: nx.DiGraph, node_id: int) -> List[int]:
     return [edge[0] for edge in graph.out_edges(node_id, data="data") if isinstance(edge[2], MutuallyExclusiveEdge)]
 
 
+def get_mutex_sources(graph: nx.DiGraph, node_id: int) -> List[int]:
+    """Returns a list of node ids which have an outgoing mutual exclusivity edge to node_id"""
+    return [edge[0] for edge in graph.in_edges(node_id, data="data") if isinstance(edge[2], MutuallyExclusiveEdge)]
+
+
 def get_out_mutex_edges(graph: nx.DiGraph, node_id: int) -> List[int]:
     """Returns a list of node ids which are mutually exclusive to the current node_id"""
     return [edge[1] for edge in graph.out_edges(node_id, data="data") if isinstance(edge[2], MutuallyExclusiveEdge)]
@@ -455,12 +460,15 @@ def get_all_function_nodes(graph: nx.DiGraph) -> List[int]:
 def get_all_nodes_in_function(graph: nx.DiGraph, function_id: int) -> List[int]:
     result_list: List[int] = []
     queue: List[int] = [function_id]
+    found = {function_id}
     while len(queue) > 0:
         current = queue.pop()
         if current != function_id:
             result_list.append(current)
-        queue += [c for c in get_children(graph, current) if c not in result_list and c not in queue]
-        queue += [s for s in get_successors(graph, current) if s not in result_list and s not in queue]
+        for node in get_children(graph, current) + get_successors(graph, current):
+            if node not in found:
+                found.add(node)
+                queue.append(node)
 
     #    for node_id in graph.nodes:
     #        if function_id in get_all_parents(graph, node_id):
@@ -737,3 +745,18 @@ def __parallel_get_decisions_from_node(function_node: int) -> Tuple[int, List[Li
 #            return tmp_result
 
 # return function_node, get_decisions_from_node(function_node, [])
+
+
+def apply_options(graph: nx.DiGraph, sequential: List[int], options: List[int]) -> List[int]:
+    """Replace the sequential versions of loops by the given options and the versions they require."""
+    chosen = list(options)
+    for node_id in chosen:  # grows during the iteration
+        chosen += [r for r in get_requirements(graph, node_id) if r not in chosen]
+    result = []
+    for original in sequential:
+        # mutually exclusive nodes are versions of the same loop
+        alternatives = [
+            node_id for node_id in chosen if node_id == original or original in get_out_mutex_edges(graph, node_id)
+        ]
+        result.append(alternatives[0] if alternatives else original)
+    return result

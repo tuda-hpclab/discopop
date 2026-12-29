@@ -410,6 +410,7 @@ class HotspotSession:
                                 time=elapsed,
                                 code=code,
                                 regions=item.regions,
+                                entries=item.entries,
                             )
                         )
                         ctx.output(f"Recorded run {item.index}.\n")
@@ -469,18 +470,12 @@ class HotspotSession:
 
     def resolve_run_regions(
         self, private: str, index: int, keys: Dict[int, hotspot_data.RegionKey]
-    ) -> Dict[str, float]:
-        """One run's measurements, keyed by resolved region key rather than id."""
+    ) -> Tuple[Dict[str, float], Dict[str, int]]:
+        """One run's runtimes and entry counts, keyed by resolved region key rather than id."""
         text = read_text(os.path.join(private, f"hotspot_result_{index}.txt"))
         if text is None:
-            return {}
-        regions: Dict[str, float] = {}
-        for csid, runtime in hotspot_data.parse_hotspot_result(text).items():
-            key = keys.get(csid)
-            # Regions that never ran dominate the file and carry no information.
-            if key is not None and runtime > 0:
-                regions[key.serialize()] = runtime
-        return regions
+            return {}, {}
+        return hotspot_data.resolve_measurements(text, keys)
 
     def runs_for_analysis(self) -> List[MeasurementRun]:
         """The accumulated runs, each with its per-region measurements resolved.
@@ -499,7 +494,8 @@ class HotspotSession:
         runs: List[MeasurementRun] = []
         for run in hotspot_data.merge_external_runs(log, hotspot_data.result_file_indices(private)):
             if not run.regions:
-                run = replace(run, regions=self.resolve_run_regions(private, run.index, keys))
+                regions, entries = self.resolve_run_regions(private, run.index, keys)
+                run = replace(run, regions=regions, entries=entries)
             if run.regions:
                 runs.append(run)
         return runs

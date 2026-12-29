@@ -11,7 +11,7 @@ nav_order: 12
 
 {: .note }
 The optimizer is experimental. It is not part of the [GUI](GUI.md) or [MCP server](MCP_server.md) pipeline; both use the [autotuner](Autotuner.md) to select suggestions.
-<!-- UNVERIFIED: on the checkout's example/example.cpp, discopop_optimizer stopped with a KeyError in PETParser while building the optimization graph -->
+<!-- Known on example/example.cpp: the GPU patches (-s) do not compile, as they map the loop variable before it is declared -->
 
 ## Purpose
 - Build an optimization graph from the program execution graph and the patterns found by the [explorer](Explorer.md), and evaluate mappings of the patterns to the devices described in a system configuration.
@@ -26,10 +26,25 @@ Run the tool from inside the `.discopop` directory.
 
 ## Optional input
 - Overhead measurements of the target system obtained with the OpenMP microbenchmark suite ([OpenMP-Microbench](https://github.com/discopop-project/OpenMP-Microbench)), passed with `--doall-microbench-file` and `--reduction-microbench-file`. <!-- UNVERIFIED: the link was not checked -->
-- A system configuration file (`optimizer/system_configuration.json` by default). The optimizer creates a default one if the file does not exist.
+- A system configuration file (`optimizer/system_configuration.json` by default). The optimizer creates one if the file does not exist, with values measured on this machine if possible (see [below](#calibration)). Only devices with `"enabled": true` (or without this property) are considered; the default file contains two GPUs as disabled examples. An existing file is only changed by `--calibrate`.
+  - `compute_init_delays[us]`: time to start a parallel loop (`doall`) and one with a reduction (`reduction`, the value of `doall` if missing). It decides which small loops are worth being parallelized, so it should fit the target system.
+  - `hotspot_slowdown` (default: 20): how much longer a run with the instrumentation of the hotspot detection takes than a run of the optimized program. It relates the measured times to the start-up delays and does not have to be exact (measured: 43-50 for LULESH, 7-13 for miniFE).
+- [Hotspot detection](Hotspot_detection.md) results. Only the loops of hot functions (`YES`) and of the functions calling them are considered then, and `-o 1` selects the loops by their measured behavior (see below).
+
+## Calibration
+When the optimizer creates the system configuration file, it measures the CPU of the machine with the package `discopop-openmp-microbench` (about 2 seconds): the start-up delays of parallel loops (`compute_init_delays[us]`) and the `speedup` of a compute-bound loop, for `OMP_NUM_THREADS` threads or, if it is not set, all CPUs. The entry `calibration` of the file names the compiler and the number of threads.
+
+- Without the package or a usable compiler, the default delays are used and a warning tells the reason. `--no-calibrate` skips the measurement.
+- `--calibrate` repeats the measurement for the `threads` in an existing file. It replaces `compute_init_delays[us]`, `speedup` and `processors` of the host and keeps everything else. If the measurement fails, the optimizer stops and the file is not changed.
+- The delays depend on the OpenMP runtime, so measure with the compiler of the parallelized program: `$CXX` (unless it is a wrapper of DiscoPoP), otherwise `clang++` or the newest `clang++-<N>`.
+- Run it on the machine which executes the parallelized program, e.g. a compute node instead of a login node, and without other programs, as they lower the speedup considerably.
 
 ## Output
 The optimizer extends the original set of patterns with its results and stores them in `optimizer/patterns.json` (inside `.discopop`), next to the experiment data of the run.
+
+If hotspot data with entry counts exists, `-o 1` selects the combination of loops which saves the most time in the measured runs. In every run, a parallel loop saves a share of its measured time and costs its start-up delay for every entry; the savings are summed over all runs, so longer runs count more. No assumption is made about how the inputs of the runs differ, so measure inputs which represent the intended use. Loops which exclude each other (e.g. nested loops) are compared as entire combinations: an outer loop has to save more than its inner loops together. The optimizer prints the saved share per loop and run. The shares are meant to rank the options, not to predict execution times. A loop is not collapsed by this selection unless only the collapsed version exists, as the measurements do not show a difference.
+
+Without such data (none, or measured by an older version), `-o 1` is a greedy search based on performance models for the input of the dependence profiling. It shows for every decision the performance models of the compared options and plots the predicted execution time of the program over the iterations of the loop, next to the entirely sequential program. After saving the results, the optimizer plots the predicted execution times in the terminal: the parallelization options compared for the profiled input, and how they scale with the iterations of their loops next to the sequential version. It considers the selected loops, or all loops with options if nothing is selected (e.g. `-o 0`). The plots can be interrupted with Ctrl+C.
 
 The [patch generator](Patch_generator.md) does not read this file by default. To create patches for it, run:
 ```bash
@@ -42,12 +57,13 @@ discopop_patch_generator -a optimizer/patterns.json
 |--------|---------|-------------|
 | `-v`, `--verbose` | off | Enable verbose output. |
 | `-p` | `0` | Program path pruning: `0` none, `1` prune to the paths that cover 80% of the observed decisions per path split, `2` prune to the most likely path. |
-| `-o` | `0` | Optimization level: `0` none, `1` greedy, `2` evolutionary, `3` exhaustive. |
+| `-o` | `0` | Optimization level: `0` none, `1` by the hotspot measurements or greedy, `2` evolutionary, `3` exhaustive. |
 | `-opt-2-params <population_size> <generations>` | `50 5` | Parameters of the evolutionary optimization (`-o 2`). |
 | `-s`, `--single-suggestions` | off | Generate individual suggestions for device mappings. |
 | `--doall-microbench-file` | none | Do-all microbenchmark results. |
 | `--reduction-microbench-file` | none | Reduction microbenchmark results. |
 | `--system-configuration` | `optimizer/system_configuration.json` | System configuration file. |
+| `--calibrate`, `--no-calibrate` | only for a new file | Measure the start-up delays and the speedup of this machine (see [below](#calibration)). |
 | `--pin-function-calls-to-host` | off | Force function calls on the host; prevents offloading of entire functions. |
 | `--profiling` | off | Profile the optimizer (writes `optimizer_profile.txt`). |
 | `--log` | `WARNING` | Log level. |
@@ -65,5 +81,5 @@ Experimental options:
 | Option | Description |
 |--------|-------------|
 | `--allow-nested-parallelism` | Allow nested parallelism suggestions. The cost estimation may be inaccurate. |
-| `--check-called-function-for-nested-parallelism` | Extend the nesting check to called functions. Can increase the run time significantly. |
+| `--check-called-function-for-nested-parallelism`, `--no-check-called-function-for-nested-parallelism` | Extend the nesting check to called functions (on by default). Turning it off can reduce the run time, but allows nested parallelism across function calls. |
 | `--plot` | Plot the internal graph. |

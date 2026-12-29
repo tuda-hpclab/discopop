@@ -51,6 +51,10 @@ def test_rows_and_details() -> None:
     fields = dict(hotspot_view.region_detail_fields(REGIONS[1]))
     assert fields["Runs measured"] == "1" and "Only one run" in fields["Note"]
     assert "Note" not in dict(hotspot_view.region_detail_fields(REGIONS[0]))
+    assert "Entries per run" not in fields
+    counted = region(1, hotspot_data.KIND_LOOP, "", 3.0, "YES", [1.0, 5.0])
+    counted.entries = [40, None]
+    assert dict(hotspot_view.region_detail_fields(counted))["Entries per run"] == "40, unknown"
     assert hotspot_view.region_choice_label(REGIONS[0]) == "a.cpp:1  (3.0000s, YES)"
 
     ok, failed, external = (

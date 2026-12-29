@@ -5,6 +5,7 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
+import sys
 import cProfile
 import os.path
 import pstats
@@ -30,18 +31,24 @@ from discopop_library.discopop_optimizer.Variables.ExperimentUtils import (
     export_to_json,
     initialize_free_symbol_ranges_and_distributions,
 )
-from discopop_library.discopop_optimizer.classes.system.system_utils import generate_default_system_configuration
+from discopop_library.discopop_optimizer.classes.system.calibration import prepare_system_configuration
 from discopop_library.discopop_optimizer.interactive.interactive_optimizer import run_interactive_optimizer
 from discopop_library.discopop_optimizer.optimization.evaluate_all_decision_combinations import (
     evaluate_all_decision_combinations,
 )
 from discopop_library.discopop_optimizer.optimization.evolutionary_algorithm import perform_evolutionary_search
-from discopop_library.discopop_optimizer.optimization.greedy import greedy_search
+from discopop_library.discopop_optimizer.optimization.greedy import get_optimizer_output_pattern, greedy_search
+from discopop_library.discopop_optimizer.optimization.measured_selection import (
+    load_measurements,
+    select_by_measurements,
+)
 from discopop_library.discopop_optimizer.suggestions.optimizers.main import optimize_suggestions
 from discopop_library.discopop_optimizer.utilities.insert_device_switch_nodes import (  # noqa: F401  used by the commented-out code
     insert_device_switch_nodes,
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
+from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
+from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import CostModelPlotter
 from discopop_library.global_data.version.utils import get_version
 from discopop_library.result_classes.DetectionResult import DetectionResult
 from discopop_library.discopop_optimizer.classes.system.System import System
@@ -60,6 +67,8 @@ from discopop_library.HostpotLoader.hostpot_loader import run as load_hotspots
 
 
 def run(arguments: OptimizerArguments) -> None:
+    # the cost models are created by recursive functions, which descend once per node of a function
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
     if arguments.interactive:
         run_interactive_optimizer(arguments)
     else:
@@ -92,8 +101,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
             + "\nExpected file: "
             + file_mapping_path
         )
-    if not os.path.exists(arguments.system_configuration_path):
-        generate_default_system_configuration(arguments.system_configuration_path)
+    prepare_system_configuration(arguments)
 
     # create a new session, load data from previous steps)
     if arguments.verbose:
@@ -149,7 +157,6 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         print("Done")
 
     # define System
-    # todo make system user-configurable, or detect it using a set of benchmarks
     system = System(arguments)
 
     # todo connections between devices might happen as update to host + update to second device.
@@ -239,6 +246,9 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     if arguments.single_suggestions:
         calculate_data_movement(experiment)
 
+    evaluator = SymbolicEvaluator(experiment, arguments)
+    plotter = CostModelPlotter(evaluator)
+
     # apply optimization steps if requested
     best_configuration = None
     if arguments.optimization_level != 0:
@@ -246,7 +256,21 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         available_decisions = get_available_decisions_for_functions(experiment.optimization_graph, arguments)
 
         if arguments.optimization_level == 1:
-            best_configuration = greedy_search(experiment, available_decisions, arguments, optimizer_dir)
+            measurements = load_measurements(os.getcwd())
+            if measurements is not None:
+                configuration = select_by_measurements(evaluator, measurements)
+                best_configuration = get_optimizer_output_pattern(
+                    configuration, evaluator.evaluate(configuration)[1], optimizer_dir, experiment
+                )
+            else:
+                if hotspot_functions:
+                    print(
+                        "The hotspot data does not hold how often the loops were entered (measured by an older "
+                        "version). Measure again to select the loops by their behavior in the measured runs."
+                    )
+                best_configuration = greedy_search(
+                    experiment, available_decisions, arguments, optimizer_dir, evaluator, plotter
+                )
         elif arguments.optimization_level == 2:
             # perform evolutionary search
             best_configuration = perform_evolutionary_search(
@@ -292,3 +316,6 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     export_patterns_to_json(experiment, os.path.join(optimizer_dir, "patterns.json"))
     # save updated detection_result to disk
     export_detection_result_to_json(experiment, os.path.join(optimizer_dir, "detection_result_dump.json"))
+
+    # show the predicted execution times. The results are saved already, so this can be interrupted
+    plotter.print_summary(best_configuration.decisions if best_configuration is not None else [])
