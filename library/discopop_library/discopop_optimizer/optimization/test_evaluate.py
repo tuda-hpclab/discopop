@@ -24,6 +24,7 @@ from discopop_library.discopop_optimizer.Variables.ExperimentUtils import (
 from discopop_library.discopop_optimizer.classes.nodes.FunctionRoot import FunctionRoot
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
+from discopop_library.discopop_optimizer.classes.system.system_utils import DEFAULT_START_UP_DELAYS
 from discopop_library.discopop_optimizer.optimization import symbolic_evaluation
 from discopop_library.discopop_optimizer.optimization.evaluate import _resolve_symbols, evaluate_configuration
 from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
@@ -31,7 +32,7 @@ from discopop_library.discopop_optimizer.utilities.MOGUtilities import add_child
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
 
 AddOption = Callable[..., int]
-SPEEDUP, DELAY = 9.5, 300  # of the default CPU
+SPEEDUP, DELAY = 9.5, DEFAULT_START_UP_DELAYS["doall"]  # of the default CPU
 
 
 def _initialize(experiment: Experiment) -> None:

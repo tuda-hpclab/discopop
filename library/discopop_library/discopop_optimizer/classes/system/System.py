@@ -17,12 +17,14 @@ from discopop_library.discopop_optimizer.classes.system.devices.CPU import CPU
 from discopop_library.discopop_optimizer.classes.system.devices.Device import Device
 from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system.devices.GPU import GPU
+from discopop_library.discopop_optimizer.classes.system.system_utils import DEFAULT_HOTSPOT_SLOWDOWN
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 
 
 class System(object):
     __devices: Dict[int, Device]
     __host_device_id: int
+    __hotspot_slowdown: float
     __network: Network
     __device_do_all_overhead_models: Dict[Device, Expr]
     __device_do_all_shared_overhead_models: Dict[Device, Expr]
@@ -54,6 +56,10 @@ class System(object):
         with open(arguments.system_configuration_path, "r") as f:
             system_configuration = json.load(f)
         self.__host_device_id = system_configuration["host_device"]
+        # files of older versions do not contain the property
+        self.__hotspot_slowdown = float(system_configuration.get("hotspot_slowdown", DEFAULT_HOTSPOT_SLOWDOWN))
+        if self.__hotspot_slowdown <= 0:
+            raise ValueError("hotspot_slowdown has to be positive in: " + arguments.system_configuration_path)
         # ignore disabled devices. Devices without the property are enabled
         device_dicts = [d for d in system_configuration["devices"] if d.get("enabled", True)]
         if self.__host_device_id not in [d["device_id"] for d in device_dicts]:
@@ -184,6 +190,10 @@ class System(object):
             if device == self.__devices[key]:
                 return key
         raise ValueError("Unknown device: ", device)
+
+    def get_hotspot_slowdown(self) -> float:
+        """The times of the hotspot detection divided by this value estimate those of the optimized program."""
+        return self.__hotspot_slowdown
 
     def get_host_device_id(self) -> int:
         return self.__host_device_id

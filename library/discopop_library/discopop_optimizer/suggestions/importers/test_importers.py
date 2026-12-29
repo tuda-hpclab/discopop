@@ -16,6 +16,7 @@ from sympy import Integer, Symbol  # type: ignore
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
+from discopop_library.discopop_optimizer.classes.system.system_utils import DEFAULT_START_UP_DELAYS
 from discopop_library.discopop_optimizer.suggestions.importers.main import import_suggestions
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_children,
@@ -72,12 +73,14 @@ def test_a_suggestion_for_an_unknown_loop_changes_nothing(program: Experiment, a
     assert set(program.optimization_graph.nodes) == nodes
 
 
-def test_the_costs_of_an_option(program: Experiment, add_option: AddOption) -> None:
-    """The speedup of the default CPU is 9.5, starting a parallel loop takes 300 us."""
-    option: Any = data_at(program.optimization_graph, add_option(program, "1:2"))
+@pytest.mark.parametrize("kind, delay", [("do_all", 20), ("reduction", 40)])
+def test_the_costs_of_an_option(program: Experiment, add_option: AddOption, kind: str, delay: int) -> None:
+    """The speedup of the default CPU is 9.5, starting a parallel loop takes 20 us and with a reduction 40 us."""
+    option: Any = data_at(program.optimization_graph, add_option(program, "1:2", kind))
 
     assert float(option.cost_multiplier.parallelizable_costs) == pytest.approx(1 / 9.5)
-    assert float(program.substitutions[option.overhead.sequential_costs]) == 300
+    overhead = option.overhead.sequential_costs
+    assert float(program.substitutions.get(overhead, overhead)) == delay
 
 
 @pytest.mark.parametrize("kind", ["do_all", "do_all with shared variables", "reduction"])
@@ -96,7 +99,7 @@ def test_the_measured_overhead_depends_on_the_loop(program: Experiment, add_opti
 
     overhead = option.overhead.sequential_costs
     overhead = program.substitutions.get(overhead, overhead).xreplace({option.iterations_symbol: Integer(8)})
-    delay = 0 if kind == "reduction" else 300
+    delay = DEFAULT_START_UP_DELAYS["reduction" if kind == "reduction" else "doall"]
     assert float(overhead) == models[kind] * 8 + 16 + delay
 
 

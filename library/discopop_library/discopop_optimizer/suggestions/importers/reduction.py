@@ -9,7 +9,7 @@ import copy
 from typing import Callable, Set, cast, Tuple, List, Dict
 
 import networkx as nx  # type: ignore
-from sympy import Expr, Integer, Symbol  # type: ignore
+from sympy import Expr, Float, Integer, Symbol  # type: ignore
 
 from discopop_explorer.pattern_detectors.reduction_detector import ReductionInfo
 from discopop_library.discopop_optimizer.CostModels.CostModel import CostModel
@@ -24,6 +24,7 @@ from discopop_library.discopop_optimizer.classes.edges.OptionEdge import (  # no
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
 from discopop_library.discopop_optimizer.classes.system.devices.CPU import CPU
+from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system.devices.GPU import GPU
 from discopop_library.discopop_optimizer.suggestions.importers.matching import is_pattern_of_loop
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
@@ -148,6 +149,9 @@ def get_overhead_term(node_data: Loop, environment: Experiment, device_id: int) 
     overhead_model = environment.get_system().get_device_reduction_overhead_model(
         environment.get_system().get_device(device_id), environment.arguments
     )
+    # add computation initialization costs, as for do-all loops
+    if environment.get_system().get_device(device_id).get_device_type() == DeviceTypeEnum.CPU:
+        overhead_model += Float(environment.get_system().get_device(device_id).get_start_up_delay("reduction"))
     # substitute workload, iterations and threads
     thread_count = environment.get_system().get_device(device_id).get_thread_count()
     iterations = node_data.iterations_symbol
