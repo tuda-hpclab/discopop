@@ -279,13 +279,13 @@ class LocalSite(Site):
             return False
         if not last.exists():
             return len(names) > 1
-        if not (last / SUBMITTED).exists():
-            # killed while submitting: a job nobody knows ends at once without its files
-            shutil.rmtree(last)
-            return False
-        if "error" in self.submitted(names[-1]):
-            shutil.rmtree(last)
-        return True
+        noted = self.submitted(names[-1])
+        if noted and "error" not in noted:
+            return True
+        shutil.rmtree(last)
+        # Killed while submitting, or sbatch did not say: there may be a job nobody knows. It ends at once without its
+        # files, so nothing else may get their names.
+        return bool(noted) and not noted["unknown"]
 
     def store_records(self, phase: Phase) -> None:
         records = sorted(str(path) for path in (self._directory / phase.name).glob("records_*"))

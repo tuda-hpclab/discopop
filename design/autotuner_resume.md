@@ -62,7 +62,7 @@ line cut off by a crash is ignored.
 | `result` | number of the stage, index and result of a job, in the order in which they ended, and the search clock (section 5) |
 | `stored` | the execution records of a phase were added to the project (must not happen twice) |
 | `interrupt` | the user stopped the search during this stage: a replay raises the same interrupt at this point |
-| `renew` | the exchange directory of a stage is gone: what has no result is submitted again, under other names |
+| `renew` | the jobs of a stage cannot be picked up, e.g. as the exchange directory is gone: from here on, its copies and phases are those of the jobs without a result, under other names |
 | `redo` | a stage and what follows are not valid any more, as copies the search reads are gone (`-s`) |
 | `end` | the search has ended: finished, stopped by the user or discarded |
 
@@ -131,6 +131,7 @@ and only returns its id, and the results are read again. The records of a phase 
 | job waiting or running | collect results until it ends |
 | job ended, results complete | collect them |
 | job ended, results missing | as today: submit the missing ones once more |
+| `sbatch` reported a timeout | the job may exist, but its id is unknown: its files are deleted, so that it ends at once, and it is submitted again under another name |
 | `phase` without `submitted` (crash in between) | the program on the login node knows whether it was submitted. With `--executor slurm`, a tuner killed during `sbatch` does not: the files of the phase are deleted, so that such a job ends at once, and it is submitted again |
 | exchange directory gone (scratch directories are cleaned on many clusters) | submit what has no result again |
 

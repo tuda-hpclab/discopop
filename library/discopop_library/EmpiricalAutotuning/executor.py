@@ -309,7 +309,7 @@ class Executor(ABC):
             if recorded is not None and recorded.interrupted is not None:
                 search_clock.set(recorded.interrupted)
                 raise KeyboardInterrupt
-            taken_up = recorded is not None and self._take_up(number)
+            taken_up = None if recorded is None else self._take_up(number)
             self._run_missing(stage, number, results, job_state, job_ended, taken_up)
             cancelled = False
         finally:
@@ -338,11 +338,11 @@ class Executor(ABC):
         results: Sequence[Optional[JobResult]],
         on_state: StateCallback,
         on_result: ResultCallback,
-        taken_up: bool,
+        taken_up: Optional[List[int]],
     ) -> None:
-        """Run the jobs of ``stage`` without a result, and record what happens. ``taken_up``: all of them, as the
-        backend finds what was done already."""
-        missing = [index for index, result in enumerate(results) if result is None or taken_up]
+        """Run the jobs of ``stage`` without a result, and record what happens. ``taken_up``: the jobs with these
+        indices instead, as the backend finds what was done already."""
+        missing = taken_up or [index for index, result in enumerate(results) if result is None]
         if not missing:
             return
 
@@ -375,10 +375,10 @@ class Executor(ABC):
                 self.run_file.interrupt(number, now)
             raise
 
-    def _take_up(self, _number: int) -> bool:
-        """Whether the backend goes on with a recorded stage where it was left. Otherwise the jobs without a result
-        are a stage of their own."""
-        return False
+    def _take_up(self, _number: int) -> Optional[List[int]]:
+        """The indices of the jobs with which the backend goes on where a recorded stage was left. None: the jobs
+        without a result are run as a stage of their own."""
+        return None
 
     def _comparable(self, job: Job) -> bool:
         """Whether the runtime of ``job`` can be compared with the one of the reference."""

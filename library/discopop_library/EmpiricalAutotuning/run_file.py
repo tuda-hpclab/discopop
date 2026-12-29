@@ -68,8 +68,15 @@ class RecordedStage:
     interrupted: Optional[float] = None
     # of its Slurm jobs; a new generation has other names than the ones before
     generation: int = 0
+    # the jobs this generation comprises: those without a result when it began. The copies are theirs.
+    covered: List[int] = field(default_factory=list)
     copies: List[int] = field(default_factory=list)
     phases: List[str] = field(default_factory=list)
+
+    def copied_jobs(self) -> List[Tuple[Job, int]]:
+        """The jobs of this generation with the ids of their copies."""
+        jobs = [job_of(self.jobs[index]) for index in self.covered]
+        return list(zip(jobs, self.copies, strict=True)) if self.copies else []
 
 
 class RunFile:
@@ -150,6 +157,7 @@ class RunFile:
             self.dropped = []
         elif kind == "stage":
             stage = RecordedStage(entry["name"], entry["jobs"], entry["t"], generation=self._generation)
+            stage.covered = list(range(len(stage.jobs)))
             self.stages[entry["stage"]] = stage
         elif kind == "result":
             result = result_of(entry["result"])
@@ -173,6 +181,8 @@ class RunFile:
             self._generation += 1
             stage = self.stages[entry["stage"]]
             stage.generation, stage.copies, stage.phases = self._generation, [], []
+            done = {index for index, _, _ in stage.results}
+            stage.covered = [index for index in range(len(stage.jobs)) if index not in done]
         elif kind == "redo":
             self._generation += 1
             self.dropped += [stage for number, stage in self.stages.items() if number >= entry["stage"]]

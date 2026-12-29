@@ -134,9 +134,12 @@ def submit_array(script: str, required: Sequence[Option], options: str, header_p
             job_id, _, cluster = answer.stdout.strip().splitlines()[-1].partition(";")
             return JobArray(job_id, cluster)
         problem = answer.stderr.strip()
-    # the request may have reached the controller
-    kind = SlurmUnknown if "timed out" in problem else SlurmError
-    raise kind(
+        if "timed out" in problem:
+            # the request may have reached the controller
+            raise SlurmUnknown(
+                "It is not known whether the job was submitted (check with squeue). sbatch says: " + problem
+            )
+    raise SlurmError(
         "sbatch refused the job: "
         + problem
         + os.linesep

@@ -39,7 +39,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
 )
 from discopop_library.EmpiricalAutotuning.leaving import is_leaving
 from discopop_library.EmpiricalAutotuning.output.progress import get_active_reporter
-from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, Work, job_of
+from discopop_library.EmpiricalAutotuning.package import NodeResult, Package, Work
 from discopop_library.EmpiricalAutotuning.slurm import QueueState, SlurmError, SlurmUnknown
 from discopop_library.EmpiricalAutotuning.slurm_site import LocalSite, Phase, Site, Update, deferred_interrupt
 
@@ -96,7 +96,10 @@ class SlurmExecutor(Executor):
         self._live: List[_Array] = []
 
     def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
-        works = [Work(i, job, copy_id) for i, (job, copy_id) in enumerate(zip(stage.jobs, self._copy_ids(stage)))]
+        works = [
+            Work(i, job, copy_id)
+            for i, (job, copy_id) in enumerate(zip(stage.jobs, self._copy_ids(stage), strict=True))
+        ]
         # the jobs whose copy of the project (if any) is still ours
         open_works = {work.index: work for work in works}
 
@@ -154,28 +157,28 @@ class SlurmExecutor(Executor):
         generation = 0 if self.run_file is None else self.run_file.stages[self._stage_count].generation
         return "stage_" + str(self._stage_count) + ("." + str(generation) if generation else "") + "_" + name
 
-    def _take_up(self, number: int) -> bool:
+    def _take_up(self, number: int) -> Optional[List[int]]:
         assert self.run_file is not None
         stage = self.run_file.stages[number]
         complete = len(stage.results) == len(stage.jobs)
         if complete and self.run_file.stored.issuperset(stage.phases):
-            return False
+            return None
         if stage.phases and self._site.usable(stage.phases):
-            return True
+            return stage.covered
         if not complete:
             # what may be left of them would only take nodes
             self._site.cancel([Phase(name, 0) for name in reversed(stage.phases)])
-            for job, copy_id in zip(stage.jobs, stage.copies):
-                self._delete_copy(job_of(job), copy_id)
+            for job, copy_id in stage.copied_jobs():
+                self._delete_copy(job, copy_id)
             self.run_file.renew(number)
-        return False
+        return None
 
     def remove_leftovers(self) -> None:
         """Only those of repeated stages: the stage that is taken up needs its own."""
         assert self.run_file is not None
         for stage in self.run_file.dropped:
-            for data, copy_id in zip(stage.jobs, stage.copies):
-                self._delete_copy(job_of(data), copy_id)
+            for job, copy_id in stage.copied_jobs():
+                self._delete_copy(job, copy_id)
 
     def leave(self) -> None:
         self._site.leave()
@@ -187,10 +190,10 @@ class SlurmExecutor(Executor):
         # those that depend on others were submitted later
         self._site.cancel(phases[::-1])
         for stage in stages:
-            for data, copy_id in zip(stage.jobs, stage.copies):
-                self._delete_copy(job_of(data), copy_id)
+            for job, copy_id in stage.copied_jobs():
+                self._delete_copy(job, copy_id)
                 for slot in range(1, len(division_of(self._arguments, len(stage.jobs))[0]) + 1):
-                    self._uses_tree(job_of(data), slot)
+                    self._uses_tree(job, slot)
         self.close()
 
     def _build_and_run(

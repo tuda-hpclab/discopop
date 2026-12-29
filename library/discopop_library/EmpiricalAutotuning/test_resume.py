@@ -527,3 +527,61 @@ def test_a_refused_job_can_be_corrected_and_resumed(project: Path, place: List[s
     said = resumed.communicate(timeout=100)[0]
     assert resumed.returncode == 0, said
     assert _results(project) > before
+
+
+def test_missing_candidates_that_were_submitted_again_are_picked_up(
+    project: Path, place: List[str], fake_slurm: Path
+) -> None:
+    """The second submission has only some of the jobs of the stage, none of them at its place in the stage."""
+    search = _start(project, *_search("-A", "0", *place))
+    expected = search.communicate(timeout=100)[0] and _outcome(project)
+    # as if only the results 0 and 2 (does not build) of the second stage had arrived, and its files were gone
+    path = project / ".discopop" / "auto_tuner" / "run.jsonl"
+    entries = [entry for entry in _entries(project) if entry.get("stage") != 3 and entry["entry"] != "end"]
+    names = {name for entry in entries if entry.get("stage") == 2 and (name := entry.get("name", "")).startswith("st")}
+    kept = [
+        entry
+        for entry in entries
+        if not (entry["entry"] == "result" and entry["stage"] == 2 and entry["job"] not in (0, 2))
+        and not (entry["entry"] == "stored" and entry["name"] in names)
+    ]
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in kept))
+    (project.parent / "log.txt").write_text("")
+
+    submitted = _submitted(project)
+    resumed = _start(project, "--resume")
+    while _submitted(project) < submitted + 2:
+        assert resumed.poll() is None
+        time.sleep(0.01)
+    os.kill(resumed.pid, signal.SIGTERM)
+    assert resumed.wait(60) == 143
+    assert not any(entry["entry"] == "result" for entry in _entries(project)[len(kept) :])
+
+    resumed = _start(project, "--resume")
+    said = resumed.communicate(timeout=100)[0]
+    assert resumed.returncode == 0, said
+    assert _outcome(project) == expected
+    # suggestions 2, 4 and 5, and the best combination
+    assert _log(project)["run"] == 4
+    assert _nothing_left(project)
+
+
+def test_a_job_with_an_unknown_fate_does_not_disturb_its_successor(
+    project: Path, place: List[str], fake_slurm: Path
+) -> None:
+    """sbatch submits the job but reports a timeout."""
+    (fake_slurm / "lose_answer").touch()
+    (fake_slurm / "pending").touch()
+    search = _start(project, *_search("-A", "0", *place))
+    said = search.communicate(timeout=60)[0]
+    assert search.returncode == 1 and "not known whether" in said, said
+    resumed = _start(project, "--resume")
+    while _submitted(project) < 1:
+        assert resumed.poll() is None
+        time.sleep(0.01)
+    (fake_slurm / "pending").unlink()
+    said = resumed.communicate(timeout=100)[0]
+    assert resumed.returncode == 0, said
+    # reference, five candidates, of which one does not build, and the best combination
+    assert _log(project)["run"] == 6
+    assert len(_outcome(project)[1]) == 6

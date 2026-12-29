@@ -13,7 +13,8 @@ only ``afterany``) has ended; an ended job is not known any more.
 
 Files in the directory change what it does: ``pending`` (nothing starts), ``refuse`` (sbatch fails), ``mute`` (squeue
 fails), ``slow_submit`` (sbatch needs a second to answer), ``refuse_dependency`` (sbatch fails for a job that depends
-on another one), ``kill*`` (the first job of an array whose directory
+on another one), ``lose_answer`` (the next sbatch submits, but reports a timeout), ``kill*`` (the first job of an array
+whose directory
 contains the text of such a file is killed after its first result, once per file). The ids of cancelled jobs are
 appended to ``cancels``.
 """
@@ -55,6 +56,9 @@ def sbatch(arguments: List[str]) -> None:
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+    if (STATE / "lose_answer").exists():
+        (STATE / "lose_answer").unlink()
+        sys.exit("sbatch: error: Batch job submission failed: Socket timed out on send/recv operation")
     if (STATE / "slow_submit").exists():
         time.sleep(1)
     print(job_id)
