@@ -825,7 +825,7 @@ def find(
     )
     with (
         mock.patch.object(autotuning_panel, "autotuner_command", tuner),
-        mock.patch.object(autotuning_panel, "optimizer_command", lambda: optimizer),
+        mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: optimizer),
     ):
         fixture.panel.find_button.click()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
@@ -859,14 +859,14 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     panel.show_autotuning(True)
     panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
     panel.budget_minutes.setValue(5)
-    panel.repetitions.setValue(3)
+    panel.repetitions.setValue(4)
     loops = [rated(3), rated(4, False, 0.2, "a.cpp:3 do_all"), rated(5, False, -0.1)]
 
     [request] = find(fixture, qtbot, loops, {"tiny": 5.0})
 
     # exactly the selection, and none of the settings of a search
     assert (request.mode, request.evaluate_ids, request.exact_combination) == ("evaluate", ("3",), True)
-    assert (request.algorithm, request.time_budget_s, request.repetitions) == ("0", 0.0, 3)
+    assert (request.algorithm, request.time_budget_s, request.repetitions) == ("0", 0.0, 4)
     section = panel.optimizer_section
     assert section.predict_label.text() == "1 of 3 rated loops selected"
     assert section.measure_label.text() == "tiny: sequential 10 s → 5 s (2.00x), output not checked (no validate.sh)"
@@ -937,7 +937,7 @@ def test_the_other_inputs_are_measured_on_request(fixture: Fixture, qtbot: QtBot
 
     requests = find(fixture, qtbot, [rated(3)], {"tiny": 5.0, "small": 11.0})
 
-    assert [request.configuration for request in requests] == ["tiny", "small"]
+    assert [request.configuration for request in requests] == ["small", "tiny"]
     assert "small: sequential 10 s → 11 s (0.91x), not faster, output" in section.measure_label.text()
     assert fixture.panel.header.chip.text() == "Selection measured: 2.00x, 0.91x"
 
@@ -945,12 +945,12 @@ def test_the_other_inputs_are_measured_on_request(fixture: Fixture, qtbot: QtBot
 def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
     add_patches(fixture, "3")
     add_hotspots(fixture, "tiny")
-    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: program("import sys; sys.exit(2)")):
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: program("import sys; sys.exit(2)")):
         fixture.panel.find_selection()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     assert "The optimizer failed" in fixture.panel.optimizer_section.banner.text()
     assert fixture.panel.header.chip.text() == "No selection found"
-    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: ["/nonexistent/optimizer"]):
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: ["/nonexistent/optimizer"]):
         fixture.panel.find_selection()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     assert "The optimizer failed" in fixture.panel.optimizer_section.banner.text()
@@ -959,7 +959,9 @@ def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
 def test_the_steps_can_be_stopped(fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder) -> None:
     add_hotspots(fixture, "tiny")
     panel = fixture.panel
-    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: program("import time; time.sleep(60)")):
+    with mock.patch.object(
+        autotuning_panel, "optimizer_command", lambda _system: program("import time; time.sleep(60)")
+    ):
         panel.find_selection()
         assert panel.find_button.is_running() and not panel.run_button.is_running()
         # nothing to be resumed, so closing the window does not ask
@@ -998,10 +1000,10 @@ def test_the_hidden_settings_of_the_measurement_are_named(
     fixture: Fixture, dialog_answers: DialogRecorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     panel, label = fixture.panel, fixture.panel.optimizer_section.settings_label
-    assert label.text().startswith("Measured on this computer, threads: CPU count / 2, 1 run per program.")
+    assert label.text().startswith("Measured on this computer, threads: CPU count / 2, 3 runs per program.")
     panel.threads.setCurrentText("4")
-    panel.repetitions.setValue(3)
-    assert "threads: 4, 3 runs per program" in label.text()
+    panel.repetitions.setValue(5)
+    assert "threads: 4, 5 runs per program" in label.text()
 
     # a setting that keeps the steps from starting is shown
     panel.execution_section.cluster_radio.click()
@@ -1009,3 +1011,47 @@ def test_the_hidden_settings_of_the_measurement_are_named(
     panel.find_selection()
     assert dialog_answers.titles("show_error") == ["No Cluster Selected"]
     assert panel.autotuning_shown() and not panel.running
+
+
+@pytest.mark.parametrize("runtime, previous_speedup, kept", [(5.0, 3.0, "7"), (5.0, 1.5, "3"), (11.0, 0.9, "7")])
+def test_the_result_of_a_better_search_is_kept(
+    fixture: Fixture, qtbot: QtBot, runtime: float, previous_speedup: float, kept: str
+) -> None:
+    add_patches(fixture, "3", "7")
+    add_hotspots(fixture, "tiny")
+    results = fixture.dot_dp / "auto_tuner" / "results.json"
+    results.parent.mkdir(exist_ok=True)
+    results.write_text(json.dumps({"tiny": {"applied_suggestions": ["7"], "speedup": previous_speedup}}))
+    original = AutotuningPanel._launch_tuner
+
+    def launch(panel: AutotuningPanel, *arguments: Any) -> None:
+        results.write_text(json.dumps({"tiny": {"applied_suggestions": ["3"], "speedup": 10 / runtime}}))
+        original(panel, *arguments)
+
+    with mock.patch.object(AutotuningPanel, "_launch_tuner", launch):
+        find(fixture, qtbot, [rated(3)], {"tiny": runtime})
+
+    assert json.loads(results.read_text())["tiny"]["applied_suggestions"] == [kept]
+
+
+def test_the_optimizer_predicts_for_the_threads_of_the_measurement(fixture: Fixture, qtbot: QtBot) -> None:
+    add_hotspots(fixture, "tiny")
+    systems: List[str] = []
+
+    def optimizer(system: str) -> List[str]:
+        systems.append(system)
+        return program("import os; print('threads', os.environ['OMP_NUM_THREADS'])")
+
+    with (
+        mock.patch.object(autotuning_panel, "optimizer_command", optimizer),
+        mock.patch("os.cpu_count", return_value=12),
+    ):
+        for threads in ("auto", "4"):
+            fixture.panel.threads.setCurrentText(threads)
+            fixture.panel.find_selection()
+            qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
+            assert "threads " + {"auto": "6", "4": "4"}[threads] in fixture.panel.console.text()
+            stored = {"host_device": 0, "devices": [{"device_id": 0, "threads": 6}]}
+            (fixture.dot_dp / "optimizer").mkdir(exist_ok=True)
+            (fixture.dot_dp / "optimizer" / "system_configuration.json").write_text(json.dumps(stored))
+    assert systems == ["optimizer/system_configuration.json", "optimizer/system_configuration_4_threads.json"]

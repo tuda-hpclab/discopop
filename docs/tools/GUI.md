@@ -239,8 +239,8 @@ The right side shows *Results* (one row per suggestion) and *Patch*, the patch o
 ## Autotuning
 The stage finds a fast combination of suggestions for the selected configuration. **Find Best Selection** does this in two quick steps:
 
-1. **Predict**: the [optimizer](Optimizer.md) selects the most beneficial do-all and reduction loops from the hotspot data. *Rated loops* lists them with their predicted saving, a share of the sequential time which ranks the loops, and why a loop was not selected. The step needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it.
-2. **Measure**: the autotuner compares exactly this selection with the sequential program. *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. The results are only checked if a configuration has a `validate.sh`.
+1. **Predict**: the [optimizer](Optimizer.md) selects the most beneficial do-all and reduction loops from the hotspot data. *Rated loops* lists them with their predicted saving, a share of the sequential time which ranks the loops, and why a loop was not selected. The step needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
+2. **Measure**: the autotuner compares exactly this selection with the sequential program. *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. The results are only checked if a configuration has a `validate.sh`. Every program runs at least three times. The result of an earlier search is kept if it was faster.
 
 **Apply Selection** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not measured or is not faster, and is not available if the selection is invalid. A change of the sources, the suggestions or the hotspot data afterwards marks the selection as out of date.
 

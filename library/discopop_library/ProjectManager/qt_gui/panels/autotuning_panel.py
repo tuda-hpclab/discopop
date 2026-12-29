@@ -57,11 +57,13 @@ from discopop_library.ProjectManager.qt_gui.suggestion_browser import open_sugge
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
 from discopop_library.ProjectManager.services import cluster_access, optimizer_selection
 from discopop_library.ProjectManager.services.autotuner_results import (
+    PreviousResults,
     autotuner_results_exist,
     read_autotuner_applied_suggestions,
     read_autotuner_machine,
 )
 from discopop_library.ProjectManager.services.commands import autotuner_command, optimizer_command
+from discopop_library.ProjectManager.services.optimizer_selection import SelectionMeasurement
 from discopop_library.ProjectManager.services.configurations import list_configurations
 from discopop_library.ProjectManager.services.jobs import (
     CancelPolicy,
@@ -168,6 +170,7 @@ class _SelectionRun:
     request: AutotunerRequest
     # still to be measured, one after the other
     configurations: List[str]
+    previous_results: PreviousResults
     suggestions: Tuple[str, ...] = ()
     # the one measured now; empty: the optimizer runs
     measuring: str = ""
@@ -894,17 +897,28 @@ class AutotuningPanel(Panel):
         optimizer_selection.discard_selection(dot_dp)
         self.optimizer_section.refresh(self.project_state.current_config)
         self.console.set_text("")
-        self._selection_run = _SelectionRun(request, [request.configuration, *others])
+        # the chosen one last: the charts show the last run
+        self._selection_run = _SelectionRun(request, [*others, request.configuration], PreviousResults(dot_dp))
         self.optimizer_section.show_step(1, "The optimizer rates the loops…")
-        # a new system configuration is calibrated for the threads the selection is measured with
-        env = {**os.environ, "OMP_NUM_THREADS": request.threads} if request.threads.isdecimal() else None
+        # predicted for the threads the selection is measured with; the nodes of a cluster are not known here
+        threads = optimizer_selection.get_local_threads(request.threads if request.slurm is None else "auto")
+        command = optimizer_command(optimizer_selection.get_system_configuration(dot_dp, threads))
+        env = {**os.environ, "OMP_NUM_THREADS": str(threads)}
         self._begin(self.find_button, "Predicting the best selection...", "Predicting…")
-        self.console.append_text("Predicting the most beneficial selection...\n")
-        self._start_job(JobSpec(optimizer_command(), dot_dp, CancelPolicy.SIGTERM_GROUP, env, new_session=True))
+        self.console.append_text(f"Predicting the most beneficial selection for {threads} threads...\n")
+        if request.slurm is not None:
+            self.console.append_text("The prediction assumes this computer, the measurement uses the cluster.\n")
+        self._start_job(JobSpec(command, dot_dp, CancelPolicy.SIGTERM_GROUP, env, new_session=True))
 
     def _continue_selection(self, run: _SelectionRun, returncode: Optional[int], cancelled: bool) -> None:
         """A step ended: start the next one, or show the result. ``returncode``: None if it could not be started."""
         dot_dp = self.arguments.dot_dp
+        measurement: Optional[SelectionMeasurement] = None
+        if run.measuring:
+            if returncode == 0 and not cancelled:
+                configs = self.arguments.project_config_dir
+                measurement = optimizer_selection.get_measurement(self.progress_model, run.measuring, configs)
+            run.previous_results.restore_unless_better(run.measuring, measurement is not None and measurement.is_good)
         if cancelled:
             self._end_selection("", stopped=True)
             return
@@ -918,10 +932,7 @@ class AutotuningPanel(Panel):
                 self._end_selection("")
                 return
         else:
-            measurement = optimizer_selection.get_measurement(
-                self.progress_model, run.measuring, self.arguments.project_config_dir
-            )
-            if returncode != 0 or measurement is None:
+            if measurement is None:
                 self._end_selection(
                     "The configuration " + run.measuring + " could not be measured, see the output below. The "
                     "sequential program has to compile and to run."
@@ -940,6 +951,9 @@ class AutotuningPanel(Panel):
                     configuration=run.measuring,
                     # only this combination: none of the options of a search apply
                     algorithm="0",
+                    hotspot_types="yes,no,maybe",
+                    repetitions=max(run.request.repetitions, optimizer_selection.MIN_REPETITIONS),
+                    local_workers=1,
                     mode=EVALUATE_MODE,
                     evaluate_ids=run.suggestions,
                     exact_combination=True,

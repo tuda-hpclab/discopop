@@ -125,9 +125,10 @@ class OptimizerSection(QWidget):
     def set_run_settings(self, place: str, threads: str, repetitions: int) -> None:
         """The settings of the autotuning used by the measurement: they are hidden, but decide where programs run."""
         count = "CPU count / 2" if threads == widgets.THREAD_AUTO else threads
-        runs = "1 run" if repetitions == 1 else f"{repetitions} runs"
+        runs = max(repetitions, service.MIN_REPETITIONS)
         self.settings_label.setText(
-            f"Measured {place}, threads: {count}, {runs} per program. To change this, continue with the autotuning."
+            f"Measured {place}, threads: {count}, {runs} runs per program. "
+            "To change this, continue with the autotuning."
         )
 
     def other_configurations(self, configuration: Optional[str]) -> List[str]:
@@ -153,7 +154,8 @@ class OptimizerSection(QWidget):
         self.all_inputs_check.setVisible(bool(others))
         self.all_inputs_check.setText("Also measure the other inputs with hotspot data: " + ", ".join(others))
         self.selection = service.read_selection(self._dot_dp)
-        self.measurements = list(service.read_measurements(self._dot_dp).values()) if self.selection else []
+        measurements = service.read_measurements(self._dot_dp).values() if self.selection else []
+        self.measurements = sorted(measurements, key=lambda m: m.configuration != configuration)
         outdated = service.is_outdated(self._dot_dp)
         self._show_prediction(outdated)
         self._show_measurements(outdated)

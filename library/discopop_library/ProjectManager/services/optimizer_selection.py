@@ -28,6 +28,9 @@ from discopop_library.ProjectManager.services.source_changes import changed_afte
 # a selection has to be faster than the sequential program by this share: the noise threshold of the autotuner
 MIN_GAIN = 0.02
 
+# single runs differ by more than that
+MIN_REPETITIONS = 3
+
 VALID = "valid"
 
 # why a selection was not measured successfully; the statuses of plots/mode_style.autotuner_status
@@ -113,6 +116,25 @@ def prediction_obstacle(dot_dp: str) -> Optional[str]:
         return None if has_loop_entries(dot_dp) else NO_ENTRIES
     except (OSError, ValueError, KeyError, TypeError, AttributeError):  # damaged
         return NO_HOTSPOTS
+
+
+def get_local_threads(threads: str) -> int:
+    """The number of threads the autotuner uses on this computer for the setting ``threads`` (a number or "auto")."""
+    return int(threads) if threads.isdecimal() and int(threads) > 0 else max(1, (os.cpu_count() or 2) // 2)
+
+
+def get_system_configuration(dot_dp: str, threads: int) -> str:
+    """The description of this computer for a number of threads, relative to ``dot_dp``. The optimizer measures and
+    creates a missing file, but never changes an existing one: another number of threads gets a file of its own."""
+    default = os.path.join("optimizer", "system_configuration.json")
+    try:
+        with open(os.path.join(dot_dp, default), "r") as f:
+            configuration = json.load(f)
+        host = configuration["host_device"]
+        stored = [device["threads"] for device in configuration["devices"] if device["device_id"] == host]
+    except (OSError, ValueError, KeyError, TypeError):
+        return default  # to be created, or the optimizer reports what is wrong with it
+    return default if stored == [threads] else os.path.join("optimizer", f"system_configuration_{threads}_threads.json")
 
 
 def discard_selection(dot_dp: str) -> None:
