@@ -11,6 +11,7 @@ import os
 import shlex
 import shutil
 import sys
+from contextlib import closing
 from dataclasses import replace
 from typing import Optional
 
@@ -29,7 +30,10 @@ from discopop_library.EmpiricalAutotuning.ArgumentClasses import (
     AutotunerArguments,
 )
 from discopop_library.GlobalLogger.setup import setup_logger
-from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, run
+from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, discard_unfinished, run
+from discopop_library.EmpiricalAutotuning.executor import print_at_end
+from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, handle_signals
+from discopop_library.EmpiricalAutotuning.run_file import ResumeError, RunFile
 from discopop_library.EmpiricalAutotuning.slurm import SlurmError, slurm_status
 from discopop_library.EmpiricalAutotuning.slurm_header import (
     SlurmHeader,
@@ -51,6 +55,7 @@ from discopop_library.ProjectManager.configurations.repetitions import (
     DEFAULT_TUNING_REPETITIONS,
     validate_repetitions,
 )
+from discopop_library.ProjectManager.services.unfinished_search import unfinished_search
 
 
 def parse_args() -> AutotunerArguments:
@@ -114,6 +119,11 @@ def parse_args() -> AutotunerArguments:
     "correctness runs and timed runs all count). Steps whose estimate does not fit into what is left are not started "
     "and running ones are stopped at the deadline; the best result so far is reported if that ends the search "
     "(search_complete: false in results.json). 0 = unlimited. Default: 0")
+    parser.add_argument("--search-time-limit", dest="search_time_limit", type=int, default=None, metavar="SECONDS",
+    help="[-A 3, 6] End the search after this time and keep the best result so far. It is checked between "
+    "generations resp. measurements, so the search may overshoot it. 0: no limit. Default: 3600 with "
+    "--executor local, 0 with slurm and cluster, where the time in the queue counts as well. -A 7 has "
+    "--time-budget instead.")
     parser.add_argument("--correctness-config", dest="correctness_config", default=None, help="[-A 7] Configuration "
     "(e.g. a small input) on which suggestions are compile-checked and checked for correctness, so that only "
     "promising and correct combinations are timed on -c. Default: -c itself (nothing is saved then).")
@@ -202,9 +212,16 @@ def parse_args() -> AutotunerArguments:
                         "string to disable the search even where a configuration enables it. If omitted, the "
                         "configuration's own setting applies.")
 
+    parser.add_argument("--resume", action="store_true", help="Go on with the search of this project that was left "
+    "or killed. What was measured already is not measured again. The search keeps its own options.")
+    parser.add_argument("--discard-unfinished", action="store_true", help="Give up the unfinished search of this "
+    "project and delete what it left behind.")
+
     # fmt:  is provided.
 
     arguments = parser.parse_args()
+    if arguments.resume or arguments.discard_unfinished:
+        return _unfinished_search(arguments, parser)
 
     # Reject an unusable pattern here rather than letting the whole search run on
     # wall clock times it was told not to use.
@@ -240,6 +257,10 @@ def parse_args() -> AutotunerArguments:
         print("ERROR: --time-budget must not be negative")
         sys.exit(1)
 
+    if arguments.search_time_limit is not None and arguments.search_time_limit < 0:
+        print("ERROR: --search-time-limit must not be negative")
+        sys.exit(1)
+
     tuner_arguments = AutotunerArguments(
         log_level=arguments.log.upper(),
         write_log=arguments.write_log,
@@ -267,6 +288,7 @@ def parse_args() -> AutotunerArguments:
         slurm_build_options=arguments.slurm_build_options,
         slurm_header=header.measurement,
         slurm_build_header=header.build,
+        slurm_header_stored=arguments.slurm_header is None and arguments.slurm_build_header is None,
         cluster=arguments.cluster or "",
         cluster_cleanup=arguments.cluster_cleanup,
         confirm_transfer=arguments.confirm_transfer,
@@ -282,6 +304,7 @@ def parse_args() -> AutotunerArguments:
         correctness_config=arguments.correctness_config,
         gain_warning_share=arguments.gain_warning_share,
         iteration_cap=arguments.iteration_cap,
+        search_time_limit=arguments.search_time_limit,
     )
     if arguments.print_slurm_job:
         _print_slurm_jobs(tuner_arguments)
@@ -400,6 +423,42 @@ def _slurm_hint(arguments: AutotunerArguments) -> Optional[str]:
 INTERRUPTED_EXIT_CODE = 130
 
 
+# the same for the end by SIGTERM
+LEFT_EXIT_CODE = 143
+
+# what can be given together with --resume and --discard-unfinished
+_OPTIONS_OF_RESUME = ("resume", "discard_unfinished", "dot_dp_path", "log", "write_log")
+
+
+def _unfinished_search(arguments: Namespace, parser: ArgumentParser) -> AutotunerArguments:
+    """--discard-unfinished, or the arguments of the search to resume."""
+    others = [
+        name
+        for name, value in vars(arguments).items()
+        if name not in _OPTIONS_OF_RESUME and value != parser.get_default(name)
+    ]
+    if others:
+        print("ERROR: an unfinished search has its own options; not usable here: " + ", ".join(sorted(others)))
+        sys.exit(1)
+    try:
+        if arguments.discard_unfinished:
+            discard_unfinished(arguments.dot_dp_path)
+            print("The unfinished search was discarded.")
+            sys.exit(0)
+        with closing(RunFile(arguments.dot_dp_path)) as run_file:
+            if not run_file.unfinished:
+                raise ResumeError("there is no unfinished search")
+            recorded = run_file.resumed_arguments(arguments.dot_dp_path)
+        if recorded.slurm_header_stored:
+            arguments.executor, arguments.cluster = recorded.executor, recorded.cluster
+            header = _slurm_header(arguments)
+            recorded = replace(recorded, slurm_header=header.measurement, slurm_build_header=header.build)
+    except (ResumeError, ClusterError, SlurmError, OSError, ValueError) as error:
+        print("ERROR: " + str(error))
+        sys.exit(1)
+    return replace(recorded, log_level=arguments.log.upper(), write_log=arguments.write_log, resume=True)
+
+
 def main() -> None:
     arguments = parse_args()
     setup_logger(arguments)
@@ -407,8 +466,16 @@ def main() -> None:
     hint = _slurm_hint(arguments)
     if hint is not None:
         print(hint)
+    handle_signals()
     try:
-        run(arguments)
+        run(arguments, arguments.resume)
+    except SearchLeft:
+        print_at_end("The search was left. discopop_auto_tuner --resume goes on with it.")
+        sys.exit(LEFT_EXIT_CODE)
+    except ResumeError as e:
+        sys.stdout.flush()
+        print("ERROR: " + str(e), file=sys.stderr)
+        sys.exit(1)
     except ReferenceConfigurationFailed as e:
         # the compiler output it refers to is on stdout: make it precede the error in a combined log
         sys.stdout.flush()
@@ -417,6 +484,8 @@ def main() -> None:
     except (ClusterError, SlurmError) as e:
         sys.stdout.flush()
         print("ERROR: " + str(e), file=sys.stderr)
+        if not arguments.compile_only and unfinished_search(arguments.dot_dp_path) is not None:
+            print("What was measured is kept: discopop_auto_tuner --resume goes on.", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         # The search loops end on Ctrl+C (or the GUI's Stop) and keep what they measured; an interrupt outside them,

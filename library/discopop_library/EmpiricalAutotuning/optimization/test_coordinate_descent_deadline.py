@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pytest
 
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
 from discopop_library.EmpiricalAutotuning.optimization import coordinate_descent_combination as cdc
 from discopop_library.HostpotLoader.HotspotType import HotspotType
@@ -38,7 +39,7 @@ def descent(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
         return 100.0 - 10.0 * len(config), True
 
     monkeypatch.setattr(cdc, "_evaluate", evaluate)
-    monkeypatch.setattr(cdc, "time", clock)
+    monkeypatch.setattr(search_clock, "now", clock.time)
     monkeypatch.setattr(
         cdc,
         "get_patterns_by_hotspot_type",

@@ -79,6 +79,12 @@ from discopop_library.ProjectManager.services.project_state import (
 )
 from discopop_library.ProjectManager.services.requests import AutotunerRequest
 from discopop_library.ProjectManager.services.text import clean_ansi_output
+from discopop_library.ProjectManager.services.unfinished_search import (
+    UnfinishedSearch,
+    discard,
+    resume_command,
+    unfinished_search,
+)
 from discopop_library.ProjectManager.services.workflow_status import (
     MISSING_PROFILING_DATA,
     MISSING_SUGGESTIONS,
@@ -128,6 +134,11 @@ WAITING_PLOT_TEXT = "Waiting for the first measurement…"
 # above this many ids the header chip names their number; the ids are behind its "Details"
 _MAX_CHIP_IDS = 6
 
+RESUME = "Resume"
+DISCARD_AND_START = "Discard and Start New"
+RESUME_LATER = "Resume Later"
+END_SEARCH = "End the Search"
+
 _MAX_REPETITIONS = 1000
 _OPTIONS_MIN_WIDTH = 480
 
@@ -166,6 +177,10 @@ class AutotuningPanel(Panel):
         self._preparing = False
         # the cluster the present run uses
         self._running_on = ""
+        self._uses_slurm = False
+        # the window closes, and the search is to be resumed later
+        self._leave = False
+        self._unfinished: Optional[UnfinishedSearch] = None
         self._job: Optional[JobRunner] = None
         self._reported_not_applied = 0
         self.progress_model = ProgressModel()
@@ -183,6 +198,11 @@ class AutotuningPanel(Panel):
         self.prerequisites_banner.add_action(self.goto_profiling_button)
         self.prerequisites_banner.add_action(self.goto_pattern_detection_button)
         self.prerequisites_banner.setVisible(False)
+        self.unfinished_banner = widgets.WarningBanner()
+        self.resume_button = widgets.primary_button(RESUME, self.resume)
+        self.discard_button = widgets.create_button("Discard", self._ask_discard)
+        self.unfinished_banner.add_action(self.resume_button)
+        self.unfinished_banner.add_action(self.discard_button)
 
         self.splitter = widgets.SettingsSplitter(self._build_left_side(), self._build_right_side(), _OPTIONS_MIN_WIDTH)
         self.header.add_action(self.splitter.toggle_button, 0)
@@ -190,11 +210,13 @@ class AutotuningPanel(Panel):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.header)
         layout.addWidget(self.prerequisites_banner)
+        layout.addWidget(self.unfinished_banner)
         layout.addWidget(self.splitter, 1)
 
         self._update_mode_widgets()
         self._update_algorithm_hint()
         self._update_ui()
+        self._update_unfinished()
         # show the last run (if any) so the plot is not empty on open
         self._load_progress_from_file()
 
@@ -492,6 +514,8 @@ class AutotuningPanel(Panel):
             self.prerequisites_banner.set_message(*PREREQUISITE_TEXTS[missing])
         self.goto_profiling_button.setVisible(missing == MISSING_PROFILING_DATA)
         self.goto_pattern_detection_button.setVisible(missing == MISSING_SUGGESTIONS)
+        for button in (self.resume_button, self.discard_button):
+            button.setEnabled(not self._preparing)
         # a running tuning keeps showing Stop and Run unavailable; _on_complete decides again at its end
         self.run_button.setEnabled(missing is None and not self.running and not self._preparing)
         self.run_button.setToolTip("" if missing is None else PREREQUISITE_TEXTS[missing][0])
@@ -640,6 +664,70 @@ class AutotuningPanel(Panel):
 
     # ── running ──────────────────────────────────────────────────────────────
 
+    def _update_unfinished(self) -> None:
+        """Offer to resume a search that was left."""
+        self._unfinished = None if self.running else unfinished_search(self.arguments.dot_dp)
+        self.unfinished_banner.setVisible(self._unfinished is not None)
+        if self._unfinished is not None:
+            text = self._unfinished.describe() + " Resuming keeps these results and the settings of that search."
+            self.unfinished_banner.set_message("Unfinished search", text)
+
+    def resume(self) -> None:
+        unfinished = self._unfinished
+        if self.running or self._preparing or unfinished is None:
+            return
+        command = resume_command(self.arguments.dot_dp, self.log_level.currentText())
+
+        def start(connected: bool) -> None:
+            self._preparing = False
+            if connected:
+                self._launch(command, unfinished.cluster, unfinished.executor != "local")
+                self.console.append_text("Resuming the search. " + unfinished.describe() + "\n")
+            self.update_tab_state()
+
+        self._after_login(unfinished.cluster, start)
+
+    def _ask_discard(self) -> None:
+        if self._preparing or self._unfinished is None:
+            return
+        if dialogs.ask_yes_no(
+            self, "Discard Unfinished Search", "Its results are lost. " + self._unfinished.describe()
+        ):
+            self._discard(lambda: None)
+
+    def _discard(self, then: Callable[[], object]) -> None:
+        assert self._unfinished is not None
+
+        def ended(event: WorkEvent) -> None:
+            if not isinstance(event, WorkFinished):
+                return
+            self._preparing = False
+            self._update_unfinished()
+            self.update_tab_state()
+            error = event.error or event.result
+            if error:
+                dialogs.show_error(self, "Discard Unfinished Search", error)
+            else:
+                then()
+
+        def start(connected: bool) -> None:
+            if connected:
+                start_work(self, lambda _context: discard(self.arguments.dot_dp), ended)
+            else:
+                self._preparing = False
+                self.update_tab_state()
+
+        self._after_login(self._unfinished.cluster, start)
+
+    def _after_login(self, cluster: str, then: Callable[[bool], None]) -> None:
+        """``then`` gets whether there is a connection to ``cluster``, if one is needed."""
+        self._preparing = True
+        self.update_tab_state()
+        if cluster:
+            log_in(self, cluster, then)
+        else:
+            then(True)
+
     def run(self) -> None:
         if self.running or self._preparing:
             dialogs.show_error(self, "Already Running", "Autotuning is already running.")
@@ -651,6 +739,22 @@ class AutotuningPanel(Panel):
         if missing is not None:
             dialogs.show_error(self, "Prerequisites Not Met", "\n\n".join(PREREQUISITE_TEXTS[missing]))
             return
+        self._update_unfinished()
+        if self._unfinished is not None:
+            action = dialogs.ask_action(
+                self,
+                "Unfinished Search",
+                self._unfinished.describe() + "\n\nA project has one unfinished search at a time.",
+                (RESUME, DISCARD_AND_START),
+            )
+            if action == RESUME:
+                self.resume()
+            elif action == DISCARD_AND_START:
+                self._discard(self._run_new)
+            return
+        self._run_new()
+
+    def _run_new(self) -> None:
         if self.execution_section.place != CLUSTER:
             self._start(self._snapshot_request())
         elif not self.execution_section.cluster:
@@ -696,7 +800,19 @@ class AutotuningPanel(Panel):
         log_in(self, cluster, logged_in)
 
     def _start(self, request: AutotunerRequest) -> None:
+        self._launch(
+            autotuner_command(request, self.arguments.dot_dp),
+            request.slurm.cluster if request.slurm is not None else "",
+            request.slurm is not None,
+            lambda: self._announce_request(request),
+        )
+
+    def _launch(
+        self, command: List[str], cluster: str, uses_slurm: bool, announce: Callable[[], object] = lambda: None
+    ) -> None:
         self.running = True
+        self._uses_slurm = uses_slurm
+        self._update_unfinished()
         self.run_button.set_running(True)
         self.set_busy(True)
         self.output_requested.emit()
@@ -713,10 +829,10 @@ class AutotuningPanel(Panel):
         self._redraw_plot()
         self._update_tiles()
 
-        self._running_on = request.slurm.cluster if request.slurm is not None else ""
+        self._running_on = cluster
         dot_discopop = self.arguments.dot_dp
         self.console.append_text("Starting autotuning...\n")
-        self._announce_request(request)
+        announce()
 
         events: "queue.Queue[JobEvent]" = queue.Queue()
         # SIGINT (not SIGTERM/terminate()) so the autotuner's search loop takes the same KeyboardInterrupt path as a
@@ -724,7 +840,7 @@ class AutotuningPanel(Panel):
         # group as a terminal does, so the program it is measuring stops too instead of running on.
         job = JobRunner(
             JobSpec(
-                autotuner_command(request, dot_discopop),
+                command,
                 cwd=dot_discopop,
                 cancel_policy=CancelPolicy.SIGINT_GROUP,
                 new_session=True,
@@ -860,6 +976,8 @@ class AutotuningPanel(Panel):
         self._running_on = ""
         self.connection_banner.hide()
 
+        self._update_unfinished()
+
         # progress.jsonl is the authoritative record of the finished run: rebuild the plot from it, so the final view
         # is complete even if a live event was lost
         self._load_progress_from_file()
@@ -898,6 +1016,27 @@ class AutotuningPanel(Panel):
         self.project_state.publish(ResultsChanged())
         self.status.set("Stopping autotuning...", widgets.STATUS_STOP)
 
+    def confirm_close(self) -> bool:
+        """Ask what becomes of a running search when the window closes; whether it may."""
+        if self._job is None:
+            return True
+        if self._uses_slurm:
+            waiting = "Its Slurm jobs go on, and their results are collected when the search is resumed."
+        else:
+            waiting = "The candidate that is running now is measured again then."
+        action = dialogs.ask_action(
+            self,
+            "Autotuning Is Running",
+            "The search ends with this window. It can be resumed later: " + waiting,
+            (RESUME_LATER, END_SEARCH),
+        )
+        self._leave = action == RESUME_LATER
+        return action is not None
+
     def cancel_jobs(self) -> None:
-        if self._job is not None:
+        if self._job is None:
+            return
+        if self._leave:
+            self._job.leave()
+        else:
             self._job.cancel()

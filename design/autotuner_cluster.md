@@ -88,9 +88,9 @@ A submission whose answer was lost must not be repeated blindly. The program on 
 of the Slurm job into the exchange directory, and refuses to submit the same phase twice; after the next login, the
 tuner reads the id.
 
-Not covered: a restart of the tuner. The ids of submitted Slurm jobs are in the exchange directory: the next search,
-`sync` or `clean` cancels jobs left behind and deletes their copies. A lock on the local machine makes sure that no
-other search is alive. Resuming a search is a possible extension.
+A restart of the tuner is covered by `design/autotuner_resume.md`. What a search left that cannot be resumed is removed
+by the next search, `sync` or `clean`: the ids of its Slurm jobs are in the exchange directory. A lock on the local
+machine makes sure that no other search is alive.
 
 ## 3. Cluster settings
 
@@ -284,7 +284,6 @@ GUI serves the command line as well.
 - **Remote builds for patch repair**, for code that only compiles on the cluster. Every answer of the LLM is followed
   by a build, i.e. possibly by a wait in the queue.
 - **Profiling, hotspots and Execute on the cluster**; needs the profiler there.
-- Resuming a search after a restart.
 
 ## 11. Steps
 
@@ -311,7 +310,7 @@ serves all requests, `rsync` and `sbatch`; the home directory is not visible on 
 
 Decided (user, 2026-12-23): the local machine controls everything, the cluster only builds and runs; a mode of its own
 besides `local` and `slurm`; one shared connection, no separate ones; a second factor has to be supported; the login
-node can reach PyPI; drops of the connection and sleep have to be survived, a restart not yet; working copy and build
+node can reach PyPI; drops of the connection and sleep have to be survived, a restart since `design/autotuner_resume.md`; working copy and build
 trees are kept by default, configurable; projects are built and profiled locally; a helper is copied to the cluster
 instead of installing DiscoPoP.
 

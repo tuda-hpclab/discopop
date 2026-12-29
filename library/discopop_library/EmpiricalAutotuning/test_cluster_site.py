@@ -7,6 +7,8 @@
 # directory for details.
 
 import json
+import os
+import signal
 import sys
 import threading
 import time
@@ -205,7 +207,7 @@ def test_what_an_abandoned_search_left_is_removed_by_the_next(
     def interrupted() -> None:
         raise KeyboardInterrupt
 
-    def pause() -> None:
+    def pause(_phase: object) -> None:
         # no connection when the user presses Ctrl-C
         (fake_ssh / "connected").unlink()
         interrupted()
@@ -221,9 +223,30 @@ def test_what_an_abandoned_search_left_is_removed_by_the_next(
 
     executor = _executor(project, cluster)
     (fake_slurm / "pending").unlink()
-    assert "Cancelled the Slurm job 100 of an earlier search" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "Cancelled the Slurm job 101 of an earlier search" in printed
+    # the runs before the builds they wait for
+    assert (fake_slurm / "cancels").read_text().split() == ["101", "100"]
     assert not (root / "exchange").exists()
     assert len(_run(executor)) == len(SUGGESTIONS)
+
+
+def test_stop_cancels_the_runs_and_then_the_builds(project: Path, cluster: Cluster, fake_slurm: Path) -> None:
+    (fake_slurm / "pending").touch()
+    interrupt = _when(lambda: _submissions(fake_slurm) == 2, lambda: os.kill(os.getpid(), signal.SIGINT))
+    with pytest.raises(KeyboardInterrupt):
+        _run(_executor(project, cluster))
+    interrupt.join()
+    assert (fake_slurm / "cancels").read_text().split() == ["101", "100"]
+
+
+def test_a_cluster_that_takes_no_dependent_job_gets_the_runs_later(
+    project: Path, cluster: Cluster, fake_slurm: Path
+) -> None:
+    (fake_slurm / "refuse_dependency").touch()
+    results = _run(_executor(project, cluster))
+    assert [result.state for result in results] == ["valid", "valid", "failed", "valid", "valid"]
+    assert _submissions(fake_slurm) == 2
 
 
 def test_a_refused_job_is_an_error_at_once(project: Path, cluster: Cluster, fake_slurm: Path) -> None:

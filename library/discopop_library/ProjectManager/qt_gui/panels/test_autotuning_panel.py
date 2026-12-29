@@ -665,3 +665,106 @@ def test_the_stages_of_a_run_are_shown_live_and_after_it(fixture: Fixture, qtbot
     run_with(fixture, qtbot, "print('no events')", finished=False)
     assert panel.stage_view.model.stages == []
     qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+
+
+# ── unfinished searches ───────────────────────────────────────────────────────
+
+
+def leave_a_search(dot_dp: Path, **arguments: str) -> Path:
+    """The record of a search with one result that was left."""
+    path = dot_dp / "auto_tuner" / "run.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    job = {"suggestions": [], "kind": "measure"}
+    execution = {"runtime": 1.0, "return_code": 0, "result_valid": True, "thread_sanitizer": True}
+    result = {"job": job, "execution": execution, "root_path": "/nowhere"}
+    own = {"configuration": "tiny", "executor": "local", "cluster": "", **arguments}
+    entries = [
+        {"entry": "run", "version": 1, "arguments": own, "inputs": {}},
+        {"entry": "stage", "stage": 1, "name": "Reference", "jobs": [job], "t": 0.0},
+        {"entry": "result", "stage": 1, "job": 0, "result": result, "t": 1.0},
+    ]
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    return path
+
+
+END_ENTRY = json.dumps({"entry": "end", "reason": "finished"})
+
+
+def test_an_unfinished_search_can_be_resumed(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(autotuning_panel, "autotuning_missing", lambda _dot_dp: None)
+    path = leave_a_search(Path(make_arguments(tmp_path).dot_dp))
+    panel = make_fixture(qtbot, tmp_path).panel
+    assert not panel.unfinished_banner.isHidden()
+    assert "Configuration tiny, on this computer: 1 result recorded" in panel.unfinished_banner.text()
+
+    code = f"print(open({str(path)!r}, 'a').write({END_ENTRY!r} + chr(10)))"
+    with mock.patch.object(autotuning_panel, "resume_command", lambda *_args: program(code)):
+        panel.resume_button.click()
+        assert panel.running and panel.unfinished_banner.isHidden()
+        qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+    assert "Resuming the search." in panel.console.text()
+    assert panel.unfinished_banner.isHidden()
+
+
+@pytest.mark.parametrize("answer, starts", [("Resume", "resumed"), ("Discard and Start New", "new"), (None, "")])
+def test_a_new_run_asks_about_an_unfinished_search(
+    fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder, answer: Any, starts: str
+) -> None:
+    panel = fixture.panel
+    path = leave_a_search(fixture.dot_dp)
+    dialog_answers.answer("ask_action", answer)
+
+    def discard(_dot_dp: str) -> None:
+        path.unlink()
+
+    with (
+        mock.patch.object(autotuning_panel, "resume_command", lambda *_args: program("print('resumed')")),
+        mock.patch.object(autotuning_panel, "autotuner_command", lambda *_args: program("print('new')")),
+        mock.patch.object(autotuning_panel, "discard", discard),
+    ):
+        panel.run()
+        if starts:
+            qtbot.waitUntil(lambda: starts + "\n" in panel.console.text(), timeout=20000)
+            qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+        else:
+            assert not panel.running
+    assert path.exists() == (answer != "Discard and Start New")
+
+
+def test_discarding_is_confirmed_and_its_failure_shown(
+    fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder
+) -> None:
+    panel = fixture.panel
+    leave_a_search(fixture.dot_dp)
+    panel._update_unfinished()
+    dialog_answers.answer("ask_yes_no", False, True)
+    with mock.patch.object(autotuning_panel, "discard", lambda _dot_dp: "not possible"):
+        panel.discard_button.click()
+        assert not dialog_answers.messages("show_error")
+        panel.discard_button.click()
+        qtbot.waitUntil(lambda: dialog_answers.messages("show_error") == ["not possible"], timeout=20000)
+    assert not panel.unfinished_banner.isHidden() and panel.run_button.isEnabled()
+
+
+@pytest.mark.parametrize("answer, signal_name", [("Resume Later", "SIGTERM"), ("End the Search", "SIGINT")])
+def test_closing_asks_what_becomes_of_the_search(
+    fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder, answer: str, signal_name: str
+) -> None:
+    panel = fixture.panel
+    assert panel.confirm_close()  # nothing is running
+    code = (
+        "import signal, time\n"
+        "for name in ('SIGTERM', 'SIGINT'):\n"
+        "    signal.signal(getattr(signal, name), lambda n, _f: exit(print(signal.Signals(n).name, flush=True)))\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    run_with(fixture, qtbot, code, finished=False)
+    qtbot.waitUntil(lambda: "ready" in panel.console.text(), timeout=20000)
+    dialog_answers.answer("ask_action", None, answer)
+    assert not panel.confirm_close()
+    assert panel.running
+    assert panel.confirm_close()
+    panel.cancel_jobs()
+    qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+    assert signal_name in panel.console.text()

@@ -157,6 +157,14 @@ class JobRunner:
         with self._lock:
             return self._cancel_requested
 
+    def leave(self) -> None:
+        """SIGTERM to the job itself, not to its group: the autotuner ends and leaves its search to be resumed. Also
+        after :meth:`cancel`, while it finishes."""
+        with self._lock:
+            process = self._process
+        if process is not None:
+            _signal_process(process, CancelPolicy.TERMINATE)
+
     def _signal(self, process: "subprocess.Popen[str]") -> None:
         _signal_process(process, self._spec.cancel_policy)
 

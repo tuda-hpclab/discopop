@@ -22,7 +22,6 @@ single profiling run, i.e. the largest-input regime where parallel speedup matte
 rather than by ``avr``, which dilutes a large run against a small one.
 """
 
-import time
 from dataclasses import dataclass, field
 from logging import Logger
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
@@ -33,6 +32,7 @@ from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_explorer.functions.PEGraph.queries.edges import out_edges
 from discopop_explorer.functions.PEGraph.queries.nodes import all_nodes
 
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combination import (
     execute_coordinate_descent_combination,
@@ -490,7 +490,7 @@ def _evaluate(
 
     if arguments.max_measurements > 0 and cache.measurements >= arguments.max_measurements:
         raise SearchBudgetExhausted()
-    if deadline is not None and time.time() > deadline:
+    if deadline is not None and search_clock.now() > deadline:
         raise SearchBudgetExhausted()
 
     result = executor.run(Stage(stage_name, [candidate_job(arguments, configuration, timeout_after)]))[0]
@@ -598,7 +598,7 @@ def execute_hotspot_guided_combination(
     accepted: List[SUGGESTION_ID] = []
     best_runtime = reference_runtime
     excluded: Set[SUGGESTION_ID] = set()
-    deadline = time.time() + time_limit_s if time_limit_s > 0 else None
+    deadline = search_clock.now() + time_limit_s if time_limit_s > 0 else None
 
     stage_name = "Hotspot descent"
 
@@ -811,6 +811,7 @@ def __fall_back_to_coordinate_descent(
         timeout_after,
         debug_stats,
         executor,
+        deadline=search_clock.now() + time_limit_s if time_limit_s > 0 else None,
     )
 
 

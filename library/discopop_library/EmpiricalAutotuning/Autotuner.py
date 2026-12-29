@@ -10,10 +10,14 @@ import json
 import logging
 from logging import Logger
 import os
+import random
 import time
+from contextlib import closing
 from dataclasses import replace
-from typing import List, Optional, Tuple, cast
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple, cast
 
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
@@ -51,6 +55,8 @@ from discopop_library.EmpiricalAutotuning.executor import (
     candidate_job,
     configuration_of,
 )
+from discopop_library.EmpiricalAutotuning.package import write
+from discopop_library.EmpiricalAutotuning.leaving import SearchLeft, is_leaving, recorded_stop
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.output.progress import (
     DebugStatEntry,
@@ -60,6 +66,7 @@ from discopop_library.EmpiricalAutotuning.output.progress import (
     count_outcomes,
     set_active_reporter,
 )
+from discopop_library.EmpiricalAutotuning.run_file import ResumeError, RunFile
 from discopop_library.PatchApplicator.PatchApplicationResult import clear_application_result
 from discopop_library.EmpiricalAutotuning.utils import exclude_outside_project_patterns, restrict_patterns_to_ids
 from discopop_library.FolderStructure.setup import setup_auto_tuner
@@ -131,26 +138,28 @@ def report_compile_only_results(
     if not reference_built:
         logger.error("The reference configuration does not build; candidate build failures are inconclusive.")
 
-    with open(os.path.join(auto_tuner_dir, "compile_results.json"), "w+") as f:
-        json.dump(
+    write(
+        Path(auto_tuner_dir) / "compile_results.json",
+        json.dumps(
             {
                 "reference_built": reference_built,
                 "built": [[int(s) for s in entry] for entry in built],
                 "failed": [[int(s) for s in entry] for entry in failed],
                 "not_applied": [[int(s) for s in entry] for entry in not_applied],
             },
-            f,
             sort_keys=True,
             indent=4,
-        )
+        ),
+    )
 
     progress_reporter.compile_summary(built, failed, not_applied, optimization_time_s)
 
 
 def write_measurements(auto_tuner_dir: str, debug_stats: List[DebugStatEntry]) -> None:
     """Persist the full measurement trace so the GUI can redraw a run without repeating it."""
-    with open(os.path.join(auto_tuner_dir, "measurements.json"), "w+") as f:
-        json.dump(
+    write(
+        Path(auto_tuner_dir) / "measurements.json",
+        json.dumps(
             [
                 {
                     "suggestions": [int(s) for s in entry[0]],
@@ -163,9 +172,9 @@ def write_measurements(auto_tuner_dir: str, debug_stats: List[DebugStatEntry]) -
                 }
                 for entry in debug_stats
             ],
-            f,
             indent=4,
-        )
+        ),
+    )
 
 
 class ReferenceConfigurationFailed(Exception):
@@ -188,12 +197,124 @@ def reference_failure_reason(result: ExecutionResult) -> Optional[str]:
     return None
 
 
-def run(arguments: AutotunerArguments) -> None:
-    executor: Executor
+def run(arguments: AutotunerArguments, resume: bool = False) -> None:
+    """Start a search or, with ``resume``, go on with the unfinished one, whose arguments ``arguments`` have to be."""
+    search_clock.start()
+    # before the arguments are recorded: with the seed in them, they repeat the search
+    if arguments.seed is None:
+        arguments.seed = random.SystemRandom().randrange(2**32)
+    if arguments.compile_only:
+        # short, and discopop_patch_repair checks its patches this way: no reason to touch an unfinished search
+        if arguments.executor == "cluster":
+            # a search on a cluster starts with an empty directory there
+            with closing(RunFile(arguments.dot_dp_path)) as run_file:
+                _refuse_unfinished(run_file)
+        with closing(create_executor(arguments)) as executor:
+            _run(arguments, executor)
+        return
+    with closing(RunFile(arguments.dot_dp_path)) as run_file:
+        if resume:
+            if not run_file.unfinished:
+                raise ResumeError("there is no unfinished search")
+            run_file.check_inputs(arguments)
+            run_file.drop_lost_copies()
+            print("Resuming the search: " + str(run_file.result_count) + " results are recorded.")
+        else:
+            _refuse_unfinished(run_file)
+            if run_file.unfinished:
+                _discard(run_file, arguments.dot_dp_path)
+            run_file.start(arguments)
+            if arguments.executor != "local":
+                run_file.use_exchange(time.strftime("%Y-%m-%d_%H-%M-%S_") + str(os.getpid()))
+        _run_recorded(arguments, run_file, resume)
+
+
+def _refuse_unfinished(run_file: RunFile) -> None:
+    if run_file.worth_resuming:
+        raise ResumeError(
+            "this project has an unfinished search with "
+            + str(run_file.result_count)
+            + " results. Use --resume to go on with it or --discard-unfinished to give it up"
+        )
+
+
+def _run_recorded(arguments: AutotunerArguments, run_file: RunFile, resumed: bool) -> None:
+    global configuration_counter
+    configuration_counter = max([configuration_counter - 1, *run_file.copy_ids]) + 1
+
+    def get_copy_id() -> int:
+        copy_id = get_unique_configuration_id()
+        run_file.copy(copy_id)
+        return copy_id
+
+    try:
+        executor = create_executor(arguments, get_copy_id, run_file.exchange, resumed)
+    except KeyboardInterrupt:
+        if is_leaving():
+            raise SearchLeft
+        raise
+    executor.run_file = run_file
+    closed = False
+    try:
+        executor.remove_leftovers()
+        with recorded_stop():
+            _run(arguments, executor)
+        # if this is interrupted, a resumed search only replays and cleans up
+        executor.close()
+        closed = True
+        run_file.end("finished")
+    except ReferenceConfigurationFailed:
+        run_file.end("failed")
+        raise
+    except KeyboardInterrupt:
+        if is_leaving():
+            raise SearchLeft
+        run_file.end("stopped")
+        raise
+    finally:
+        if run_file.unfinished:
+            executor.leave()
+        elif not closed:
+            executor.close()
+
+
+def discard_unfinished(dot_dp_path: str) -> None:
+    with closing(RunFile(dot_dp_path)) as run_file:
+        if not run_file.unfinished:
+            raise ResumeError("there is no unfinished search")
+        _discard(run_file, dot_dp_path)
+
+
+def _discard(run_file: RunFile, dot_dp_path: str) -> None:
+    arguments = run_file.resumed_arguments(dot_dp_path)
+    if arguments.executor == "cluster":
+        if run_file.submitted:
+            from discopop_library.Cluster.connection import Connection
+            from discopop_library.Cluster.project import RemoteProject
+            from discopop_library.Cluster.settings import load_cluster
+            from discopop_library.EmpiricalAutotuning.cluster_site import change_project
+
+            connection = Connection(load_cluster(arguments.cluster))
+            connection.login()
+            change_project(RemoteProject(connection, arguments.project_path), connection, lambda: None, discard=True)
+    else:
+        executor = create_executor(arguments, run=run_file.exchange)
+        executor.run_file = run_file
+        executor.discard()
+    run_file.end("discarded")
+
+
+def create_executor(
+    arguments: AutotunerArguments,
+    get_unique_configuration_id: Callable[[], int] = get_unique_configuration_id,
+    run: str = "",
+    resumed: bool = False,
+) -> Executor:
+    """``run`` names the directory for the exchange with Slurm jobs; ``resumed``: it is there already."""
     if arguments.executor == "slurm":
         from discopop_library.EmpiricalAutotuning.slurm_executor import SlurmExecutor
 
-        executor = SlurmExecutor(arguments, get_unique_configuration_id)
+        return SlurmExecutor(arguments, get_unique_configuration_id, run=run)
     elif arguments.executor == "cluster":
         from discopop_library.Cluster.settings import load_cluster
         from discopop_library.EmpiricalAutotuning.cluster_site import ClusterSite
@@ -201,26 +322,22 @@ def run(arguments: AutotunerArguments) -> None:
 
         cluster = load_cluster(arguments.cluster)
         cluster = replace(cluster, cleanup=arguments.cluster_cleanup or cluster.cleanup)
-        executor = SlurmExecutor(arguments, get_unique_configuration_id, ClusterSite(arguments, cluster))
-    else:
-        executor = LocalExecutor(arguments, get_unique_configuration_id)
-    try:
-        _run(arguments, executor)
-    finally:
-        executor.close()
+        return SlurmExecutor(arguments, get_unique_configuration_id, ClusterSite(arguments, cluster, run, resumed))
+    return LocalExecutor(arguments, get_unique_configuration_id)
 
 
 def _run(arguments: AutotunerArguments, executor: Executor) -> None:
     # the time budget of -A 7 counts from here: the reference run is part of it
-    run_start_time = time.time()
+    run_start_time = search_clock.now()
     logger.info("Starting discopop autotuner.")
     # ``ProgressList`` emits a structured "measurement" progress event on every
     # append, so all step-based algorithms report progress without any change.
     debug_stats: List[DebugStatEntry] = ProgressList()
     statistics_graph = StatisticsGraph()
 
-    setup_auto_tuner(os.getcwd())
-    auto_tuner_dir = os.path.join(os.getcwd(), "auto_tuner")
+    # not the current directory: if that is the project, the files would count as sources
+    setup_auto_tuner(arguments.dot_dp_path)
+    auto_tuner_dir = os.path.join(arguments.dot_dp_path, "auto_tuner")
     # a result left over from an earlier apply must not be attributed to this run's
     # reference measurement, which applies no suggestions at all
     clear_application_result(os.path.join(arguments.dot_dp_path, "patch_applicator"))
@@ -319,10 +436,10 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
     # identify the best suggestion
     best_suggestion_configuration: Tuple[List[SUGGESTION_ID], CodeConfiguration] = ([], reference_configuration)
 
-    time_limit_s = 3600  # seconds
+    time_limit_s = cast(int, arguments.search_time_limit)  # seconds, 0: none
 
     ceiling_outcome: Optional[CeilingOutcome] = None
-    optimization_start_time = time.time()
+    optimization_start_time = search_clock.elapsed()
     if arguments.suggestions is None:
         if arguments.search_space is not None:
             allowed_ids = {int(s) for s in arguments.search_space.split(",") if s.strip()}
@@ -437,7 +554,7 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
             [int(s) for s in arguments.suggestions.split(",") if s not in skipped_outside_project],
         )
 
-    optimization_time_s = time.time() - optimization_start_time
+    optimization_time_s = search_clock.elapsed() - optimization_start_time
 
     if arguments.compile_only:
         # Nothing was measured, so there is no best configuration to pick, no speedup to
@@ -601,12 +718,12 @@ def _run(arguments: AutotunerArguments, executor: Executor) -> None:
                     "search_complete": ceiling_outcome.complete,
                     "stop_reason": ceiling_outcome.stop_reason,
                     "time_budget_s": ceiling_outcome.budget_s,
-                    "tuning_time_s": round(time.time() - run_start_time, 2),
+                    "tuning_time_s": round(search_clock.elapsed() - run_start_time, 2),
                 }
             )
 
-        with open(results_json_path, "w+") as f:
-            json.dump(results_dict, f, sort_keys=True, indent=4)
+        # it holds the results of the other configurations as well
+        write(Path(results_json_path), json.dumps(results_dict, sort_keys=True, indent=4))
 
     # output statistics graph
     statistics_graph.output()

@@ -15,12 +15,15 @@ that compiles or executes code is out of scope here (that is covered end-to-end)
 
 import itertools
 import logging
-import random
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Tuple
 
 import pytest
 
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
 from discopop_library.EmpiricalAutotuning.executor import Executor, JobResult, ResultCallback, Stage, StateCallback
 from discopop_library.EmpiricalAutotuning.optimization import evolutionary_combination as ec
@@ -220,10 +223,10 @@ def test_crossover_children_keep_the_genes_outside_the_cut_window(
     parents: List[CHROMOSOME] = [(1, 2, 3), (4, 5, 6)]
     # pin parent selection so the assertions do not depend on which parents were drawn
     picks = itertools.cycle(parents)
-    monkeypatch.setattr(random, "choice", lambda seq: next(picks))
+    monkeypatch.setattr(ec.rng, "choice", lambda seq: next(picks))
 
     for seed in range(25):
-        random.seed(seed)
+        ec.rng.seed(seed)
         result = __crossover(logger, list(parents), 1)
         child_1, child_2 = result[2], result[3]
         assert set(child_1) | set(child_2) == {1, 2, 3, 4, 5, 6}
@@ -231,14 +234,14 @@ def test_crossover_children_keep_the_genes_outside_the_cut_window(
 
 
 def test_crossover_of_identical_parents_reproduces_them() -> None:
-    random.seed(2)
+    ec.rng.seed(2)
     result = __crossover(logger, [(1, 2, 3)], 1)
     for child in result[1:]:
         assert child == (1, 2, 3)
 
 
 def test_crossover_yields_canonical_children() -> None:
-    random.seed(3)
+    ec.rng.seed(3)
     population: List[CHROMOSOME] = [(3, 1), (2, 9)]
     result = __crossover(logger, list(population), 4)
     for child in result[len(population) :]:
@@ -254,7 +257,7 @@ def test_crossover_without_genes_is_a_noop() -> None:
 
 
 def test_mutation_flips_exactly_one_known_gene() -> None:
-    random.seed(4)
+    ec.rng.seed(4)
     ec.fitness_cache.update({(1,): 1.0, (2,): 1.0, (3,): 1.0})
     result = __mutate(logger, [(1, 2)], 5)
     for child in result[1:]:
@@ -263,7 +266,7 @@ def test_mutation_flips_exactly_one_known_gene() -> None:
 
 
 def test_mutation_yields_canonical_children() -> None:
-    random.seed(5)
+    ec.rng.seed(5)
     ec.fitness_cache.update({(5,): 1.0, (1,): 1.0})
     for child in __mutate(logger, [(5,)], 6):
         assert list(child) == sorted(set(child))
@@ -304,9 +307,82 @@ def test_a_generation_is_one_stage_of_the_unknown_chromosomes() -> None:
     _measure((1,), 8.0, True)
     ec.fitness_cache[(1,)] = 1.25
     population = [(1,), (3,), (1, 2), (3,), (2,)]
-    evaluated = __calculate_fitness(logger, population, reference, arguments, 20.0, _Executor(arguments), 4)
+    evaluated = __calculate_fitness(logger, population, reference, arguments, 20.0, _Executor(arguments, lambda: 0), 4)
 
     assert [stage.name for stage in stages] == ["Generation 4"]
     assert [job.suggestions for job in stages[0].jobs] == evaluated == [(2,), (1, 2), (3,)]
     assert all(job.timeout == 20.0 for job in stages[0].jobs)
     assert ec.fitness_cache == {(1,): 1.25, (2,): 2.0, (1, 2): 2.0, (3,): 0.0}
+
+
+# -- time limit and reproducibility ---------------------------------------------------
+
+
+class _TableExecutor(Executor):
+    """Runtime by the number of suggestions; every stage takes 100 seconds of the search clock."""
+
+    def __init__(self, arguments: Any) -> None:
+        super().__init__(arguments, lambda: 0)
+        self.stages: List[List[Tuple[int, ...]]] = []
+
+    def _run_jobs(self, stage: Stage, on_state: StateCallback, on_result: ResultCallback) -> None:
+        search_clock.set(search_clock.now() + 100.0)
+        self.stages.append([job.suggestions for job in stage.jobs])
+        for index, job in enumerate(stage.jobs):
+            runtime = 10.0 - 0.5 * len(job.suggestions) + 0.01 * sum(job.suggestions)
+            on_result(index, JobResult(job, ExecutionResult(runtime, 0, True, True), "copy"))
+
+
+def _search(seed: int, time_limit_s: int) -> List[List[Tuple[int, ...]]]:
+    arguments: Any = SimpleNamespace(configuration="tiny", compile_only=False)
+    reference: Any = SimpleNamespace(execution_result=ExecutionResult(10.0, 0, True, True))
+    executor = _TableExecutor(arguments)
+    patterns = {HotspotType.YES: [1, 2, 3], HotspotType.MAYBE: [4, 5, 6], HotspotType.NO: [7, 8]}
+    ec.rng.seed(seed)
+    search_clock.start()
+    ec.perform_evolutionary_search(patterns, logger, reference, arguments, 20.0, executor, time_limit_s)
+    return executor.stages
+
+
+@pytest.mark.parametrize("time_limit_s, stages", [(50, 2), (150, 3)])
+def test_the_time_limit_is_checked_between_generations(time_limit_s: int, stages: int) -> None:
+    assert len(_search(1, time_limit_s)) == stages
+
+
+def test_a_time_limit_of_zero_is_none() -> None:
+    assert len(_search(1, 0)) > 3
+
+
+def test_the_seed_repeats_the_search_with_every_hash_seed() -> None:
+    program = (
+        "import runpy, sys; search = runpy.run_path(sys.argv[1])['_search'];"
+        "print('STAGES', search(int(sys.argv[2]), 0))"
+    )
+
+    def stages_of(seed: int, hash_seed: int) -> str:
+        environment = dict(os.environ, PYTHONHASHSEED=str(hash_seed), PYTHONPATH=os.pathsep.join(sys.path))
+        command = [sys.executable, "-c", program, __file__, str(seed)]
+        output = subprocess.run(command, env=environment, capture_output=True, text=True, check=True).stdout
+        return output[output.index("STAGES") :]
+
+    assert stages_of(1, 1) == stages_of(1, 2)
+    assert stages_of(1, 1) != stages_of(2, 1)
+
+
+def test_the_seed_of_the_arguments_seeds_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    patterns = {HotspotType.YES: [1, 2, 3], HotspotType.MAYBE: [4, 5, 6], HotspotType.NO: [7, 8]}
+    monkeypatch.setattr(ec, "get_patterns_by_hotspot_type", lambda _dr, _hi: dict(patterns))
+    arguments: Any = SimpleNamespace(configuration="tiny", compile_only=False, hotspot_types="yes,maybe,no", seed=7)
+    reference: Any = SimpleNamespace(execution_result=ExecutionResult(10.0, 0, True, True))
+
+    def stages() -> List[List[Tuple[int, ...]]]:
+        for cache in (ec.fitness_cache, ec.runtime_cache, ec.return_code_cache, ec.validity_cache):
+            cache.clear()
+        ec.lost_evaluations.clear()
+        executor = _TableExecutor(arguments)
+        ec.execute_evolutionary_combination(object(), {}, logger, 0, reference, arguments, 20.0, [], executor)  # type: ignore[arg-type]
+        return executor.stages
+
+    first = stages()
+    ec.rng.seed(12345)  # whatever state the generator is in
+    assert stages() == first

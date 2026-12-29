@@ -11,6 +11,7 @@ import random
 from typing import Dict, Iterable, List, Optional, Set, Tuple, cast
 
 from tabulate import tabulate  # type: ignore
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
 from discopop_library.EmpiricalAutotuning.output.intermediate import (  # noqa: F401  used by the commented-out code
     show_info_stats,
@@ -28,12 +29,12 @@ from discopop_library.HostpotLoader.HotspotType import HotspotType
 from discopop_library.HostpotLoader.hostpot_loader import AVERAGE_RUNTIME, FILEID, NAME, STARTLINE
 from discopop_library.result_classes.DetectionResult import DetectionResult
 
-import time
 import plotille  # type: ignore
 
 FITNESS = float
 CHROMOSOME = Tuple[int, ...]
 fitness_cache: Dict[CHROMOSOME, FITNESS] = dict()
+result_cache: Dict[CHROMOSOME, JobResult] = dict()
 runtime_cache: Dict[CHROMOSOME, float] = dict()
 return_code_cache: Dict[CHROMOSOME, int] = dict()
 # A chromosome is valid only if it ran (return code 0) AND passed both the result
@@ -41,6 +42,8 @@ return_code_cache: Dict[CHROMOSOME, int] = dict()
 # non-zero fitness -- a fast but incorrect parallelization must never win.
 validity_cache: Dict[CHROMOSOME, bool] = dict()
 lost_evaluations: Set[CHROMOSOME] = set()
+# the random numbers of the search, seeded from the arguments: nothing else draws from them
+rng = random.Random()
 
 
 def canonical_chromosome(genes: Iterable[int]) -> CHROMOSOME:
@@ -79,6 +82,8 @@ def execute_evolutionary_combination(
     #     and increase result quality in general in case of early termination
 
     logger.info("Executing evolutionary combination.")
+    rng.seed(arguments.seed)
+    logger.info("Random seed: " + str(arguments.seed))
 
     patterns_by_hotspot_type = get_patterns_by_hotspot_type(detection_result, hotspot_information)
     logger.debug("Patterns by hotspot type")
@@ -101,7 +106,12 @@ def execute_evolutionary_combination(
     )
 
     # execute best combination to save results
-    result = executor.run(Stage("Search result", [candidate_job(arguments, search_result, timeout_after)]))[0]
+    try:
+        result = executor.run(Stage("Search result", [candidate_job(arguments, search_result, timeout_after)]))[0]
+    except KeyboardInterrupt:
+        if search_result not in result_cache:
+            raise
+        result = result_cache[search_result]  # of the search
     debug_stats.append(result.stat_entry())
 
 
@@ -200,7 +210,7 @@ def perform_evolutionary_search(
     """Search for the best combination of suggestions.
 
     The search ends on convergence, on ``KeyboardInterrupt``, or once ``time_limit_s``
-    seconds have elapsed. The time limit is checked between generations, so a run may
+    seconds have elapsed (None or 0: no limit). The time limit is checked between generations, so a run may
     overshoot it by up to the duration of one generation -- an individual generation is
     never cut short, because a partially measured generation would report misleading
     statistics.
@@ -222,11 +232,21 @@ def perform_evolutionary_search(
     # end statistics
 
     population, unused_maybes = __initialize(logger, population_size, patterns_by_hotspot_type)
-    evaluated = __calculate_fitness(logger, population, reference_configuration, arguments, timeout_after, executor, 0)
+    converged = False
+    try:
+        evaluated = __calculate_fitness(
+            logger, population, reference_configuration, arguments, timeout_after, executor, 0
+        )
+    except KeyboardInterrupt:
+        logger.info("Manually stopped search.")
+        # the best one of what was measured
+        reference_runtime = cast(ExecutionResult, reference_configuration.execution_result).runtime
+        evaluated = [entry for entry in dict.fromkeys(population) if entry in runtime_cache]
+        fitness_cache.update({entry: get_fitness(entry, reference_runtime) for entry in evaluated})
+        converged = True
     selection_size = min(population_size, max(1, int(len(population) * selection_strength)))
 
     generation_counter = 0
-    converged = False
     convergence_threshold_reached = 0
 
     time_series_x_values: List[int] = [generation_counter]
@@ -252,10 +272,10 @@ def perform_evolutionary_search(
         time_series_generation_avg[-1],
     )
 
-    search_start_time = time.time()
+    search_start_time = search_clock.now()
     try:
         while not converged:
-            if time_limit_s is not None and time.time() - search_start_time > time_limit_s:
+            if time_limit_s and search_clock.now() - search_start_time > time_limit_s:
                 logger.info("Reached the search time limit of " + str(time_limit_s) + "s. Stopping.")
                 break
             logger.info("\nGeneration: " + str(generation_counter))
@@ -464,8 +484,8 @@ def __mutate(logger: Logger, population: List[CHROMOSOME], mutations_count: int)
 
     # perform mutations
     for i in range(0, mutations_count):
-        element_1 = list(random.choice(parents))
-        target_gene = random.choice(known_genes)
+        element_1 = list(rng.choice(parents))
+        target_gene = rng.choice(known_genes)
         if target_gene in element_1:
             element_1.remove(target_gene)
         else:
@@ -506,14 +526,14 @@ def __crossover(logger: Logger, population: List[CHROMOSOME], crossover_count: i
     # perform crossover
     for i in range(0, crossover_count):
         # selection
-        element_1 = random.choice(parents)
-        element_2 = random.choice(parents)
+        element_1 = rng.choice(parents)
+        element_2 = rng.choice(parents)
         # determine crossover points
-        cp1 = random.randint(0, len(known_genes))
-        cp2 = random.randint(0, len(known_genes))
+        cp1 = rng.randint(0, len(known_genes))
+        cp2 = rng.randint(0, len(known_genes))
         if cp1 == cp2:
             for j in range(0, 10):
-                cp2 = random.randint(0, len(known_genes))
+                cp2 = rng.randint(0, len(known_genes))
                 if cp1 != cp2:
                     break
         # fix ordering of cut points
@@ -543,7 +563,7 @@ def __crossover(logger: Logger, population: List[CHROMOSOME], crossover_count: i
                 new_element_3.append(gene)
             elif gene not in element_1 and gene not in element_2:
                 pass
-            elif bool(random.getrandbits(1)):
+            elif bool(rng.getrandbits(1)):
                 new_element_3.append(gene)
 
         population.append(canonical_chromosome(new_element_1))
@@ -626,6 +646,7 @@ def __calculate_fitness(
         return_code_cache[entry] = execution.return_code
         validity_cache[entry] = result.valid
         runtime_cache[entry] = execution.runtime
+        result_cache[entry] = result
         newly_evaluated.append(entry)
         # report this individual as a measurement for the live search plot
         reporter = get_active_reporter()

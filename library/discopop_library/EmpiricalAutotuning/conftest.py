@@ -15,6 +15,7 @@ from typing import Iterator
 
 import pytest
 
+from discopop_library.EmpiricalAutotuning import __main__ as autotuner_main
 from discopop_library.EmpiricalAutotuning import slurm, slurm_executor, slurm_site
 from discopop_library.EmpiricalAutotuning.output.progress import ProgressReporter, set_active_reporter
 from discopop_library.EmpiricalAutotuning.testing import SUGGESTIONS
@@ -52,6 +53,12 @@ def project(tmp_path: Path) -> Path:
         (dot / "patch_generator" / str(suggestion)).mkdir(parents=True)
         (dot / "patch_generator" / str(suggestion) / "1.patch").write_bytes(diff)
     return root
+
+
+@pytest.fixture
+def no_signal_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``main()`` in this process must not change how the tests react to signals."""
+    monkeypatch.setattr(autotuner_main, "handle_signals", lambda: None)
 
 
 @pytest.fixture

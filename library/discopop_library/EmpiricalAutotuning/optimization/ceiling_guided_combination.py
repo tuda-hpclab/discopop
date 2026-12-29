@@ -95,11 +95,12 @@ import dataclasses
 import json
 import math
 import os
-import time
 from dataclasses import dataclass, field
 from logging import Logger
+from pathlib import Path
 from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, cast
 
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.Amdahl.model import SuggestionRegion, set_ceiling
 from discopop_library.Amdahl.regions import build_regions
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
@@ -114,6 +115,7 @@ from discopop_library.EmpiricalAutotuning.executor import (
     candidate_job,
     configuration_of,
 )
+from discopop_library.EmpiricalAutotuning.package import write
 from discopop_library.EmpiricalAutotuning.optimization.coordinate_descent_combination import (
     execute_coordinate_descent_combination,
 )
@@ -859,11 +861,11 @@ def execute_ceiling_guided_combination(
     """Run the search; returns the accepted set with its measurement, or None if it handed over to coordinate
     descent (or did not start).
 
-    ``start_time`` is when the tuner run began (``time.time()``; default: now): the time budget counts from it. The
+    ``start_time`` is when the tuner run began (on the search clock; default: now): the time budget counts from it. The
     result is used by ``Autotuner.run`` as it is, without a re-run.
     """
     logger.info("Executing ceiling-guided batch search.")
-    run_start = time.time() if start_time is None else start_time
+    run_start = search_clock.now() if start_time is None else start_time
     reporter = get_active_reporter() or ProgressReporter(arguments.configuration)
     budget = arguments.time_budget if arguments.time_budget > 0 else None
     deadline = None if budget is None else run_start + budget
@@ -894,7 +896,7 @@ def execute_ceiling_guided_combination(
     without_share = [c for c in candidate_ids if c not in with_share]
     exclusions = build_exclusion_map(detection_result)
 
-    auto_tuner_dir = os.path.join(os.getcwd(), "auto_tuner")
+    auto_tuner_dir = os.path.join(arguments.dot_dp_path, "auto_tuner")
     result_path = os.path.join(auto_tuner_dir, "ceiling_search.json")
 
     fallback_reason: Optional[str] = None
@@ -949,7 +951,7 @@ def execute_ceiling_guided_combination(
 
     def run_step(job: Job) -> JobResult:
         """One step of the search: a stage of its own, as every step depends on the outcome of the one before."""
-        result = executor.run(Stage("Ceiling-guided search", [job], deadline))[0]
+        result = executor.run(Stage("Ceiling-guided search", [job], search_clock.wall_time(deadline)))[0]
         if result.budget_exhausted:
             # stopped by the budget (build, run or validation): no verdict, so nothing is recorded
             raise BudgetExhausted()
@@ -961,13 +963,13 @@ def execute_ceiling_guided_combination(
     compile_durations: List[float] = []
 
     def compile_fn(ids: Sequence[int]) -> bool:
-        if deadline is not None and deadline <= time.time():
+        if deadline is not None and deadline <= search_clock.now():
             raise BudgetExhausted()
-        started = time.time()
+        started = search_clock.now()
         result = run_step(Job(tuple(ids), JobKind.COMPILE, configuration=correctness_config, repetitions=1))
         if result.execution.application_failed:
             return False
-        compile_durations.append(time.time() - started)
+        compile_durations.append(search_clock.now() - started)
         return result.valid
 
     def check_fn(ids: Sequence[int]) -> CheckResult:
@@ -999,7 +1001,7 @@ def execute_ceiling_guided_combination(
         return reference_result.wall_clock_runtime * repetitions + beyond_executions
 
     def measure_fn(ids: Sequence[int], slow_cap_s: Optional[float]) -> Tuple[float, bool]:
-        started = time.time()
+        started = search_clock.now()
         result = run_step(dataclasses.replace(candidate_job(arguments, ids, timeout_after), slow_cap=slow_cap_s))
         execution = result.execution
         if execution.application_failed:
@@ -1014,11 +1016,11 @@ def execute_ceiling_guided_combination(
                     (list(ids), elapsed, 0, True, True, result.root_path, execution.failed_suggestions)  # type: ignore[arg-type]
                 )
             )
-            overhead.append(max(0.0, time.time() - started - elapsed))
+            overhead.append(max(0.0, search_clock.now() - started - elapsed))
             raise StoppedSlow(elapsed)
         timed_configurations[frozenset(ids)] = configuration_of(arguments, result)
         debug_stats.append(result.stat_entry())
-        overhead.append(max(0.0, time.time() - started - execution.wall_clock_runtime * repetitions))
+        overhead.append(max(0.0, search_clock.now() - started - execution.wall_clock_runtime * repetitions))
         return execution.runtime, result.valid
 
     search = CeilingSearch(
@@ -1032,7 +1034,7 @@ def execute_ceiling_guided_combination(
         wall_clock_fn=wall_clock_of,
         reference_runtime=reference_result.runtime,
         budget=budget,
-        clock=time.time,
+        clock=search_clock.now,
         noise_threshold=arguments.noise_threshold,
         gain_warning_share=arguments.gain_warning_share,
         max_measurements=arguments.max_measurements,
@@ -1088,8 +1090,7 @@ def execute_ceiling_guided_combination(
 
 def _write_result(path: str, content: Dict[str, object]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w+") as f:
-        json.dump(content, f, sort_keys=True, indent=4)
+    write(Path(path), json.dumps(content, sort_keys=True, indent=4))
 
 
 def _correctness_reference(
@@ -1103,7 +1104,7 @@ def _correctness_reference(
 
     Run once without suggestions to verify that the configuration works at all, and to scale the timeout of the
     correctness runs from it: ``max(3, 2 * wall clock)``. With the tuning configuration as correctness configuration
-    the existing reference serves. The run is capped by ``deadline`` (absolute ``time.time()``); a run stopped by it
+    the existing reference serves. The run is capped by ``deadline`` (on the search clock); a run stopped by it
     raises :class:`BudgetExhausted`.
     """
     from discopop_library.EmpiricalAutotuning.Autotuner import ReferenceConfigurationFailed, reference_failure_reason
@@ -1112,11 +1113,11 @@ def _correctness_reference(
         execution = cast(ExecutionResult, reference_configuration.execution_result)
         return max(3.0, execution.wall_clock_runtime * 2), execution.wall_clock_runtime
 
-    if deadline is not None and deadline - time.time() <= 0:
+    if deadline is not None and deadline - search_clock.now() <= 0:
         raise BudgetExhausted()
     kind = JobKind.COMPILE if arguments.compile_only else JobKind.CHECK
     job = Job((), kind, configuration=correctness_config, repetitions=1)
-    result = executor.run(Stage("Reference of " + correctness_config, [job], deadline))[0]
+    result = executor.run(Stage("Reference of " + correctness_config, [job], search_clock.wall_time(deadline)))[0]
     if result.budget_exhausted:
         raise BudgetExhausted()
     failure = reference_failure_reason(result.execution)

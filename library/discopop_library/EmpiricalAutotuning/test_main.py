@@ -14,8 +14,9 @@ import pytest
 from discopop_library.EmpiricalAutotuning import __main__ as autotuner_main
 
 
+@pytest.mark.usefixtures("no_signal_handlers")
 def test_an_interrupt_ends_the_autotuner_without_a_traceback(capsys: pytest.CaptureFixture[str]) -> None:
-    def interrupted(_arguments: Any) -> None:
+    def interrupted(_arguments: Any, _resume: bool) -> None:
         raise KeyboardInterrupt
 
     with (
@@ -78,5 +79,22 @@ def test_no_iteration_cap_reaches_the_arguments(monkeypatch: pytest.MonkeyPatch)
 
 def test_negative_time_budget_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.argv", ["discopop_autotuner", "--time-budget", "-5"])
+    with pytest.raises(SystemExit):
+        autotuner_main.parse_args()
+
+
+def test_search_time_limit_reaches_the_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: Any = {}
+    monkeypatch.setattr(autotuner_main, "AutotunerArguments", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr("sys.argv", ["discopop_autotuner"])
+    autotuner_main.parse_args()
+    assert captured["search_time_limit"] is None
+    monkeypatch.setattr("sys.argv", ["discopop_autotuner", "--search-time-limit", "0"])
+    autotuner_main.parse_args()
+    assert captured["search_time_limit"] == 0
+
+
+def test_negative_search_time_limit_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.argv", ["discopop_autotuner", "--search-time-limit", "-1"])
     with pytest.raises(SystemExit):
         autotuner_main.parse_args()

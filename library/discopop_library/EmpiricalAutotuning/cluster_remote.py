@@ -10,7 +10,8 @@
 helper that answers one request and ends. Request and answer are JSON.
 
 A request may be repeated, as its answer can get lost with the connection. A phase is therefore submitted once at most:
-its directory is created by the first request, and the file ``submitted`` in it tells the others what became of it.
+its directory is created by the first request, and the file ``submitted`` in it (slurm_site.py) tells the others what
+became of it.
 """
 
 import json
@@ -19,12 +20,12 @@ import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
-from discopop_library.EmpiricalAutotuning.package import Package, job_of, write
-from discopop_library.EmpiricalAutotuning.slurm import JobArray, SlurmError
-from discopop_library.EmpiricalAutotuning.slurm_site import LocalSite
+from discopop_library.EmpiricalAutotuning.package import Package, job_of
+from discopop_library.EmpiricalAutotuning.slurm import JobArray, SlurmError, SlurmUnknown
+from discopop_library.EmpiricalAutotuning.slurm_site import SUBMITTED, LocalSite, Phase
 from discopop_library.ProjectManager.configurations.builds import BuildKey
 
 ANSWER = "=== answer ==="
@@ -38,65 +39,64 @@ def _site(request: Dict[str, Any], warnings: List[str]) -> LocalSite:
     return LocalSite(AutotunerArguments(**request["arguments"]), warnings.append, Path(request["directory"]))
 
 
-def _submitted(phase: Path) -> Optional[Dict[str, Any]]:
-    """What became of the submission; None if there was none."""
+def _wait_for_submission(phase: Path) -> bool:
+    """False if there was none. Another request may still be answered."""
     if not phase.is_dir():
-        return None
+        return False
     deadline = time.time() + SUBMIT_SECONDS
-    while not (phase / "submitted").exists():
+    while not (phase / SUBMITTED).exists():
         if time.time() > deadline:
-            raise SlurmError("It is unknown whether the Slurm job of " + str(phase) + " was submitted, see squeue.")
+            raise SlurmUnknown("It is unknown whether the Slurm job of " + str(phase) + " was submitted, see squeue.")
         time.sleep(0.5)
-    answer: Dict[str, Any] = json.loads((phase / "submitted").read_text())
-    return answer
-
-
-def _array(phase: Path) -> Optional[JobArray]:
-    submitted = _submitted(phase)
-    return None if submitted is None or "error" in submitted else JobArray(**submitted["array"])
+    return True
 
 
 def _submit(request: Dict[str, Any]) -> Dict[str, Any]:
-    phase = Path(request["directory"], request["name"])
-    known = _submitted(phase)
-    if known is not None:
-        return known
-    warnings: List[str] = []
-    site = _site(request, warnings)
-    site.header_place = request["header_place"]
-    packages = [Package.from_json(json.dumps(package)) for package in request["packages"]]
-    answer: Dict[str, Any]
-    try:
-        array = site.submit(request["name"], packages, request["exclusive"], request["parallel"])
-        answer = {"array": asdict(array), "logs": site.logs, "warnings": warnings}
-    except FileExistsError:
-        # by a request that is still being answered
-        return _submitted(phase) or {}
-    except Exception as error:  # noted for those who ask later
-        answer = {"error": str(error)}
-    write(phase / "submitted", json.dumps(answer))
-    return answer
+    directory = Path(request["directory"], request["name"])
+    site = _site(request, [])
+    if not _wait_for_submission(directory):
+        site.header_place = request["header_place"]
+        packages = [Package.from_json(json.dumps(package)) for package in request["packages"]]
+        phase = Phase(request["name"], len(packages))
+        try:
+            site.submit(phase, packages, request["exclusive"], request["parallel"], request["after"])
+        except FileExistsError:
+            # by a request that is still being answered
+            _wait_for_submission(directory)
+        except Exception:
+            if not (directory / SUBMITTED).exists():
+                raise
+    return site.submitted(request["name"])
 
 
 def _poll(request: Dict[str, Any]) -> Dict[str, Any]:
-    phase = Path(request["directory"], request["name"])
     site = _site(request, [])
-    site.resume(phase, _array(phase), request["packages"], request["known"], request["query"])
-    update = site.poll()
+    _wait_for_submission(Path(request["directory"], request["name"]))
+    phase = Phase(request["name"], request["packages"], set(request["known"]))
+    phase.next_query = 0.0 if request["query"] else float("inf")
+    update = site.poll(phase)
     return {
         "states": update.states,
         "results": {index: json.loads(result.to_json()) for index, result in update.results.items()},
         "ended": update.ended,
         "queue": None if update.queue is None else asdict(update.queue),
+        "logs": phase.logs,
     }
 
 
+def _usable(request: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        _wait_for_submission(Path(request["directory"], request["names"][-1]))
+    except SlurmUnknown:
+        pass  # not usable
+    return {"usable": _site(request, []).usable(request["names"])}
+
+
 def _cancel(request: Dict[str, Any]) -> Dict[str, Any]:
-    phase = Path(request["directory"], request["name"])
-    site = _site(request, [])
-    array = _array(phase)
-    site.resume(phase, array, 0, [], False)
-    return {"cancelled": site.cancel()}
+    for name in request["names"]:
+        _wait_for_submission(Path(request["directory"], name))
+    cancelled = _site(request, []).cancel([Phase(name, 0) for name in request["names"]])
+    return {"cancelled": [phase.name for phase in cancelled]}
 
 
 def _records(request: Dict[str, Any]) -> Dict[str, Any]:
@@ -131,10 +131,10 @@ def _tidy(request: Dict[str, Any]) -> Dict[str, Any]:
     its candidates, and what was exchanged. The caller makes sure that no other search uses the project."""
     root = Path(request["root"])
     cancelled = []
-    for file in root.glob("exchange/*/*/submitted"):
-        array = _array(file.parent)
-        if array is None:
-            continue
+    submitted = [json.loads(file.read_text()) for file in root.glob("exchange/*/*/" + SUBMITTED)]
+    # what depends on other jobs first: it would start when they are cancelled
+    for noted in sorted((n for n in submitted if "array" in n), key=lambda n: n.get("after") is None):
+        array = JobArray(**noted["array"])
         state = array.query()
         if state is None:
             raise SlurmError("Slurm does not answer whether the Slurm job " + array.job_id + " still runs.")
@@ -162,6 +162,7 @@ def _wait_for_end(array: JobArray) -> None:
 ACTIONS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "submit": _submit,
     "poll": _poll,
+    "usable": _usable,
     "cancel": _cancel,
     "records": _records,
     "logs": _logs,
@@ -177,4 +178,5 @@ def main() -> None:
         answer = ACTIONS[request["action"]](request)
     except Exception as error:
         answer = {"error": str(error) if isinstance(error, SlurmError) else type(error).__name__ + ": " + str(error)}
+        answer["unknown"] = isinstance(error, SlurmUnknown)
     print("\n" + ANSWER + "\n" + json.dumps(answer))

@@ -74,6 +74,8 @@ class AutotunerArguments(GeneralArguments):
     # the header of the Slurm jobs (slurm_header.SlurmHeader)
     slurm_header: str = ""
     slurm_build_header: Optional[str] = None
+    # it is the stored one, which a resumed search reads again (e.g. with a higher memory limit)
+    slurm_header_stored: bool = False
     # the name of the cluster, and what is kept there instead of what its settings say (Cluster/settings.py)
     cluster: str = ""
     cluster_cleanup: Optional[str] = None
@@ -109,8 +111,17 @@ class AutotunerArguments(GeneralArguments):
     gain_warning_share: float = 0.5
     # Whether the Amdahl ceilings cap a loop's speedup by its iteration count (from the dependence profiling input).
     iteration_cap: bool = True
+    # go on with the unfinished search these arguments are from (run_file.py)
+    resume: bool = False
+    # Seconds after which -A 3 and -A 6 end their search, 0: never. None: the default of the executor, one hour on
+    # this computer and none with Slurm, where the time in the queue counts as well.
+    search_time_limit: Optional[int] = None
+    # seed of the random numbers of -A 3; None: drawn by Autotuner.run
+    seed: Optional[int] = None
 
     def __post_init__(self) -> None:
+        if self.search_time_limit is None:
+            self.search_time_limit = 3600 if self.executor == "local" else 0
         self.project_path = str(Path(self.dot_dp_path).parent.absolute())
         self.configuration_path = os.path.join(self.dot_dp_path, "project", "configs", self.configuration)
         if self.agent_approved_modes:

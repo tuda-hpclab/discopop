@@ -62,7 +62,7 @@ def _arguments(tmp_path: Any, compile_only: bool) -> Any:
 
 def test_a_search_stops_when_the_reference_does_not_build(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    os.makedirs(tmp_path / "auto_tuner")
+    os.makedirs(tmp_path / ".discopop" / "auto_tuner")
     monkeypatch.setattr(autotuner_module, "setup_auto_tuner", lambda _path: None)
     monkeypatch.setattr(executor_module, "run_job", _failing_job)
     # nothing after the reference may run: the hotspots are loaded right after it
@@ -70,17 +70,18 @@ def test_a_search_stops_when_the_reference_does_not_build(tmp_path: Any, monkeyp
     monkeypatch.setattr(autotuner_module, "load_hotspots", load_hotspots)
 
     with pytest.raises(ReferenceConfigurationFailed, match="does not build.*tiny"):
-        autotuner_module.run(_arguments(tmp_path, compile_only=False))
+        arguments = _arguments(tmp_path, compile_only=False)
+        autotuner_module._run(arguments, autotuner_module.create_executor(arguments))
 
     assert get_active_reporter() is None
-    assert not (tmp_path / "auto_tuner" / "results.json").exists()
+    assert not (tmp_path / ".discopop" / "auto_tuner" / "results.json").exists()
 
 
 def test_a_compile_only_run_goes_on_and_reports_the_reference_with_the_candidates(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    os.makedirs(tmp_path / "auto_tuner")
+    os.makedirs(tmp_path / ".discopop" / "auto_tuner")
     monkeypatch.setattr(autotuner_module, "setup_auto_tuner", lambda _path: None)
     monkeypatch.setattr(executor_module, "run_job", _failing_job)
 
@@ -95,8 +96,9 @@ def test_a_compile_only_run_goes_on_and_reports_the_reference_with_the_candidate
     set_active_reporter(None)
 
 
+@pytest.mark.usefixtures("no_signal_handlers")
 def test_the_entry_point_reports_the_failure_and_exits_with_an_error(capsys: pytest.CaptureFixture[str]) -> None:
-    def failing(_arguments: Any) -> None:
+    def failing(_arguments: Any, _resume: bool) -> None:
         raise ReferenceConfigurationFailed("the reference does not build")
 
     with (

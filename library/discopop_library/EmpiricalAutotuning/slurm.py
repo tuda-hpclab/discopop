@@ -30,6 +30,10 @@ class SlurmError(Exception):
     """Slurm did not do what it was asked to (the message says why)."""
 
 
+class SlurmUnknown(SlurmError):
+    """Whether Slurm did what it was asked to is unknown."""
+
+
 @dataclass(frozen=True)
 class SlurmStatus:
     available: bool
@@ -123,13 +127,18 @@ def submit_array(script: str, required: Sequence[Option], options: str, header_p
             answer = _run(command)
         except subprocess.TimeoutExpired:
             # it may have been submitted: trying again could run everything twice
-            raise SlurmError("sbatch did not answer. Check with squeue whether a job was submitted.")
+            raise SlurmUnknown("sbatch did not answer. Check with squeue whether a job was submitted.")
         except OSError as error:
             raise SlurmError("sbatch cannot be started: " + str(error))
         if answer.returncode == 0 and answer.stdout.strip():
             job_id, _, cluster = answer.stdout.strip().splitlines()[-1].partition(";")
             return JobArray(job_id, cluster)
         problem = answer.stderr.strip()
+        if "timed out" in problem:
+            # the request may have reached the controller
+            raise SlurmUnknown(
+                "It is not known whether the job was submitted (check with squeue). sbatch says: " + problem
+            )
     raise SlurmError(
         "sbatch refused the job: "
         + problem

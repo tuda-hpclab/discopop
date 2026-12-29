@@ -19,7 +19,7 @@ The search algorithm is selected with `-A/--algorithm`. Note that the default, `
 |------|-----------|-------|
 | `0`  | No combination (measure only) | Default. Measures each suggestion individually. |
 | `1`  | Linear combination | Accumulates suggestions that keep the result valid; does not require a speedup. |
-| `3`  | Evolutionary combination | Genetic search. Uses randomness, so results are not reproducible. |
+| `3`  | Evolutionary combination | Genetic search. Uses randomness: every run draws a seed of its own, and measured runtimes vary. |
 | `4`  | Greedy forward search | One pass over all suggestions, `O(N)` evaluations. |
 | `5`  | Coordinate descent | Repeated bit-flip passes until no pass improves the runtime. |
 | `6`  | Hotspot-guided region descent | Deterministic. Requires hotspot detection results. |
@@ -35,7 +35,7 @@ This algorithm spends its measurements on the code regions that dominate the mea
 - Accept a suggestion only if the code stays valid *and* the runtime improves by more than `--noise-threshold`. Every configuration is measured at most once and remembered, so measurement noise below the threshold cannot flip a decision.
 - Finally, re-check whether any accepted suggestion can be removed again -- a suggestion accepted early was judged against a smaller configuration than the final one. Disable this pass with `--skip-removal-pass`.
 
-`--max-measurements` caps the number of compile-and-execute cycles. Note that a search stopped by that cap, by the internal time limit or by `CTRL+C` is no longer reproducible, and the tuner says so in its log.
+`--max-measurements` caps the number of compile-and-execute cycles. Note that a search stopped by that cap, by `--search-time-limit` or by `CTRL+C` is no longer reproducible, and the tuner says so in its log.
 
 For meaningful scaling information the hotspot detection should be run for at least two input sizes. With a single run the scaling ratio is constant, the hotspot classification degenerates to a single threshold on the average runtime, and the ranking reduces to plain descending runtime order. The tuner warns when it detects this.
 
@@ -93,6 +93,7 @@ The tuner does not modify your sources and, by default, keeps no code copy. Resu
 | `results.json` | Per configuration: `applied_suggestions`, `speedup`, `efficiency`, `time` (and `not_applied_count` if patches could not be applied) of the best combination. With `-A 7` also `search_complete` (false if the time budget, `--max-measurements` or an interrupt stopped the search: the result is the best so far), `stop_reason`, `time_budget_s` and `tuning_time_s` (the whole run). `parallel_fraction`, `amdahl_ceiling` and `amdahl_limit` (null where unknown) follow the ceiling model above; `amdahl_regions` lists `{"share", "iterations"}` of the regions that count after nesting (iterations null without data), from which the ceiling at another thread count follows (`share * ceil(k / n) / k` per region, `share / n` without `k`, plus `1 - p`). Not written with `--compile-only`. |
 | `measurements.json`, `progress.jsonl` | All measured combinations and the progress events (used by the [GUI](GUI.md)'s live plot) |
 | `compile_results.json` | With `--compile-only`: whether each configuration compiles |
+| `run.jsonl`, `run.jsonl.lock` | The record of the search, with which it can be [resumed](#resuming-a-search), and the lock of the running tuner; see [Files of an unfinished search](#files-of-an-unfinished-search) |
 | `ceiling_search.json` | With `-A 7`: candidates, exclusions with reasons, accepted set, warnings, budget and stop reason |
 
 Further files are `.discopop/measurements.csv` and `.discopop/dp_autotuner_statistics.dot` / `.svg`. On the console, the tuner prints its stages (see below) and a summary with the selected suggestions, the speedup, the parallel efficiency and the optimization time. The summary names the copy of the project that contains the best configuration; this copy only exists if you pass `--skip-cleanup`, otherwise it is deleted when the tuner exits.
@@ -125,6 +126,57 @@ A stage with one job is printed as one line when the job has ended.
 
 To use the result, apply the selected suggestions with the [patch applicator](Patch_applicator.md) (`discopop_patch_applicator -a <ids>`), or let the project manager apply them in its project copy (`discopop_project_manager -x <configuration>:par -a auto`).
 
+## Resuming a search
+A search can be left at any time, also by a crash or a restart of the computer, and resumed later:
+
+```text
+discopop_auto_tuner --resume              # go on, with the arguments the search was started with
+discopop_auto_tuner --discard-unfinished  # give it up: cancel its Slurm jobs, delete its copies
+```
+
+- **Leaving.** In the GUI, closing the window during a search asks whether to resume it later or to end it. On the command line, `kill` (`SIGTERM`), closing the terminal or a crash leave the search. Ctrl-C does not: it ends the search with the best result so far.
+- **What is kept.** Every measurement that has ended; it is not repeated. On this computer, the candidate that was being built or run is measured again. With [Slurm](#slurm) and on a [cluster](#cluster-via-ssh), the submitted jobs go on while no tuner runs, and their results are collected when the search is resumed. With `-A 0`, these are all candidates once the reference was measured, with `-A 3` those of the current generation, with the other searches the current one.
+- **One per project.** While there is an unfinished search, a new one is refused until it is resumed or discarded.
+- **Nothing may have changed.** If the sources, scripts, settings, compilers, suggestions or hotspot results are not those the search was started with, resuming is refused, as the measurements could not be compared. The stored [header of the job files](#header-of-the-job-files) may be changed, e.g. to raise a memory or time limit that ended the search.
+- **Errors** of Slurm or of the connection to a cluster leave the search as well, so it can be resumed once they are solved.
+- `--compile-only` runs are not recorded.
+
+In the GUI, the *Autotuning* stage shows an unfinished search with **Resume** and **Discard**.
+
+### Files of an unfinished search
+Do not edit or delete these files while a search is unfinished; `--discard-unfinished` removes what is no longer needed and cancels the Slurm jobs, which deleting the files does not.
+
+| Path | Content |
+|---|---|
+| `.discopop/auto_tuner/run.jsonl` | One JSON object per line, appended when something happens (see below). The search is unfinished as long as there is no `end` entry. The file stays after the search; the next one replaces it. |
+| `.discopop/auto_tuner/run.jsonl.lock` | Held while a tuner runs, so that a search is not resumed twice. The empty file stays; the lock itself ends with the tuner, also after a crash. |
+| `.discopop/project/builds/slurm/<start>_<pid>/` | `--executor slurm`: the files the tuner exchanges with its Slurm jobs, in one directory per job array (e.g. `stage_2_build`, `stage_2_run`). Deleted when the search ends, unless candidates have no result: then it stays because of its logs. |
+| `<cluster directory>/<project>-<id>/exchange/<start>_<pid>/` | the same on a cluster (`--executor cluster`) |
+
+The entries of `run.jsonl` (field `entry`):
+
+| Entry | Meaning |
+|---|---|
+| `run` | the arguments of the search and the fingerprint of its inputs |
+| `stage` | a [stage](#stages) began: number, name, jobs |
+| `result` | a job ended: its measurement, and the time `t` in seconds the search had been active |
+| `interrupt` | the user stopped the search during this stage |
+| `copy`, `copies` | ids of the copies of the project the search created |
+| `exchange` | name of the directory for the exchange with the Slurm jobs |
+| `phase`, `submitted`, `stored` | a job array is about to be submitted; was submitted; its times are in `execution_results.json` |
+| `renew` | the jobs without a result are submitted again, as their job arrays cannot be found any more |
+| `redo` | this stage and the following ones are measured again |
+| `end` | the search ended: `finished`, `stopped`, `failed` (the reference) or `discarded` |
+
+The directory of a job array contains:
+
+| File | Content |
+|---|---|
+| `package_<n>`, `package.sh` | the candidates of the Slurm job `n`, and the job file |
+| `submitted` | the id of the job array, or why Slurm refused it |
+| `state_<i>`, `result_<i>` | what candidate `i` is doing, and its measurement |
+| `records_<n>`, `done_<n>` | the entries for `execution_results.json`; the Slurm job `n` has ended |
+
 ## Options
 
 | Option | Default | Description |
@@ -143,6 +195,7 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `--noise-threshold F` | `0.02` | `-A 6`, `-A 7`: relative improvement a suggestion (or batch) needs to be accepted |
 | `--hs-min-share F` | `0.01` | `-A 6`: ignore hot loops below this fraction of the hottest loop's runtime |
 | `--max-measurements N` | `0` (no limit) | `-A 6`: stop after N compile-and-execute cycles; `-A 7`: after N timed runs on `-c` |
+| `--search-time-limit S` | `3600` with `--executor local`, `0` (no limit) with `slurm` and `cluster` | `-A 3`, `-A 6` (also when it falls back to `-A 5`): end the search after S seconds and keep the best result so far. Checked between generations (`-A 3`) resp. measurements (`-A 6`), so the search can overshoot it. With Slurm the time in the queue counts as well. `-A 7` has `--time-budget` instead |
 | `--time-budget S` | `0` (no limit) | `-A 7`: hard wall clock budget of the whole tuner run in seconds, counted from its start (reference runs and compile checks included); the best result so far is reported if it ends the search |
 | `--correctness-config NAME` | the `-c` configuration | `-A 7`: configuration for compile checks and correctness runs; a smaller one than `-c` saves time |
 | `--gain-warning-share F` | `0.5` | `-A 7`: warn about an accepted batch that realized less than this share of the gain its ceiling promised |
@@ -160,6 +213,8 @@ To use the result, apply the selected suggestions with the [patch applicator](Pa
 | `--slurm-header FILE`, `--slurm-build-header FILE` | stored header | Header of the job files for this run, see [Header of the job files](#header-of-the-job-files) |
 | `--print-slurm-job` | off | Print the job files and exit |
 | `--no-shared-builds` | off | `--executor slurm`: build on the exclusive nodes, right before the runs, instead of on shared nodes |
+| `--resume` | off | Go on with the unfinished search; its arguments are used, see [Resuming a search](#resuming-a-search) |
+| `--discard-unfinished` | off | Give the unfinished search up |
 | `--compile-only` | off | Build every candidate, execute none |
 | `--skip-cleanup` | off | Keep the created code variants (may need much disk space) |
 | `--sanitize` | off | Run ThreadSanitizer if `DP_COMPILE_SANITIZE.sh` and `DP_EXECUTE_SANITIZE.sh` are provided |
@@ -190,14 +245,15 @@ With `--executor slurm`, the candidates of a stage are built and run as jobs of 
 discopop_auto_tuner -c large -A 0 -t 32 --executor slurm --slurm-options="-p partition -t 1:00:00"
 ```
 
-- **Only the runs reserve nodes.** Every stage submits up to two job arrays. The first one builds the candidates and shares its nodes with other jobs (with as many CPUs as the cluster gives by default, usually one; for parallel builds, set `--cpus-per-task` for the build jobs, which `make -j $(nproc)` then uses). The second one runs the candidates that were built, each Slurm job alone on a node (`--exclusive`, with all of its memory unless the options contain `--mem`). `--compile-only` never reserves a node.
+- **Only the runs reserve nodes.** Every stage submits up to two job arrays. The first one builds the candidates and shares its nodes with other jobs (with as many CPUs as the cluster gives by default, usually one; for parallel builds, set `--cpus-per-task` for the build jobs, which `make -j $(nproc)` then uses). The second one is submitted right after the first and depends on it (`--dependency=afterany:…`), so that the runs follow the builds by themselves; it runs the candidates that were built, each Slurm job alone on a node (`--exclusive`, with all of its memory unless the options contain `--mem`). `--compile-only` never reserves a node.
+- **Dependency.** The Slurm jobs of the runs are divided before it is known which candidates can be built; those that cannot are skipped, and a Slurm job without any ends at once. If no candidate was built, the tuner cancels the runs. If Slurm refuses the second array, e.g. because of a limit on submitted jobs, the runs are submitted when the builds have ended. A `--dependency` of your header or options applies to the builds, on which the runs then depend. On most clusters, waiting for a dependency does not count as waiting time for the priority, so the runs do not start sooner than if they were submitted later.
 - **Packages.** A Slurm job gets a fixed list of candidates and works on them one after the other, so nothing disturbs a timed run. It ends when they are done: no node is held without work, and no job needs several nodes. Either the number of Slurm jobs per stage is limited (`--max-packages`, 4 by default; they get longer with the stage) or the number of candidates per Slurm job (`--jobs-per-package`; there are more of them with a larger stage). The time limit has to suffice for all candidates of a Slurm job.
 - **Job file.** What the cluster asks for (account, partition, time limit, modules, the place of the output) goes into the [header of the job files](#header-of-the-job-files).
 - **Which searches profit.** Those with several candidates per stage: `-A 0`, `-A 3` and `--compile-only`. The others wait in the queue for every candidate; it is faster to submit the whole tuner as one Slurm job, `sbatch --nodes=1 --exclusive -t 8:00:00 --wrap "discopop_auto_tuner -c large -A 6"`. The tuner says so. `--time-budget` only works this way.
 - **Builds.** As a built candidate waits for its run, each one is built in a copy of the project of its own, which is deleted after the run: up to one copy per candidate of the stage exists at a time. If builds are short, or much faster with [`compile_incremental.sh`](Project_manager.md#builds), or the disk space does not suffice for the copies, `--no-shared-builds` is the better choice: it builds each candidate right before its run on the exclusive node, one after the other in the same build tree, and waits in the queue only once per stage.
 - **Requirements.** `sbatch`, `squeue`, `scancel` and `sinfo` work where the tuner is started, and the directory containing the project, DiscoPoP and its Python environment are on a file system the nodes share. The nodes should be of one type (a partition, or `--constraint`), as the run times are compared; the tuner warns about different CPUs, and if there are fewer CPUs than threads (`-t`, whose default is derived from the computer the tuner is started on).
 - **Failures.** Candidates without a result, because a node failed or a limit was exceeded, are submitted once more. If they have none then either, they count as not measured, and the logs of the Slurm jobs stay in `.discopop/project/builds/slurm/`.
-- **Ctrl-C** cancels the Slurm jobs and ends the search; as on one computer, the best combination so far is then measured once more, which waits in the queue again. A second Ctrl-C skips that and reports the measurement of the search. If the tuner is killed (`kill -9`), the submitted Slurm jobs go on; cancel them with `scancel --name=discopop_autotuner`.
+- **Ctrl-C** cancels the Slurm jobs (the runs before the builds) and ends the search; as on one computer, the best combination so far is then measured once more, which waits in the queue again. A second Ctrl-C skips that and reports the measurement of the search, and so does closing the GUI with *End the Search*. If the tuner is ended in another way, the submitted Slurm jobs go on, and the runs still follow their builds: [resume](#resuming-a-search) or discard the search. Only if the tuner is killed (`kill -9`) in the moment it submits a job, it does not know this job later.
 - The tuner only submits and waits, so it can be started on a login node. `host` in `execution_results.json` names the node of each measurement.
 
 In the GUI, choose *Autotuning* → *Execution* → *Run on: Slurm*, which is available if Slurm was found to be accessible.
@@ -244,7 +300,7 @@ In the GUI, choose *Autotuning* → *Execution* → *Run on: Cluster (SSH)*. *Se
 
 - **Requirements.** On the cluster: Slurm, `rsync`, Python 3.11 or newer (`--python`, `--setup "module load python"`), access to PyPI from the login node, the compilers of the project, and a directory that is visible on the nodes, which the home directory not always is. DiscoPoP does not need to be installed there: the small part that runs on the nodes is copied. The project is profiled on your computer as usual.
 - **One login.** All requests share one connection, so a second factor is asked for once. DiscoPoP neither sees nor stores what you enter.
-- **Lost connection.** The search pauses and tells you to log in again (`discopop_cluster login lab`, in another terminal); submitted Slurm jobs go on, and their results are collected afterwards. A restart of your computer ends the search. The next one cancels and deletes what is left on the cluster.
+- **Lost connection.** The search pauses and tells you to log in again (`discopop_cluster login lab`, in another terminal); submitted Slurm jobs go on, and their results are collected afterwards. After a restart of your computer, [resume](#resuming-a-search) the search. Until then, `discopop_cluster sync` and `clean` refuse to change the project on this cluster.
 - **What is transferred.** The files of the project, also those git ignores, as they may be inputs; the first time, the tuner shows their size and asks. Later, only changes are sent. Large inputs can stay out with [`copy_exclude.json`](Project_manager.md#builds). Of `.discopop`, only the patches, the configurations and the settings of the builds are sent, but no profiling data, transcripts or LLM settings. Scripts must not contain paths of your computer (use `$DP_PROJECT_ROOT_DIR`); the tuner names those that do.
 - **Compiler.** If it differs on the cluster, put a `par_settings.json` and `seq_settings.json` into `.discopop/project/clusters/<name>/`: they replace those of the project there.
 - **Job file header.** `~/.discopop_config/clusters/<name>/header.sh` and `header_build.sh`, see [Header of the job files](#header-of-the-job-files); `~` is the home directory on the cluster.

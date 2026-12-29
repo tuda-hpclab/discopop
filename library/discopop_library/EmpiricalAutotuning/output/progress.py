@@ -61,7 +61,6 @@ from __future__ import annotations
 
 import json
 import sys
-import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from discopop_library.Amdahl.model import (
@@ -72,6 +71,7 @@ from discopop_library.Amdahl.model import (
     set_ceiling,
     set_limit,
 )
+from discopop_library.EmpiricalAutotuning import search_clock
 from discopop_library.EmpiricalAutotuning.Classes.ExecutionResult import ExecutionResult
 from discopop_library.EmpiricalAutotuning.Types import SUGGESTION_ID
 from discopop_library.StatusReporting.console import supports_redrawing
@@ -108,7 +108,6 @@ class ProgressReporter:
         self.configuration = configuration
         self.reference_runtime: Optional[float] = None
         self._index = 0
-        self._start = time.time()
         self.thread_count: Optional[int] = None
         self._regions: Optional[Dict[int, SuggestionRegion]] = None
         self._fh = open(jsonl_path, "w") if jsonl_path is not None else None
@@ -216,7 +215,7 @@ class ProgressReporter:
         self._emit(obj)
 
     def _elapsed(self) -> float:
-        return round(time.time() - self._start, 3)
+        return round(search_clock.elapsed(), 3)
 
     def stage_started(self, stage: int, name: str, jobs: List[Dict[str, Any]]) -> None:
         """A stage is entered. ``jobs``: ``kind`` and ``suggestions`` of each job, and the ``configuration`` and

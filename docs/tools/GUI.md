@@ -257,6 +257,8 @@ The right side shows the search while the tuner runs, and the last run when the 
 
 ![The stages of a search on a Slurm cluster: three candidates are measured, one runs, one waits for its run](../assets/screenshots/gui_autotuning_stages.svg)
 
+Closing the window during a search asks whether to **Resume Later**, to **End the Search** (its result is the best combination measured so far) or to keep the window open. An unfinished search, also one that was ended by a crash, is shown above the settings with **Resume** and **Discard**; Slurm jobs that were submitted go on meanwhile. See [Resuming a search](Autotuner.md#resuming-a-search).
+
 The stage does not apply the result: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
 
 ## Execute
@@ -325,7 +327,7 @@ Everything is stored in the `.discopop` directory of the project:
 | `profiler/` | Profiling data of the `dp` mode |
 | `hotspot_detection/` | Hotspot runs and `Hotspots.json` |
 | `explorer/`, `patch_generator/` | Detected patterns and patches |
-| `auto_tuner/` | Results of the autotuner |
+| `auto_tuner/` | Results of the autotuner, and the record with which an [unfinished search](Autotuner.md#files-of-an-unfinished-search) is resumed |
 | `blocker_resolution/` | Results of the blocker resolution, the approved patches and the transcripts |
 | `patch_repair/` | Results of patch repair |
 

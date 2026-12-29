@@ -20,7 +20,7 @@ All tools of DiscoPoP exchange their data through one directory, `.discopop`. Th
 ├── patch_generator/<id>/        one directory per suggestion, with its patches
 ├── patch_applicator/            state of the applied patches
 ├── hotspot_detection/           hotspot results (optional, read by the explorer)
-├── auto_tuner/                  results of the empirical autotuner
+├── auto_tuner/                  results of the empirical autotuner, record of its search
 └── project/                     configurations and results of the project manager
 ```
 
@@ -31,7 +31,7 @@ All tools of DiscoPoP exchange their data through one directory, `.discopop`. Th
 | `explorer/` | `patterns.json`, `pattern_decisions.json`, `detection_result_dump.json`, `side_effects.json.gz` | [Explorer output](Explorer_output.md) |
 | `patch_generator/`, `patch_applicator/` | patches and the list of applied patches | [Explorer output](Explorer_output.md), [Patch generator](../tools/Patch_generator.md), [Patch applicator](../tools/Patch_applicator.md) |
 | `hotspot_detection/` | hotspots | [Hotspot detection](../tools/Hotspot_detection.md) |
-| `auto_tuner/` | results of the autotuner | [Empirical autotuner](../tools/Autotuner.md) |
+| `auto_tuner/` | results of the autotuner; `run.jsonl`, with which an unfinished search is resumed | [Empirical autotuner](../tools/Autotuner.md#output), [Files of an unfinished search](../tools/Autotuner.md#files-of-an-unfinished-search) |
 | `project/` | configurations, scripts and execution results | [Project manager](../tools/Project_manager.md) |
 
 The explorer builds the [program execution graph](Program_execution_graph.md) from the profiler output and reports [parallel patterns](Parallel_patterns/Patterns.md).
