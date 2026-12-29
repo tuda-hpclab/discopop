@@ -367,3 +367,22 @@ def test_the_seed_repeats_the_search_with_every_hash_seed() -> None:
 
     assert stages_of(1, 1) == stages_of(1, 2)
     assert stages_of(1, 1) != stages_of(2, 1)
+
+
+def test_the_seed_of_the_arguments_seeds_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    patterns = {HotspotType.YES: [1, 2, 3], HotspotType.MAYBE: [4, 5, 6], HotspotType.NO: [7, 8]}
+    monkeypatch.setattr(ec, "get_patterns_by_hotspot_type", lambda _dr, _hi: dict(patterns))
+    arguments: Any = SimpleNamespace(configuration="tiny", compile_only=False, hotspot_types="yes,maybe,no", seed=7)
+    reference: Any = SimpleNamespace(execution_result=ExecutionResult(10.0, 0, True, True))
+
+    def stages() -> List[List[Tuple[int, ...]]]:
+        for cache in (ec.fitness_cache, ec.runtime_cache, ec.return_code_cache, ec.validity_cache):
+            cache.clear()
+        ec.lost_evaluations.clear()
+        executor = _TableExecutor(arguments)
+        ec.execute_evolutionary_combination(object(), {}, logger, 0, reference, arguments, 20.0, [], executor)  # type: ignore[arg-type]
+        return executor.stages
+
+    first = stages()
+    ec.rng.seed(12345)  # whatever state the generator is in
+    assert stages() == first
