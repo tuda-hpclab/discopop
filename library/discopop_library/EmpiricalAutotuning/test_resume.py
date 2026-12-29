@@ -271,3 +271,22 @@ def test_an_unfinished_search_does_not_disturb_a_check_of_patches(project: Path)
     before = _entries(project)
     assert _start(project, "-c", "cfg", "-t", "2", "--compile-only").wait(60) == 0
     assert _entries(project) == before
+
+
+@pytest.mark.parametrize("number, unfinished", [(signal.SIGTERM, True), (signal.SIGINT, False)])
+def test_a_closed_gui_leaves_or_ends_the_search_as_chosen(project: Path, number: int, unfinished: bool) -> None:
+    """Every print fails then."""
+    search = _start(project, *_search("-A", "0"))
+    _wait_for_results(project, search, 2)
+    assert search.stdout is not None
+    search.stdout.close()
+    if number == signal.SIGINT:
+        os.killpg(search.pid, number)
+    else:
+        os.kill(search.pid, number)
+    search.wait(60)
+    assert (_entries(project)[-1]["entry"] != "end") == unfinished
+    if unfinished:
+        resumed = _start(project, "--resume")
+        said = resumed.communicate(timeout=60)[0]
+        assert resumed.returncode == 0, said

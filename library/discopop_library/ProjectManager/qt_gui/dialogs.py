@@ -64,6 +64,17 @@ def ask_yes_no(parent: Optional[QWidget], title: str, message: str) -> bool:
     return answer == QMessageBox.StandardButton.Yes
 
 
+def ask_action(parent: Optional[QWidget], title: str, message: str, actions: Sequence[str]) -> Optional[str]:
+    """The one of ``actions`` that was chosen (the first is the default button), or None for Cancel."""
+    box = QMessageBox(QMessageBox.Icon.Question, title, message, parent=parent)
+    buttons = [box.addButton(action, QMessageBox.ButtonRole.AcceptRole) for action in actions]
+    box.addButton(QMessageBox.StandardButton.Cancel)
+    box.setDefaultButton(buttons[0])
+    box.exec()
+    clicked = box.clickedButton()
+    return next((action for action, button in zip(actions, buttons) if button is clicked), None)
+
+
 SAVE = "save"
 DISCARD = "discard"
 
@@ -174,6 +185,7 @@ __all__: List[str] = [
     "show_warning",
     "show_error",
     "ask_yes_no",
+    "ask_action",
     "ask_save_discard",
     "ask_string",
     "ask_choice",

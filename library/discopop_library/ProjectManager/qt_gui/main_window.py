@@ -860,6 +860,9 @@ class MainWindow(QMainWindow):
         ):
             event.ignore()
             return
+        if not self.autotuning_panel.confirm_close():
+            event.ignore()
+            return
         self._closing = True
         self._status_timer.stop()
         self.cancel_running_jobs()

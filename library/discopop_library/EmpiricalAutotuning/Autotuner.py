@@ -241,6 +241,11 @@ def _run_recorded(arguments: AutotunerArguments, run_file: RunFile) -> None:
                 raise SearchLeft
             run_file.end("stopped")
             raise
+        except BrokenPipeError:
+            # the GUI was closed. If the user ended the search with it, there is nothing to resume.
+            if run_file.interrupted and not is_leaving():
+                run_file.end("stopped")
+            raise
         run_file.end("finished")
 
 

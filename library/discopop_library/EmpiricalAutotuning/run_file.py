@@ -96,6 +96,10 @@ class RunFile:
     def result_count(self) -> int:
         return sum(len(stage.results) for stage in self.stages.values())
 
+    @property
+    def interrupted(self) -> bool:
+        return any(stage.interrupted is not None for stage in self.stages.values())
+
     def close(self) -> None:
         self._lock.release()
 
