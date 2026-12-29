@@ -115,6 +115,7 @@ def _wait_for_results(project: Path, search: "subprocess.Popen[str]", count: int
 def _outcome(project: Path) -> Any:
     directory = project / ".discopop" / "auto_tuner"
     results = json.loads((directory / "results.json").read_text())
+    results["cfg"].pop("tuning_time_s", None)
     measurements = json.loads((directory / "measurements.json").read_text())
     events = [json.loads(line) for line in (directory / "progress.jsonl").read_text().splitlines()]
     stages = [(e["name"], e["jobs"]) for e in events if e["event"] == "stage_started"]
@@ -131,6 +132,48 @@ def _reset(project: Path) -> None:
     (project.parent / "log.txt").unlink()
 
 
+def test_a_random_search_goes_on_with_its_own_random_numbers(project: Path) -> None:
+    """It draws a new seed each time, so there is no other search to compare it with: a replay that took another way
+    would end with an error."""
+    search = _start(project, *_search("-A", "3"))
+    for count in (2, 5):
+        _wait_for_results(project, search, count)
+        os.kill(search.pid, signal.SIGTERM)
+        assert search.wait(60) in (143, -signal.SIGTERM)
+        search = _start(project, "--resume", hash_seed=count)
+    said = search.communicate(timeout=60)[0]
+    assert search.returncode == 0, said
+    entries = _entries(project)
+    assert [entry["entry"] for entry in entries].count("run") == 1
+    results = [(entry["stage"], entry["job"]) for entry in entries if entry["entry"] == "result"]
+    assert len(results) == len(set(results)) > 6
+
+
+@pytest.mark.parametrize("count, killed", [(2, False), (3, False), (3, True), (4, False)])
+def test_a_selection_is_compared_again_if_its_copies_are_gone(project: Path, count: int, killed: bool) -> None:
+    """-s reads the hotspot results of two candidates from their copies."""
+    comparator = project / ".discopop" / "bin" / "hotspot_comparator"
+    comparator.parent.mkdir()
+    comparator.write_text("#!/bin/bash\n[ -d $2 ] && [ -d $4 ] && echo [4]\n")
+    comparator.chmod(0o755)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PATH", str(comparator.parent) + os.pathsep + os.environ["PATH"])
+        search = _start(project, *_search("-s", "1,4"))
+        _wait_for_results(project, search, count)
+        if killed:
+            os.killpg(search.pid, signal.SIGKILL)
+        else:
+            os.kill(search.pid, signal.SIGTERM)
+        search.communicate(timeout=60)
+        resumed = _start(project, "--resume")
+        said = resumed.communicate(timeout=60)[0]
+    assert resumed.returncode == 0, said
+    assert _outcome(project)[0]["cfg"]["applied_suggestions"] == ["1"]
+    # the copy a killed tuner left complete is used, not measured again
+    assert ("redo" in [entry["entry"] for entry in _entries(project)]) == (not killed and count > 2)
+    assert _next_to(project) == ["proj_discopop_builds"]
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -141,6 +184,7 @@ def _reset(project: Path) -> None:
         ["-A", "4"],
         ["-A", "5"],
         ["-A", "6"],
+        ["-A", "7", "--time-budget", "100"],
     ],
     ids=" ".join,
 )
@@ -165,7 +209,8 @@ def test_a_search_killed_several_times_ends_like_one_that_was_not(project: Path,
             else:
                 os.kill(search.pid, signal.SIGTERM)
             said = search.communicate(timeout=60)[0]
-            assert search.returncode == (-signal.SIGKILL if kills % 2 else 143), said
+            # -SIGTERM: a resumed tuner that had not started yet
+            assert search.returncode in ((-signal.SIGKILL,) if kills % 2 else (143, -signal.SIGTERM)), said
             assert "_discopop_builds" in " ".join(_next_to(project)) or "--no-kept-build-trees" in options
             kills += 1
             search = _start(project, "--resume", hash_seed=kills + 1)
