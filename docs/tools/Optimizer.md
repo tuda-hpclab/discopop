@@ -50,7 +50,7 @@ discopop_patch_generator -a optimizer/patterns.json
 | `--system-configuration` | `optimizer/system_configuration.json` | System configuration file. |
 | `--pin-function-calls-to-host` | off | Force function calls on the host; prevents offloading of entire functions. |
 | `--profiling` | off | Profile the optimizer (writes `optimizer_profile.txt`). |
-| `--log` | `WARNING` | Log level. |
+| `--log` | `WARNING` | Log level. `INFO` also plots the predicted execution times in the terminal: the parallelization options compared, and how they scale with the iterations of their loops (the selected loops, or all of them with `-o 0`). |
 | `--write-log` | off | Write a log file. |
 
 Interactive pattern merging:
