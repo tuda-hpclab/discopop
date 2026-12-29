@@ -19,7 +19,7 @@ from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArgu
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.context.ContextObject import ContextObject
 from discopop_library.discopop_optimizer.classes.nodes.FunctionRoot import FunctionRoot
-from discopop_library.discopop_optimizer.optimization.evaluate import evaluate_configuration
+from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
 
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import get_requirements
@@ -31,6 +31,7 @@ logger = logging.getLogger("Optimizer")
 
 global_experiment = None
 global_arguments = None
+global_evaluator = None
 
 
 def greedy_search(
@@ -38,6 +39,7 @@ def greedy_search(
     available_decisions: Dict[FunctionRoot, List[List[int]]],
     arguments: OptimizerArguments,
     optimizer_dir: str,
+    evaluator: SymbolicEvaluator,
     plotter: CostModelPlotter,
 ) -> Optional[OptimizerOutputPattern]:
     """find a good combination of suggestions via greedy search"""
@@ -99,7 +101,7 @@ def greedy_search(
                 __get_score,
                 param_list,
                 __initialize_cost_caluclation_worker,
-                (experiment, arguments),
+                (experiment, arguments, evaluator),
                 show_progress=False,
             )
 
@@ -210,11 +212,14 @@ def __get_dicision_list(decisions_dict: Dict[int, List[List[int]]]) -> List[int]
 def __initialize_cost_caluclation_worker(
     experiment: Experiment,
     arguments: OptimizerArguments,
+    evaluator: SymbolicEvaluator,
 ) -> None:
     global global_experiment
     global global_arguments
+    global global_evaluator
     global_experiment = experiment
     global_arguments = arguments
+    global_evaluator = evaluator
 
 
 def __get_score(param_tuple: Dict[int, List[List[int]]]) -> Tuple[Dict[int, List[List[int]]], int, ContextObject]:
@@ -227,12 +232,9 @@ def __get_score(param_tuple: Dict[int, List[List[int]]]) -> Tuple[Dict[int, List
             cast(OptimizerArguments, global_arguments),
             __get_dicision_list(configuration),
         ):
-            _, score_expr, context = evaluate_configuration(
-                cast(Experiment, global_experiment),
-                __get_dicision_list(configuration),
-                cast(OptimizerArguments, global_arguments),
-            )
-            result = int(float(str(score_expr.evalf())))
+            evaluator = cast(SymbolicEvaluator, global_evaluator)
+            result = int(evaluator.get_profiled_costs(__get_dicision_list(configuration)))
+            context = evaluator.evaluate(__get_dicision_list(configuration))[1]
         else:
             # configuration is invalid
             result = -1

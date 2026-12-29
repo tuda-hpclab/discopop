@@ -15,13 +15,11 @@ import sympy  # type: ignore
 from sympy import Expr, Symbol
 from termcolor import colored
 
-from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
-from discopop_library.discopop_optimizer.optimization.evaluate import evaluate_configuration
+from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
-    get_available_decisions_for_functions,
     get_out_mutex_edges,
     get_requirements,
 )
@@ -34,76 +32,21 @@ _NUMBER_OF_SAMPLES = 70
 
 
 class CostModelPlotter(object):
-    """Prints plots of the predicted execution time of the program. All configurations are evaluated once only, with
-    the iterations of all loops with parallelization options kept symbolic."""
+    """Prints plots of the predicted execution time of the program."""
 
-    def __init__(self, experiment: Experiment, arguments: OptimizerArguments):
-        self.experiment = experiment
-        self.arguments = arguments
-        self.sequential: List[int] = []  # the configuration without any parallelization
-        self.options_by_loop: Dict[int, List[int]] = dict()  # sequential version of the loop -> parallel versions
-        self.symbol_by_loop: Dict[int, Symbol] = dict()
-        self.profiled_iterations: Dict[Symbol, float] = dict()
-        self.substitutions = dict(experiment.substitutions)
-        self.costs: Dict[Tuple[int, ...], Expr] = dict()
-
-        graph = experiment.optimization_graph
-        for decision_sets in get_available_decisions_for_functions(graph, arguments).values():
-            for decision_set in decision_sets:
-                original = self.get_sequential_version(decision_set)
-                self.sequential.append(original)
-                options = [d for d in decision_set if not data_at(graph, d).represents_sequential_version()]
-                if options:
-                    self.options_by_loop[original] = sorted(options)
-                    self.__keep_iterations_symbolic(original, options)
-
-    def get_sequential_version(self, decision_set: List[int]) -> int:
-        graph = self.experiment.optimization_graph
-        return min(d for d in decision_set if data_at(graph, d).represents_sequential_version())
-
-    def __keep_iterations_symbolic(self, original: int, options: List[int]) -> None:
-        graph = self.experiment.optimization_graph
-        loop = cast(Loop, data_at(graph, original))
-        value = self.substitutions[loop.iterations_symbol]
-        if value.free_symbols:
-            # copies of a loop share the symbol, which is replaced already
-            symbol = next(iter(value.free_symbols))
-        else:
-            name = "n_" + loop.position.split(":")[1]
-            if name in [s.name for s in self.profiled_iterations]:
-                # the same line of another file
-                name += "_" + str(original)
-            symbol = Symbol(name, positive=True)
-            self.profiled_iterations[symbol] = float(value)
-            self.substitutions[loop.iterations_symbol] = symbol
-        self.symbol_by_loop[original] = symbol
-        for option in options:
-            # a collapsed loop has the iterations of the entire nest
-            option_symbol = cast(Loop, data_at(graph, option)).iterations_symbol
-            value = self.substitutions[option_symbol]
-            if not value.free_symbols:
-                self.substitutions[option_symbol] = symbol * (value / self.profiled_iterations[symbol])
+    def __init__(self, evaluator: SymbolicEvaluator):
+        self.evaluator = evaluator
+        self.experiment = evaluator.experiment
+        self.arguments = evaluator.arguments
 
     def get_costs(self, configuration: List[int]) -> Expr:
-        key = tuple(sorted(configuration))
-        if key not in self.costs:
-            substitutions = dict(self.experiment.substitutions)
-            try:
-                # the evaluation modifies the substitutions
-                self.experiment.substitutions.clear()
-                self.experiment.substitutions.update(self.substitutions)
-                costs = evaluate_configuration(self.experiment, configuration, self.arguments)[1]
-                self.costs[key] = sympy.expand(costs.evalf())
-            finally:
-                self.experiment.substitutions.clear()
-                self.experiment.substitutions.update(substitutions)
-        return self.costs[key]
+        return self.evaluator.evaluate(configuration)[0]
 
     def print_decision(self, decision_set: List[int], configurations: Dict[int, List[int]], selected: int) -> None:
         """Plots the options compared for a loop during the search next to the entirely sequential program.
         configurations holds the compared configuration for every valid option of the decision set."""
-        original = self.get_sequential_version(decision_set)
-        if original not in self.options_by_loop:
+        original = self.evaluator.get_sequential_version(decision_set)
+        if original not in self.evaluator.options_by_loop:
             return
         print("Decision for the loop at " + _get_position(self.experiment, original))
         for option in decision_set:
@@ -112,7 +55,7 @@ class CostModelPlotter(object):
         if len(configurations) < 2:
             print("  selected without alternatives: " + self.__get_label(selected))
             return
-        labeled_costs = [("sequential program", self.get_costs(self.sequential))]
+        labeled_costs = [("sequential program", self.get_costs(self.evaluator.sequential))]
         for option, configuration in configurations.items():
             label = self.__get_label(option) + (" (selected)" if option == selected else "")
             labeled_costs.append((label, self.get_costs(configuration)))
@@ -124,26 +67,26 @@ class CostModelPlotter(object):
         the selection are considered, or all loops with options if nothing is selected."""
         options_by_loop = {
             original: options
-            for original, options in self.options_by_loop.items()
+            for original, options in self.evaluator.options_by_loop.items()
             if not selection or any(option in selection for option in options)
         }
         if not options_by_loop:
             print("No parallelization options to plot.")
             return
 
-        sequential_costs = self.get_costs(self.sequential)
+        sequential_costs = self.get_costs(self.evaluator.sequential)
         labeled_costs_by_loop: Dict[int, List[Tuple[str, Expr]]] = dict()
         for original, options in options_by_loop.items():
             labeled_costs_by_loop[original] = []
             for option in options:
-                configuration = _apply(self.experiment, self.sequential, [option])
+                configuration = _apply(self.experiment, self.evaluator.sequential, [option])
                 if check_configuration_validity(self.experiment, self.arguments, configuration):
                     labeled_costs_by_loop[original].append((self.__get_label(option), self.get_costs(configuration)))
                 else:
                     print("Not plotted, as the optimizer regards it as invalid: " + self.__get_label(option))
         selection_costs: List[Tuple[str, Expr]] = []
         if len(selection) > 1:
-            configuration = _apply(self.experiment, self.sequential, selection)
+            configuration = _apply(self.experiment, self.evaluator.sequential, selection)
             selection_costs = [("entire selection", self.get_costs(configuration))]
 
         # compare the options for the profiled input
@@ -153,7 +96,12 @@ class CostModelPlotter(object):
         labeled_costs += selection_costs
         print("Predicted execution time of the program for the profiled input")
         print(
-            _draw_bars([(label, float(costs.subs(self.profiled_iterations)) / 1000) for label, costs in labeled_costs])
+            _draw_bars(
+                [
+                    (label, float(costs.subs(self.evaluator.profiled_iterations)) / 1000)
+                    for label, costs in labeled_costs
+                ]
+            )
         )
 
         # show the scaling with the iterations of the individual loops
@@ -178,10 +126,10 @@ class CostModelPlotter(object):
         self, original: int, labeled_costs: List[Tuple[str, Expr]], only_if_faster: bool = False
     ) -> bool:
         """The first entry is the sequential version. Returns False if nothing is printed."""
-        symbol = self.symbol_by_loop[original]
-        others = {s: v for s, v in self.profiled_iterations.items() if s != symbol}
+        symbol = self.evaluator.symbol_by_loop[original]
+        others = {s: v for s, v in self.evaluator.profiled_iterations.items() if s != symbol}
         curves = [(label, costs.subs(others)) for label, costs in labeled_costs]
-        x_values = _get_x_values(self.profiled_iterations[symbol])
+        x_values = _get_x_values(self.evaluator.profiled_iterations[symbol])
         samples = [_sample(costs, symbol, x_values) for _, costs in curves]
         if only_if_faster and not any(
             y < reference for y_values in samples[1:] for y, reference in zip(y_values, samples[0])
@@ -192,7 +140,7 @@ class CostModelPlotter(object):
             + _get_position(self.experiment, original)
         )
         print(_describe_models(labeled_costs, curves, symbol))
-        print(_draw_curves(curves, samples, x_values, self.profiled_iterations[symbol]))
+        print(_draw_curves(curves, samples, x_values, self.evaluator.profiled_iterations[symbol]))
         return True
 
 

@@ -91,17 +91,18 @@ def evaluate_configuration(
     modification_found = True
     while modification_found:
         modification_found = False
+        # note: xreplace is much faster than subs and equivalent here, as only symbols are replaced
         # apply substitution to parallelizable costs
-        tmp_model = result_model.parallelizable_costs.subs(local_substitutions)
+        tmp_model = result_model.parallelizable_costs.xreplace(local_substitutions)
         if tmp_model != result_model.parallelizable_costs:
             modification_found = True
         result_model.parallelizable_costs = tmp_model
 
         # apply substitutions to sequential costs
-        tmp_model = result_model.sequential_costs.subs(local_substitutions)
+        tmp_model = result_model.sequential_costs.xreplace(local_substitutions)
         if tmp_model != result_model.sequential_costs:
             modification_found = True
-        result_model.sequential_costs = result_model.sequential_costs.subs(local_substitutions)
+        result_model.sequential_costs = tmp_model
 
     # replace Expr(0) with 0
     result_model.sequential_costs = result_model.sequential_costs.subs({Expr(Integer(0)): Integer(0)})

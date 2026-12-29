@@ -14,6 +14,7 @@ from typing import Any, List, cast
 import pytest
 from sympy import Integer, Symbol  # type: ignore
 
+from discopop_library.discopop_optimizer.optimization import symbolic_evaluation
 from discopop_library.discopop_optimizer.utilities.visualization import cost_model_plots as plots
 
 N = Symbol("n_275", positive=True)
@@ -89,9 +90,13 @@ def test_a_decision_shows_the_baseline_and_all_compared_options(
 
     monkeypatch.setattr(plots, "get_requirements", lambda *_: [])
     monkeypatch.setattr(plots, "data_at", lambda graph, node_id: graph[node_id])
-    monkeypatch.setattr(plots, "get_available_decisions_for_functions", lambda *_: {"main": [[2, 1, 3, 4]]})
-    monkeypatch.setattr(plots, "evaluate_configuration", evaluate)
-    plotter = plots.CostModelPlotter(experiment, cast(Any, None))
+    monkeypatch.setattr(symbolic_evaluation, "data_at", lambda graph, node_id: graph[node_id])
+    monkeypatch.setattr(
+        symbolic_evaluation, "get_available_decisions_for_functions", lambda *_: {"main": [[2, 1, 3, 4]]}
+    )
+    monkeypatch.setattr(symbolic_evaluation, "evaluate_configuration", evaluate)
+    evaluator = symbolic_evaluation.SymbolicEvaluator(experiment, cast(Any, None))
+    plotter = plots.CostModelPlotter(evaluator)
 
     plotter.print_decision([2, 1, 3, 4], {2: [2], 1: [1], 3: [3]}, selected=2)
 
@@ -108,7 +113,8 @@ def test_a_decision_shows_the_baseline_and_all_compared_options(
         "same as B",
     ):
         assert line in output
-    assert evaluated == [[1], [2], [3]]  # the baseline is evaluated once only
+    assert evaluator.get_profiled_costs([2]) == 200
+    assert evaluated == [[1], [2], [3]]  # every configuration is evaluated once only
     assert experiment.substitutions == {iterations: Integer(20)}
 
 

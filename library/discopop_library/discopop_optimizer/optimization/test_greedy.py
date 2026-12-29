@@ -12,7 +12,6 @@ from typing import Any, List, cast
 
 import networkx as nx  # type: ignore
 import pytest
-from sympy import Integer  # type: ignore
 
 from discopop_library.discopop_optimizer.classes.edges.RequirementEdge import RequirementEdge
 from discopop_library.discopop_optimizer.optimization import greedy
@@ -53,17 +52,19 @@ def test_a_collapsed_loop_can_be_selected(
         (OUTER_COLLAPSED, INNER_COLLAPSED): outer_costs,
     }
     monkeypatch.setattr(greedy, "check_configuration_validity", lambda _, __, c: tuple(sorted(c)) in costs)
-    monkeypatch.setattr(
-        greedy, "evaluate_configuration", lambda _, c, __: (c, Integer(costs[tuple(sorted(c))]), object())
-    )
     monkeypatch.setattr(greedy, "__get_optimizer_output_pattern", lambda selection, *_: selection)
     decision_sets = [[OUTER, OUTER_PARALLEL, OUTER_COLLAPSED], [INNER, INNER_PARALLEL, INNER_COLLAPSED]]
     if inner_first:
         decision_sets.reverse()
     function: Any = _Function()
 
+    evaluator: Any = SimpleNamespace(
+        get_profiled_costs=lambda c: float(costs[tuple(sorted(c))]), evaluate=lambda _: (None, object())
+    )
     plotter: Any = SimpleNamespace(print_decision=lambda *_: None)
 
-    selection: Any = greedy.greedy_search(experiment, {function: decision_sets}, cast(Any, None), "", plotter)
+    selection: Any = greedy.greedy_search(
+        experiment, {function: decision_sets}, cast(Any, None), "", evaluator, plotter
+    )
 
     assert sorted(selection) == expected

@@ -42,6 +42,7 @@ from discopop_library.discopop_optimizer.utilities.insert_device_switch_nodes im
     insert_device_switch_nodes,
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
+from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import CostModelPlotter
 from discopop_library.global_data.version.utils import get_version
 from discopop_library.result_classes.DetectionResult import DetectionResult
@@ -240,7 +241,8 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     if arguments.single_suggestions:
         calculate_data_movement(experiment)
 
-    plotter = CostModelPlotter(experiment, arguments)
+    evaluator = SymbolicEvaluator(experiment, arguments)
+    plotter = CostModelPlotter(evaluator)
 
     # apply optimization steps if requested
     best_configuration = None
@@ -249,7 +251,9 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         available_decisions = get_available_decisions_for_functions(experiment.optimization_graph, arguments)
 
         if arguments.optimization_level == 1:
-            best_configuration = greedy_search(experiment, available_decisions, arguments, optimizer_dir, plotter)
+            best_configuration = greedy_search(
+                experiment, available_decisions, arguments, optimizer_dir, evaluator, plotter
+            )
         elif arguments.optimization_level == 2:
             # perform evolutionary search
             best_configuration = perform_evolutionary_search(
