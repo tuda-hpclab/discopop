@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 from discopop_library.PatchRepair.PatchRepairArguments import DEFAULT_HOTSPOT_TYPES
+from discopop_library.PatchRepair.workers import DEFAULT_AGENT_JOBS
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,8 @@ class PatchRepairRequest:
     suggestion_ids: Optional[Tuple[str, ...]]
     # a stored connection of the LLM configuration shared with the blocker resolution; None: backend and model
     connection: Optional[str] = None
+    # --agent-jobs: how many suggestions are repaired at the same time; 0: all
+    agent_jobs: int = DEFAULT_AGENT_JOBS
 
 
 @dataclass(frozen=True)
@@ -117,5 +120,7 @@ class BlockerResolutionRequest:
     hotspot_types: str = DEFAULT_HOTSPOT_TYPES
     # False: --no-use-approved (the approvals stay unused until "Use approved suggestions"); True: in use when it ends
     use_approved: bool = True
+    # --agent-jobs: how many suggestions are checked at the same time; 0: all
+    agent_jobs: int = DEFAULT_AGENT_JOBS
     # False: --no-escalate-yes (hot loops are checked in the widest selected mode only, not in each selected one)
     escalate_yes: bool = True

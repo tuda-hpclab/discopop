@@ -17,10 +17,11 @@ compiles every candidate individually, so one run answers the question for all o
 and only the far smaller set of failures costs a per-suggestion invocation afterwards.
 """
 
+import contextlib
 import logging
 import os
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from discopop_library.FolderStructure.setup import setup_patch_repair
 from discopop_library.PatchRepair import llm_config
@@ -35,9 +36,11 @@ from discopop_library.PatchRepair.results import (
     STATUS_REPAIRED,
     STATUS_UNREACHABLE,
     ProgressReporter,
+    RelayReporter,
     ResultsWriter,
     SuggestionRecord,
 )
+from discopop_library.PatchRepair.workers import Emit, run_jobs
 
 logger = logging.getLogger("PatchRepair")
 
@@ -224,7 +227,7 @@ def _repair_all(
     results: ResultsWriter,
     profile: Dict[str, Any],
 ) -> "tuple[int, int, int]":
-    """Hand every failing suggestion to the agent.
+    """Hand every failing suggestion to the agent, ``--agent-jobs`` of them at the same time.
 
     Returns ``(repaired, failed, unreachable)``. The last is counted separately
     because "the agent could not be reached" is not a statement about the model, and
@@ -233,23 +236,51 @@ def _repair_all(
     """
     # Imported here so the discovery phase above stands on its own: a run that finds
     # nothing to repair never loads the agent machinery at all.
-    from discopop_library.PatchRepair.loop import repair_suggestion
+    from discopop_library.PatchRepair.loop import RepairLimitReached, SharedRun, clear_attempts, repair_suggestion
+
+    clear_attempts(arguments, [c.suggestion_id for c in repairable])
+    jobs = arguments.agent_jobs or len(repairable)
+    if arguments.max_repairs:
+        # More agents than repairs still wanted would only waste calls.
+        jobs = min(jobs, arguments.max_repairs)
+    shared = SharedRun(max_repairs=arguments.max_repairs)
+    finished: List[SuggestionRecord] = []
+
+    def work(candidate: Candidate, emit: Emit) -> Optional[SuggestionRecord]:
+        try:
+            outcome = report.outcomes[candidate.suggestion_id]
+            record = repair_suggestion(arguments, candidate, outcome, RelayReporter(emit), profile, shared)
+        except RepairLimitReached:
+            # Not an error, and the record that reached the limit may still be on its way.
+            return None
+        finished.append(record)
+        return record
 
     repaired = 0
     failed = 0
     unreachable = 0
-    for candidate in repairable:
-        record = repair_suggestion(arguments, candidate, report.outcomes[candidate.suggestion_id], reporter, profile)
-        results.record(record)
-        # Counted by what the record says rather than by "not failed": a status this
-        # loop does not know about must never be added to the repaired total.
-        if record.status == STATUS_REPAIRED:
-            repaired += 1
-        elif record.status == STATUS_UNREACHABLE:
-            unreachable += 1
-        else:
-            failed += 1
-        if arguments.max_repairs and repaired >= arguments.max_repairs:
-            logger.info("Reached --max-repairs; stopping.")
-            break
+    try:
+        with contextlib.closing(run_jobs(repairable, work, jobs, reporter.relayed, shared.cancel)) as records:
+            for _, record in records:
+                if record is None:
+                    continue
+                results.record(record)
+                reporter.suggestion(record)
+                # Counted by what the record says rather than by "not failed": a status this
+                # loop does not know about must never be added to the repaired total.
+                if record.status == STATUS_REPAIRED:
+                    repaired += 1
+                elif record.status == STATUS_UNREACHABLE:
+                    unreachable += 1
+                else:
+                    failed += 1
+                if arguments.max_repairs and repaired >= arguments.max_repairs:
+                    logger.info("Reached --max-repairs; stopping.")
+                    break
+    finally:
+        # A repair that finished while the run was being stopped is in patch_generator/, so it
+        # has to be in the results. A failure may be the interruption's, so it is left out.
+        for record in finished:
+            if record.status == STATUS_REPAIRED and record.suggestion_id not in results.records:
+                results.record(record)
     return repaired, failed, unreachable

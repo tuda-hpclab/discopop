@@ -115,6 +115,8 @@ def patch_repair_command(request: PatchRepairRequest, dot_dp_path: str, python: 
         str(request.retries),
         "--agent-timeout",
         str(request.agent_timeout),
+        "--agent-jobs",
+        str(request.agent_jobs),
         "--log",
         request.log_level,
     ]
@@ -156,6 +158,8 @@ def blocker_resolution_command(
         request.hotspot_types,
         "--modes",
         ",".join(request.modes),
+        "--agent-jobs",
+        str(request.agent_jobs),
     ]
     if request.connection:
         # the connection decides the backend and the model

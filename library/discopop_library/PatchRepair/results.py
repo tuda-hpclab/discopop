@@ -28,6 +28,8 @@ import json
 import time
 from typing import Any, Dict, List, Optional
 
+from discopop_library.PatchRepair.workers import Emit
+
 PROGRESS_PREFIX = "@@PR_PROGRESS "
 
 # Status values of a suggestion record in results.json.
@@ -80,6 +82,10 @@ class ProgressReporter:
         if self._fh is not None:
             self._fh.write(line + "\n")
             self._fh.flush()
+
+    def relayed(self, event: str, **fields: Any) -> None:
+        """Write an event of a :class:`RelayReporter`."""
+        self._emit({"event": event, **fields})
 
     # -- events ------------------------------------------------------------------
 
@@ -155,6 +161,18 @@ class ProgressReporter:
         if self._fh is not None:
             self._fh.close()
             self._fh = None
+
+
+class RelayReporter(ProgressReporter):
+    """The reporter of a worker thread: hands every event to ``emit`` (see ``workers.run_jobs``)
+    instead of writing it, because only the main thread writes the progress and prints."""
+
+    def __init__(self, emit: Emit) -> None:
+        super().__init__()
+        self._relay = emit
+
+    def _emit(self, obj: Dict[str, Any]) -> None:
+        self._relay(**obj)
 
 
 class ResultsWriter:

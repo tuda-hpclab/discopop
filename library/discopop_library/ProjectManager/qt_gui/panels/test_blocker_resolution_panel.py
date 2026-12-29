@@ -448,6 +448,8 @@ def test_the_request_is_read_from_the_widgets(panel: BlockerResolutionPanel) -> 
     panel.prompts_spin.setValue(3)
     panel.retries_spin.setValue(1)
     panel.timeout_spin.setValue(60)
+    assert panel._snapshot_request().agent_jobs == 4
+    panel.jobs_spin.setValue(7)
     panel.max_spin.setValue(2)
     panel.model_combo.setCurrentText("  m  ")
     panel.review_check.setChecked(False)
@@ -459,6 +461,7 @@ def test_the_request_is_read_from_the_widgets(panel: BlockerResolutionPanel) -> 
     panel.scope_edit.setText("12, 3-4")
     request = panel._snapshot_request()
     assert (request.prompts, request.retries, request.agent_timeout, request.max_suggestions) == (3, 1, 60, 2)
+    assert request.agent_jobs == 7 and "7 parallel agents" in panel._advanced_summary()
     assert request.model == "m" and request.backend == "alpha" and request.connection == ""
     assert request.log_level == "WARNING"
     assert (request.review, request.modes, request.escalate_yes, request.discopop_tools) == (

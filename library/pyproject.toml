@@ -34,7 +34,8 @@ dependencies = [
     "discopop-hotspot-detection>=0.0.1",
     "extrap",
     "filelock",
-    "jsonpickle",
+    # version 5 is typed, which mypy reports errors for, and is not tested with existing .discopop data yet
+    "jsonpickle<5",
     "jsons",
     "matplotlib",
     "networkx",
