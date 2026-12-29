@@ -883,7 +883,7 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     assert (request.mode, request.evaluate_ids, request.exact_combination) == ("evaluate", ("3",), True)
     assert (request.algorithm, request.time_budget_s, request.repetitions) == ("0", 0.0, 4)
     section = panel.optimizer_section
-    assert section.predict_label.text() == "1 of 3 rated loops selected, saving 40% of the sequential time"
+    assert section.predict_label.text() == "1 of 3 rated loops selected, saving 40% compared to sequential execution"
     assert section.measure_label.text() == "tiny: sequential 10 s → 5 s (2.00x), output not checked (no validate.sh)"
     assert [section.table.model().index(row, 3).data() for row in range(3)] == [
         "selected",

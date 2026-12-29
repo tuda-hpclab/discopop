@@ -195,7 +195,7 @@ class OptimizerSection(QWidget):
             saving = sum(loop.saved_share for loop in self.selection.loops if loop.selected)
             text, color = f"{selected} of {len(self.selection.loops)} rated loops selected", widgets.STATUS_OK
             if selected:
-                text += f", saving {saving:.0%} of the sequential time"
+                text += f", saving {saving:.0%} compared to sequential execution"
             if self.selection.without_patch:
                 text += "; without a patch: " + ", ".join(self.selection.without_patch)
         self.predict_label.setText(text)

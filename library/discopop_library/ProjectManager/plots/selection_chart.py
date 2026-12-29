@@ -46,10 +46,10 @@ def _render_loops(ax: Any, selection: Selection) -> None:
         [bar] = ax.barh(row, length, _BAR_HEIGHT, color=SELECTED_COLOR if loop.selected else OTHER_COLOR)
         interaction.attach(bar, f"{loop.loop} (id {loop.suggestion})\n{loop.saved_share:.1%}: {loop.reason}")
         _label_bar(ax, length, row, f"{loop.saved_share:.0%}")
-    title = "Predicted saving of the sequential time"
+    title = "Predicted time saving compared to sequential execution"
     if len(selection.loops) > len(loops):
         title += f" ({len(loops)} of {len(selection.loops)} loops)"
-    _finish(ax, [loop.loop for loop in loops], title, "saving [%]")
+    _finish(ax, [loop.loop for loop in loops], title, "time saved [%]")
     ax.axvline(0, color=OTHER_COLOR, linewidth=1)
     if any(loop.selected for loop in loops) and not all(loop.selected for loop in loops):
         from matplotlib.patches import Patch
