@@ -8,12 +8,16 @@
 """A do-all loop is collapsed with the loop which is its only content."""
 
 from itertools import count
-from typing import Any, Callable, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
 from sympy import Integer  # type: ignore
 
 from discopop_explorer.aliases.NodeID import NodeID
+from discopop_explorer.classes.PEGraph.CUNode import CUNode
+from discopop_explorer.classes.PEGraph.Dependency import Dependency
+from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
+from discopop_explorer.enums.EdgeType import EdgeType
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.nodes.FunctionRoot import FunctionRoot
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
@@ -56,12 +60,42 @@ class _OutputPattern(object):
         self.applied_patterns.append(pattern_id)
 
 
+def _get_pet_nodes(
+    second_loop: bool, before: Tuple[int, ...], after: Tuple[int, ...], statement_line: Optional[int]
+) -> Dict[str, Any]:
+    nodes: Dict[str, Any] = {}
+
+    def add(node: Any, start_line: int, end_line: int) -> None:
+        node.start_line, node.end_line = start_line, end_line
+        node.get_entry_node = lambda _: None
+        nodes[node.id] = node
+
+    add(LoopNode(NodeID("1:" + str(OUTER))), 1, 9)
+    add(LoopNode(NodeID("1:" + str(INNER))), 3, 4)
+    add(LoopNode(NodeID("1:" + str(SECOND_INNER))), 6, 7)
+    after_inner = statement_line is not None and statement_line > 4
+    before_inner = statement_line is not None and statement_line < 3
+    add(CUNode(NodeID("1:40")), 1, 1)
+    add(CUNode(NodeID("1:41")), 2 if before_inner else 3, 3)
+    add(CUNode(NodeID("1:42")), 1, 8 if after_inner else 1)
+    for index in range(len(before) - 1):
+        add(CUNode(NodeID("1:" + str(50 + index))), 2, 2)
+    for index in range(len(after)):
+        add(CUNode(NodeID("1:" + str(60 + index))), 8, 8)
+    nodes["1:1"].children = [n for n in nodes if n != "1:1" and (second_loop or n != "1:3")]
+    return nodes
+
+
 @pytest.fixture
 def build_nest(
     experiment: Experiment, add_option: AddOption, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[..., Tuple[Experiment, List[int]]]:
-    """build_nest(inner, before, after, second_loop, outer): the outer loop (4 iterations) holds the workloads `before`,
-    the inner loop (6 iterations) and the workloads `after`. Returns the options of the outer and inner loop."""
+    """build_nest(inner, before, after, second_loop, outer, statement_line): the outer loop (4 iterations, lines 1 to 9)
+    holds the workloads `before`, the inner loop (6 iterations, lines 3 to 4) and the workloads `after`. Returns the
+    options of the outer and inner loop.
+
+    PET graph: the condition and increment of the outer loop (line 1), the initialization of the inner loop (line 3).
+    A statement in statement_line shares its CU with the increment resp. the initialization, i.e. adds no node."""
     monkeypatch.setattr(loop_collapse, "DoAllInfo", _DoAll)
     monkeypatch.setattr(loop_collapse, "OptimizerOutputPattern", _OutputPattern)
 
@@ -71,6 +105,7 @@ def build_nest(
         after: Tuple[int, ...] = (),
         second_loop: bool = False,
         outer: str = "do_all",
+        statement_line: Optional[int] = None,
     ) -> Tuple[Experiment, List[int]]:
         graph = experiment.optimization_graph
         graph.add_node(0, data=FunctionRoot(0, experiment, NodeID("1:0"), "main"))
@@ -86,6 +121,10 @@ def build_nest(
         add_child_edge(graph, OUTER, path[0])
         for source, target in zip(path, path[1:]):
             add_successor_edge(graph, source, target)
+        pet: Any = experiment.detection_result.pet
+        pet.node_at = _get_pet_nodes(second_loop, before, after, statement_line).__getitem__
+        for child in pet.node_at("1:1").children:
+            pet.g.add_edge("1:1", child, data=Dependency(EdgeType.CHILD))
         add_child_edge(graph, INNER, 30)
         add_child_edge(graph, SECOND_INNER, 31)
         options = [add_option(experiment, "1:1", outer)] + [add_option(experiment, "1:2", kind) for kind in inner]
@@ -156,7 +195,8 @@ def test_the_collapsed_loop_is_registered_as_a_pattern(build_nest: BuildNest) ->
 def test_the_clauses_are_those_of_the_outer_loop(
     build_nest: BuildNest, experiment: Experiment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clauses = {clause: [clause + " of the outer loop"] for clause in CLAUSES}
+    clauses = {clause: [clause + " of the outer loop"] for clause in CLAUSES if clause != "reduction"}
+    clauses["reduction"] = []
     collapse_loops = loop_collapse.collapse_loops
 
     def collapse(collapsed_experiment: Experiment) -> Any:
@@ -179,36 +219,15 @@ def test_the_clauses_are_those_of_the_outer_loop(
 
 @pytest.mark.parametrize(
     "nest",
-    [{"inner": ()}, {"outer": "reduction"}, {"second_loop": True}, {"before": (5, 5, 5)}],
-    ids=["inner loop is no do-all", "outer loop is a reduction", "two inner loops", "code before the inner loop"],
+    [{"inner": ()}, {"outer": "reduction"}, {"second_loop": True}, {"before": (5, 5, 5)}]
+    + [{"after": (5, 5, 5)}, {"statement_line": 2}, {"statement_line": 8}]
+    + [{"inner": ("reduction",)}, {"inner": ("do_all", "reduction")}, {"inner": ("reduction", "do_all")}],
+    ids=["inner loop is no do-all", "outer loop is a reduction", "two inner loops", "code before the inner loop"]
+    + ["code after the inner loop", "one statement before the inner loop", "one statement after the inner loop"]
+    + ["inner loop is a reduction", "inner loop is both", "inner loop is both, reduction first"],
 )
 def test_other_nests_are_not_collapsed(build_nest: BuildNest, nest: Any) -> None:
     experiment, _ = build_nest(**nest)
 
     assert _get_collapsed(experiment) == []
     assert experiment.detection_result.patterns.do_all == []
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="the check for perfect nesting follows the predecessors of the inner loop only. The pragma is invalid: "
-    "nothing may stand between the loops",
-)
-def test_a_nest_with_code_after_the_inner_loop_is_not_collapsed(build_nest: BuildNest) -> None:
-    """for (i) { for (j) a[i][j] = i + j; c[i] = 2 * i; }"""
-    experiment, _ = build_nest(after=(5, 5, 5))
-
-    assert _get_collapsed(experiment) == []
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="only the outer loop has to be a do-all, and the clauses are taken from it: the reduction clause gets lost. "
-    "If this is fixed by merging the clauses instead, change the test",
-)
-def test_an_inner_reduction_is_not_collapsed(build_nest: BuildNest) -> None:
-    experiment, _ = build_nest(inner=("reduction",))
-
-    assert _get_collapsed(experiment) == []

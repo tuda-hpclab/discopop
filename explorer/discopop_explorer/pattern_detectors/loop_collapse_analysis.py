@@ -161,7 +161,7 @@ def __get_cleanly_nested_chain(
     current_loop_node_id = outermost_loop_node_id
 
     while True:
-        inner_loop = __get_cleanly_nested_child_loop(pet, current_loop_node_id)
+        inner_loop = get_cleanly_nested_child_loop(pet, current_loop_node_id)
         if inner_loop is None:
             break
         # the child relation is supposed to form a tree, but do not rely on it for termination
@@ -178,7 +178,7 @@ def __get_cleanly_nested_chain(
     return chain
 
 
-def __get_cleanly_nested_child_loop(pet: PEGraphX, loop_node_id: NodeID) -> Optional[LoopNode]:
+def get_cleanly_nested_child_loop(pet: PEGraphX, loop_node_id: NodeID) -> Optional[LoopNode]:
     """Returns the single loop perfectly nested inside the given loop, or None if the given loop
     does not perfectly enclose exactly one loop.
 
