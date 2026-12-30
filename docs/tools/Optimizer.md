@@ -10,7 +10,7 @@ nav_order: 12
 `discopop_optimizer`
 
 {: .note }
-The optimizer is experimental. It is not part of the [GUI](GUI.md) or [MCP server](MCP_server.md) pipeline; both use the [autotuner](Autotuner.md) to select suggestions.
+The optimizer is experimental. The [GUI](GUI.md#autotuning) uses it for the prediction in the stage *Autotuning*; the [MCP server](MCP_server.md) does not use it.
 <!-- Known on example/example.cpp: the GPU patches (-s) do not compile, as they map the loop variable before it is declared -->
 
 ## Purpose
