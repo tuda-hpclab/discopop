@@ -202,7 +202,17 @@ def read_measurements(dot_dp: str) -> Dict[str, SelectionMeasurement]:
 
 
 def store_measurement(dot_dp: str, measurement: SelectionMeasurement) -> None:
-    measurements = {**read_measurements(dot_dp), measurement.configuration: measurement}
+    """Replaces the one of the same configuration."""
+    _write_measurements(dot_dp, {**read_measurements(dot_dp), measurement.configuration: measurement})
+
+
+def discard_measurement(dot_dp: str, configuration: str) -> None:
+    measurements = read_measurements(dot_dp)
+    if measurements.pop(configuration, None) is not None:
+        _write_measurements(dot_dp, measurements)
+
+
+def _write_measurements(dot_dp: str, measurements: Dict[str, SelectionMeasurement]) -> None:
     entries: List[Dict[str, Any]] = [asdict(m) for m in measurements.values()]
     write_json_atomically(_measurements_path(dot_dp), entries)
 

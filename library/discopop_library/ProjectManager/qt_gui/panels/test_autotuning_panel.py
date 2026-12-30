@@ -957,6 +957,30 @@ def test_the_other_inputs_are_measured_on_request(fixture: Fixture, qtbot: QtBot
     assert fixture.panel.header.chip.text() == "Selection measured: 2.00x, 0.91x"
 
 
+def test_the_measurements_of_all_configurations_are_kept(fixture: Fixture, qtbot: QtBot) -> None:
+    """Until the next prediction. A configuration which can not be measured any more loses its measurement."""
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+    section = fixture.panel.optimizer_section
+
+    def measure(configuration: str, script: str) -> List[str]:
+        fixture.panel.project_state.current_config = configuration
+        with mock.patch.object(autotuning_panel, "autotuner_command", lambda *_: program(script)):
+            section.measure_button.click()
+            qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
+        return [measurement.configuration for measurement in section.measurements]
+
+    find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
+    events = [
+        '@@AT_PROGRESS {"event": "measurement", "suggestions": [%s], "runtime": %s, "return_code": 0, "valid": true, '
+        '"tsan": true}' % values
+        for values in (("", 10.0), ("3", 4.0))
+    ]
+    assert measure("small", "\n".join(f"print({event!r})" for event in events)) == ["small", "tiny"]
+    assert measure("small", "raise SystemExit(1)") == ["tiny"]
+    assert find(fixture, qtbot, [rated(3, False, -0.2)], {}) == [] and not section.measurements
+
+
 def test_the_progress_is_shown_while_the_optimizer_runs(fixture: Fixture, qtbot: QtBot) -> None:
     add_patches(fixture, "3")
     add_hotspots(fixture, "tiny")

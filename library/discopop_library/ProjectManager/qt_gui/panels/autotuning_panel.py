@@ -972,8 +972,6 @@ class AutotuningPanel(Panel):
             return
         dot_dp = self.arguments.dot_dp
         others = section.other_configurations(request.configuration)
-        optimizer_selection.discard_measurements(dot_dp)
-        section.refresh(self.project_state.current_config)
         # the chosen one last: the charts of the search show the last run
         self._selection_run = _SelectionRun(
             request, [*others, request.configuration], PreviousResults(dot_dp), section.selection.suggestions
@@ -992,6 +990,7 @@ class AutotuningPanel(Panel):
         if cancelled:
             self._end_measurement("", stopped=True)
         elif measurement is None:
+            optimizer_selection.discard_measurement(self.arguments.dot_dp, run.measuring)
             self._end_measurement(
                 "The configuration " + run.measuring + " was not measured: the sequential program does not compile or "
                 "run, or the patches were refused. The output below tells the reason."

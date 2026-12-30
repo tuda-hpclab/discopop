@@ -42,6 +42,8 @@ def test_measurements_are_kept_per_configuration_until_the_next_prediction(tmp_p
     for measurement in (measured("a", 2.0, 1.0), measured("b", 2.0, 1.5), measured("a", 2.0, 0.5)):
         service.store_measurement(dot_dp, measurement)
     assert service.read_measurements(dot_dp) == {"a": measured("a", 2.0, 0.5), "b": measured("b", 2.0, 1.5)}
+    service.discard_measurement(dot_dp, "a")
+    assert service.read_measurements(dot_dp) == {"b": measured("b", 2.0, 1.5)}
     service.discard_selection(dot_dp)
     assert service.read_measurements(dot_dp) == {}
 
