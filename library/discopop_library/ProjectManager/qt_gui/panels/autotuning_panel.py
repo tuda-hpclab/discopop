@@ -39,6 +39,7 @@ from discopop_library.ProjectManager.configurations.repetitions import (
 )
 from discopop_library.EmpiricalAutotuning.output.progress import PROGRESS_PREFIX
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
+from discopop_library.discopop_optimizer.classes.system.system_store import SystemStoreError
 from discopop_library.discopop_optimizer.utilities.progress import PROGRESS_PREFIX as OPTIMIZER_PREFIX
 from discopop_library.ProjectManager.plots import autotuning_chart, mode_style
 from discopop_library.ProjectManager.plots.autotuning_chart import ProgressModel
@@ -50,6 +51,7 @@ from discopop_library.ProjectManager.qt_gui.cluster_connection import log_in
 from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter, start_work
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_AUTOTUNING, TAB_PATTERN_DETECTION, TAB_PROFILING
+from discopop_library.ProjectManager.qt_gui.measurement_review import measure_and_review
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
 from discopop_library.ProjectManager.qt_gui.execution_section import CLUSTER, ExecutionSection
 from discopop_library.ProjectManager.qt_gui.stage_graph_view import StageGraphView
@@ -65,7 +67,7 @@ from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_browser import open_suggestion_browser
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
 from discopop_library.ProjectManager.qt_gui.system_setup import SystemSetupDialog, open_system_setup
-from discopop_library.ProjectManager.services import cluster_access, optimizer_selection
+from discopop_library.ProjectManager.services import cluster_access, computer_measurement, optimizer_selection
 from discopop_library.ProjectManager.services.autotuner_results import (
     PreviousResults,
     autotuner_results_exist,
@@ -74,6 +76,7 @@ from discopop_library.ProjectManager.services.autotuner_results import (
 )
 from discopop_library.ProjectManager.services.commands import autotuner_command, optimizer_command
 from discopop_library.ProjectManager.services.optimizer_selection import SelectionMeasurement
+from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
 from discopop_library.ProjectManager.services.configurations import list_configurations
 from discopop_library.ProjectManager.services.jobs import (
     CancelPolicy,
@@ -85,6 +88,7 @@ from discopop_library.ProjectManager.services.jobs import (
     JobSpec,
     WorkEvent,
     WorkFinished,
+    WorkRunner,
 )
 from discopop_library.ProjectManager.services.patches import sort_suggestion_ids
 from discopop_library.ProjectManager.services.project_state import (
@@ -240,6 +244,7 @@ class AutotuningPanel(Panel):
         self._apply_selection = apply_selection
         self._selection_run: Optional[_SelectionRun] = None
         self._predicting = False
+        self._measurement: Optional[WorkRunner] = None  # of this computer
         self.running = False
         # a run on a cluster is about to start: login, first transfer
         self._preparing = False
@@ -1055,7 +1060,36 @@ class AutotuningPanel(Panel):
         self.console.append_text(f"Predicting the most beneficial selection for {threads} threads...\n")
         if remote:
             self.console.append_text("The prediction assumes this computer, the measurement uses the cluster.\n")
-        self._start_job(JobSpec(command, dot_dp, CancelPolicy.SIGTERM_GROUP, env, new_session=True))
+        spec = JobSpec(command, dot_dp, CancelPolicy.SIGTERM_GROUP, env, new_session=True)
+        if computer_measurement.is_needed(dot_dp, threads):
+            self._measure_computer(threads, lambda: self._start_job(spec))
+        else:
+            self._start_job(spec)
+
+    def _measure_computer(self, threads: int, then: Callable[[], None]) -> None:
+        """Before the first prediction on this computer; the user has to accept or decline the formulas."""
+
+        def end(measurement: Optional[ComputerMeasurement], decision: Optional[Decision], error: str) -> None:
+            self._measurement = None
+            if decision is not None:
+                try:
+                    decision.store(self.arguments.dot_dp, threads)
+                except (SystemStoreError, OSError) as store_error:
+                    error = str(store_error)
+            elif not error and (measurement is None or measurement.loop_models is not None):
+                # stopped, or closed without a decision: the next prediction asks again
+                self.console.append_text("The prediction was not started, as the measurement was not accepted.\n")
+                self._end_prediction(None, True)
+                return
+            problem = error or (measurement.problem if measurement is not None else "")
+            if problem:  # the optimizer copes with it
+                self.console.append_text(f"No formulas for the overhead of parallel loops: {problem}\n")
+            self.optimizer_section.waiting_page.start()
+            then()
+
+        self.console.append_text("Measuring how parallel loops scale on this computer, once for all projects...\n")
+        self.optimizer_section.waiting_page.show_measurement()
+        self._measurement = measure_and_review(self, threads, self.optimizer_section.load_system(), end)
 
     def _end_prediction(self, returncode: Optional[int], cancelled: bool) -> None:
         """``returncode``: None if the optimizer could not be started."""
@@ -1402,6 +1436,8 @@ class AutotuningPanel(Panel):
     def stop(self) -> None:
         if self._job is not None:
             self._job.cancel()
+        if self._measurement is not None:
+            self._measurement.cancel()  # ends with the benchmark, which takes some seconds
         tuning = not self._predicting and self._selection_run is None
         for button in (self.find_button, self.optimizer_section.measure_button, self.run_button):
             button.set_stopping()  # only the running one

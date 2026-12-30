@@ -10,16 +10,21 @@
 Everything is a draft (``services/system_setup.py``) until it is saved, for the user or for the project."""
 
 import math
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional
 
 import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QLineEdit, QRadioButton, QScrollArea, QVBoxLayout, QWidget
 
 from discopop_library.ProjectManager.qt_gui import dialogs, widgets
-from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
+from discopop_library.ProjectManager.qt_gui.measurement_review import (
+    MEASURE,
+    MEASURE_TIP,
+    MEASURING,
+    measure_and_review,
+)
 from discopop_library.ProjectManager.qt_gui.system_diagram import SystemDiagram
-from discopop_library.ProjectManager.services.jobs import WorkContext, WorkEvent, WorkFinished
+from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
 from discopop_library.ProjectManager.services.system_setup import (
     CONNECTION_FIELDS,
     GPU_FIELDS,
@@ -32,8 +37,6 @@ from discopop_library.ProjectManager.services.system_setup import (
 )
 
 _TITLE = "Set Up System"
-MEASURE = "Measure This Computer"
-MEASURING = "Measuring…"
 GPU_NOTE = (
     "The prediction selects suggestions for the CPU only at the moment: the estimates for a GPU are just listed in its "
     "output. The values of a GPU are not measured."
@@ -59,19 +62,6 @@ def _parse(text: str) -> float:
         return float(text)
     except ValueError:
         return math.nan
-
-
-def measure_computer(threads: int) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], str]:
-    """The values for the number of threads, the formulas for the overhead of parallel loops and, if there are none,
-    the reason."""
-    # imported when needed: the start of the GUI does not have to wait for it
-    from discopop_library.discopop_optimizer.classes.system import calibration
-
-    values = calibration.get_host_values(calibration.measure(threads))
-    try:
-        return values, calibration.measure_loop_models(), ""
-    except calibration.CalibrationFailure as failure:
-        return values, None, str(failure)
 
 
 class SystemSetupDialog(QDialog):
@@ -112,7 +102,7 @@ class SystemSetupDialog(QDialog):
         self.formulas_label = widgets.caption_label("")
         self.formulas_label.setWordWrap(True)
         self.measure_button = widgets.create_button(MEASURE, self._start_measurement)
-        self.measure_button.setToolTip("Takes about 10 seconds. Other programs should not run meanwhile.")
+        self.measure_button.setToolTip(MEASURE_TIP)
         self.host_card = widgets.FormSection("Host CPU")
         self.host_card.add_row("Threads:", self.threads_label, "Follows the Threads setting of the measurement.")
         self._add_fields(self.host_card, HOST_FIELDS)
@@ -273,21 +263,17 @@ class SystemSetupDialog(QDialog):
         # the drafts of both scopes describe this computer, the one selected now gets the values
         draft = self.setup.draft
 
-        def show(event: WorkEvent) -> None:
-            if not isinstance(event, WorkFinished):
-                return
+        def end(measurement: Optional[ComputerMeasurement], decision: Optional[Decision], error: str) -> None:
             self._measuring = False
-            if event.error is None:
-                values, loop_models, self._no_models = event.result
-                draft.set_measured(values, loop_models)
+            if measurement is not None and measurement.loop_models is None:
+                decision, self._no_models = Decision(measurement.values), measurement.problem
+            if decision is not None:
+                draft.apply(decision)
             self.select(self.device)
-            if event.error is not None:
-                dialogs.show_error(self, _TITLE, "This computer could not be measured: " + event.error)
+            if error:
+                dialogs.show_error(self, _TITLE, "This computer could not be measured: " + error)
 
-        def work(_context: WorkContext) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], str]:
-            return measure_computer(draft.threads)
-
-        start_work(self, work, show)
+        measure_and_review(self, draft.threads, draft.system, end)
 
     def _save(self) -> None:
         try:

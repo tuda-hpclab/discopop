@@ -39,6 +39,9 @@ from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services import cluster_access
 from discopop_library.ProjectManager.services.jobs import CancelPolicy
 from discopop_library.ProjectManager.services.requests import AutotunerRequest
+from discopop_library.ProjectManager.qt_gui.measurement_review import MeasurementReview
+from discopop_library.ProjectManager.services import computer_measurement
+from discopop_library.ProjectManager.services.test_computer_measurement import make_measurement
 from discopop_library.ProjectManager.services.test_cost_tree import make_data
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
@@ -1135,6 +1138,51 @@ def test_the_cost_functions_belong_to_the_prediction(fixture: Fixture, qtbot: Qt
     find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
     qtbot.waitUntil(lambda: section.findChild(CostTreeWindow) is None)
     assert not cost_tree.exists()
+
+
+@pytest.mark.parametrize("answer", ["accept", "decline", "close", "stop", "failure"])
+def test_the_first_prediction_measures_this_computer(
+    fixture: Fixture, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """It waits until the user accepted or declined the formulas."""
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+    panel, section, dot_dp = fixture.panel, fixture.panel.optimizer_section, str(fixture.dot_dp)
+    go_on = threading.Event()
+
+    def measure(threads: int) -> computer_measurement.ComputerMeasurement:
+        go_on.wait(10)
+        if answer == "failure":
+            raise RuntimeError("no compiler")
+        return make_measurement(threads)
+
+    monkeypatch.setattr(computer_measurement, "is_needed", lambda _dot_dp, _threads: True)
+    monkeypatch.setattr(computer_measurement, "measure", measure)
+    selection = json.dumps({"loops": [rated(3)], "not_considered": []})
+    optimizer = program(
+        "import os\nos.makedirs('optimizer', exist_ok=True)\n"
+        f"open('optimizer/selection.json', 'w').write({selection!r})"
+    )
+    monkeypatch.setattr(autotuning_panel, "optimizer_command", lambda: optimizer)
+    panel.find_button.click()
+    assert panel.running and "Measure this computer" in section.waiting_page.phases.text()
+    if answer == "stop":
+        panel.find_button.click()
+    go_on.set()
+    if answer in ("accept", "decline", "close"):
+        qtbot.waitUntil(lambda: bool(panel.findChildren(MeasurementReview)))
+        [review] = panel.findChildren(MeasurementReview)
+        assert panel.running and system_store.load_system(dot_dp) is None
+        {"accept": review.accept_button.click, "decline": review.decline_button.click}.get(answer, review.close)()
+    qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+
+    assert (section.selection is not None) == (answer not in ("close", "stop"))
+    system = system_store.load_system(dot_dp)
+    if answer in ("accept", "decline"):
+        assert system is not None and bool(system["parallel_loop_models"]["models"]) == (answer == "accept")
+    else:
+        assert system is None
+    assert ("no compiler" in panel.console.toPlainText()) == (answer == "failure")
 
 
 def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:

@@ -13,6 +13,7 @@ the jobs and places the charts and the table.
 """
 
 import os
+from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
 
 from PySide6.QtCore import Qt
@@ -32,9 +33,11 @@ from PySide6.QtWidgets import (
 from discopop_library.ProjectManager.plots import selection_chart
 from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
 from discopop_library.ProjectManager.qt_gui.cost_tree_window import CostTreeWindow
+from discopop_library.ProjectManager.qt_gui.measurement_review import measure_and_review
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
 from discopop_library.ProjectManager.services import optimizer_selection as service
 from discopop_library.ProjectManager.services.autotuner_results import SearchResult, read_search_result
+from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
 from discopop_library.ProjectManager.services.cost_tree import cost_tree_path, read_cost_tree
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
 from discopop_library.discopop_optimizer.classes.system import system_store
@@ -136,6 +139,9 @@ class _WaitingPage(QWidget):
             selection_chart.render_history(self.chart.figure, self.steps)
             self.chart.redraw(_LOOPS_WIDTH_PX, _HISTORY_HEIGHT_PX)
             self.stack.setCurrentIndex(1)
+
+    def show_measurement(self) -> None:
+        self.phases.setText("<b>▸ Measure this computer…</b> (once, about 10 seconds)")
 
     def _show_phase(self, current: str) -> None:
         texts = []
@@ -324,31 +330,35 @@ class OptimizerSection(QWidget):
                 self.cost_button.setEnabled(False)
                 self.cost_button.setToolTip(NO_COSTS)
                 return
-            system = self._load_system()
-            if system is not None and not tree.models:  # measured after the prediction
+            system = self.load_system()
+            if system is not None and system_store.LOOP_MODELS in system:  # can be newer than the prediction
                 tree.set_models(system_store.get_loop_models(system, tree.threads))
-            # the values entered by the user are not replaced
-            is_entered = system is not None and system_store.is_entered(system, tree.threads)
-            measure = None if is_entered else self._measure_loop_models
-            self._cost_window = CostTreeWindow(tree, measure, self._is_busy, self._on_measured, self)
+            self._cost_window = CostTreeWindow(tree, partial(self._measure, tree.threads), self._is_busy, self)
             self._cost_window.destroyed.connect(self._forget_cost_window)
         self._cost_window.show()
         self._cost_window.raise_()
 
-    def _load_system(self) -> Optional[system_store.System]:
+    def load_system(self) -> Optional[system_store.System]:
         try:
             return system_store.load_system(self._dot_dp)
         except system_store.SystemStoreError:
             return None  # reported by the system window and the next prediction
 
-    def _measure_loop_models(self) -> Dict[str, Any]:
-        """Runs in another thread."""
-        # imported when needed: the start of the GUI does not have to wait for it
-        from discopop_library.discopop_optimizer.classes.system.calibration import measure_loop_models
+    def _measure(self, threads: int, parent: QWidget, on_end: Callable[[Optional[Dict[str, Any]], str], None]) -> None:
+        def end(measurement: Optional[ComputerMeasurement], decision: Optional[Decision], error: str) -> None:
+            if decision is None:
+                on_end(None, error or (measurement.problem if measurement is not None else ""))
+                return
+            try:
+                decision.store(self._dot_dp, threads)
+            except (system_store.SystemStoreError, OSError) as store_error:
+                on_end(None, str(store_error))
+                return
+            system = self.load_system()
+            on_end(system_store.get_loop_models(system, threads) if system is not None else None, "")
+            self._on_measured()
 
-        loop_models = measure_loop_models()
-        system_store.store_loop_models(self._dot_dp, loop_models)
-        return dict(loop_models[system_store.MODELS])
+        measure_and_review(parent, threads, self.load_system(), end)
 
     def _forget_cost_window(self) -> None:
         self._cost_window = None

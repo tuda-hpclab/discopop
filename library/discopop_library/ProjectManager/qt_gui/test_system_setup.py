@@ -7,8 +7,9 @@
 # directory for details.
 
 import json
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional
 
 import pytest
 from PySide6.QtCore import Qt
@@ -17,10 +18,12 @@ from PySide6.QtWidgets import QLineEdit, QWidget
 from pytestqt.qtbot import QtBot
 
 from discopop_library.discopop_optimizer.classes.system import system_store as store
-from discopop_library.ProjectManager.qt_gui import system_setup
+from discopop_library.ProjectManager.qt_gui.measurement_review import MeasurementReview
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.system_setup import SystemSetupDialog, open_system_setup
-from discopop_library.ProjectManager.services.test_cost_tree import make_models
+from discopop_library.ProjectManager.services import computer_measurement
+from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement
+from discopop_library.ProjectManager.services.test_computer_measurement import make_measurement
 from discopop_library.ProjectManager.services.system_setup import PROJECT, SPEEDUP, TO_DEVICE, USER
 
 MEASURED = {"speedup": 3.5, "compute_init_delays[us]": {"doall": 9.0, "reduction": 8.0}, "compiler": "clang++-19"}
@@ -133,14 +136,16 @@ def test_this_computer_can_be_measured(
 ) -> None:
     calls: List[int] = []
 
-    def measure(threads: int) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], str]:
+    def measure(threads: int) -> ComputerMeasurement:
         calls.append(threads)
         if len(calls) > 2:
             raise RuntimeError("no OpenMP")
-        models = {"compiler": "clang++-19", "models": make_models()} if len(calls) == 2 else None
-        return {**MEASURED, "speedup": 7.0}, models, "" if models else "too few CPUs"
+        values = {**MEASURED, "speedup": 7.0}
+        if len(calls) == 1:
+            return ComputerMeasurement(threads, values, problem="too few CPUs")
+        return replace(make_measurement(threads), values=values)
 
-    monkeypatch.setattr(system_setup, "measure_computer", measure)
+    monkeypatch.setattr(computer_measurement, "measure", measure)
     window = windows.open(threads=8)
     assert window.origin_label.text().startswith("Not measured yet")
     windows.busy = True
@@ -158,10 +163,12 @@ def test_this_computer_can_be_measured(
     assert "uses the values above" in window.formulas_label.text() and "too few CPUs" in window.formulas_label.text()
 
     window.measure_button.click()
+    qtbot.waitUntil(lambda: bool(window.findChildren(MeasurementReview)))
+    window.findChildren(MeasurementReview)[0].accept_button.click()
     qtbot.waitUntil(window.measure_button.isEnabled)
     assert "uses the measured formulas" in window.formulas_label.text()
     window.save_button.click()
-    assert set(store.resolve(windows.dot_dp, 8)["devices"][0]["parallel_loop_models"]) == {"do_all"}
+    assert set(store.resolve(windows.dot_dp, 8)["devices"][0]["parallel_loop_models"]) == {"do_all", "reduction"}
     enter(window.edits[SPEEDUP], "6")
     assert "uses the values above" in window.formulas_label.text()
     enter(window.edits[SPEEDUP], "7")
@@ -172,7 +179,7 @@ def test_this_computer_can_be_measured(
 
 
 def test_a_window_closed_while_measuring(windows: Windows, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system_setup, "measure_computer", lambda _threads: (MEASURED, None, ""))
+    monkeypatch.setattr(computer_measurement, "measure", make_measurement)
     window = windows.open(threads=8)
     window.measure_button.click()
     window.close_button.click()

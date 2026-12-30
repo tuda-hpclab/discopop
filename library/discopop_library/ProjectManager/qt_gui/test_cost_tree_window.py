@@ -5,7 +5,7 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 from PySide6.QtCore import Qt
@@ -167,40 +167,26 @@ def test_the_threads_can_be_changed(qtbot: QtBot) -> None:
 
 def test_the_computer_can_be_measured(qtbot: QtBot, dialog_answers: DialogRecorder) -> None:
     """Without the formulas, only the threads of the prediction are known."""
-    results: List[Any] = [RuntimeError("no OpenMP"), make_models(2), make_models()]
-    busy, measured = [True], []
-
-    def measure() -> Dict[str, Any]:
-        result = results.pop(0)
-        if isinstance(result, Exception):
-            raise result
-        return dict(result)
-
-    window = CostTreeWindow(CostTree(make_data()), measure, lambda: busy[0], lambda: measured.append(True))
+    busy = [True]
+    ends: List[Callable[[Optional[Dict[str, Any]], str], None]] = []
+    window = CostTreeWindow(CostTree(make_data()), lambda _parent, end: ends.append(end), lambda: busy[0])
     qtbot.addWidget(window)
-    assert _get_plot(window)[PARALLEL][0] in ([4], [])
-    assert (
-        window.threads_row.isHidden()
-        and "only measured for 4 threads" in window.scaling_label.text()
-        and not window.measure_button.isHidden()
-    )
+    button = window.measure_button
+    assert _get_plot(window)[PARALLEL][0] == [4]
+    assert window.threads_row.isHidden() and "simple values" in window.scaling_label.text() and not button.isHidden()
 
-    window.measure_button.click()
-    assert len(results) == 3 and "Wait until" in dialog_answers.messages("show_error")[-1]
+    button.click()
+    assert ends == [] and "Wait until" in dialog_answers.messages("show_error")[-1]
     busy[0] = False
-    for message in ("no OpenMP", "more than there are CPUs"):
-        window.measure_button.click()
-        assert not window.measure_button.isEnabled()
-        qtbot.waitUntil(window.measure_button.isEnabled)
-        assert message in dialog_answers.messages("show_error")[-1]
-    window.measure_button.click()
-    qtbot.waitUntil(window.measure_button.isHidden)
-    assert len(_get_plot(window)[PARALLEL][0]) == 8 and len(measured) == 2
-    assert "(threads)" in window.formula_label.text()
+    button.click()
+    assert not button.isEnabled()
+    ends.pop()(None, "no OpenMP")
+    assert button.isEnabled() and dialog_answers.messages("show_error")[-1] == "no OpenMP"
 
-
-def test_values_entered_by_hand_are_not_measured(window: CostTreeWindow) -> None:
-    assert window.measure_button.isHidden() and "entered by hand" in window.scaling_label.text()
+    for models, count in ((make_models(), 8), (None, 8), ({}, 1)):  # accepted, kept, declined
+        button.click()
+        ends.pop()(models, "")
+        assert len(_get_plot(window)[PARALLEL][0]) == count and not button.isHidden()
 
 
 def test_a_loop_with_few_iterations(window: CostTreeWindow) -> None:

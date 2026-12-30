@@ -324,8 +324,10 @@ def test_the_real_formulas(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.skip(str(error))
     monkeypatch.setattr(calibration, "_get_cpu_count", lambda: 5)
 
-    models = calibration.measure_loop_models()["models"]
+    result, points = calibration.measure_loop_models()
 
+    models = result["models"]
+    assert {kind: max(point.threads for point in values) for kind, values in points.items()} == dict.fromkeys(models, 5)
     assert set(models) == {"do_all", "reduction"}
     for model in map(ParallelLoopModel.from_json, models.values()):
         assert model.max_threads == 5 and model.time_per_workload > 0

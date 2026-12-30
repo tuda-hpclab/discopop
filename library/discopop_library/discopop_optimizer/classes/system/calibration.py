@@ -13,16 +13,21 @@ which also describe how the overhead depends on the size of a loop and on the th
 
 import json
 import os
+import statistics
 import subprocess
 import sys
 import tempfile
 import warnings
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
+from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import LoopPoint
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.discopop_optimizer.classes.system.system_utils import generate_default_system_configuration
+
+_MIN_CPUS = 5  # Extra-P needs this many numbers of threads
+_TESTS = {"do_all": "DOALL", "reduction": "FOR"}  # of the microbenchmarks
 
 
 class CalibrationFailure(Exception):
@@ -72,12 +77,7 @@ def _prepare_stored_system(path: str, calibrate: Optional[bool]) -> None:
     default = _get_cpu_count() if system is None else int(system_store.get_host(system)["threads"])
     threads = _get_default_threads(default)
     is_known = system is not None and str(threads) in system[system_store.HOST_VALUES]
-    # 5: Extra-P needs this many numbers of threads
-    needs_models = (
-        (system is None or not (system_store.LOOP_MODELS in system or system_store.is_entered(system, threads)))
-        and _get_cpu_count() >= 5
-        and calibrate is not False
-    )
+    needs_models = calibrate is not False and needs_loop_models(dot_dp, threads)
     if calibrate or (calibrate is None and not is_known):
         try:
             system_store.store_host_values(dot_dp, threads, get_host_values(measure(threads)))
@@ -85,14 +85,31 @@ def _prepare_stored_system(path: str, calibrate: Optional[bool]) -> None:
             if calibrate:
                 raise
             warnings.warn(f"The default start-up delays are used, as this machine could not be measured: {failure}")
-    if needs_models or (calibrate and _get_cpu_count() >= 5):
+    if needs_models or (calibrate and _get_cpu_count() >= _MIN_CPUS):
         try:
-            system_store.store_loop_models(dot_dp, measure_loop_models())
+            system_store.store_loop_models(dot_dp, measure_loop_models()[0])
         except CalibrationFailure as failure:
             warnings.warn(f"The measured speedup and delays are used, as there are no formulas: {failure}")
     scope = system_store.load_project_settings(dot_dp).scope
     print(f"System: settings of the {scope} for {threads} thread(s)")
     system_store.write_used_configuration(path, system_store.resolve(dot_dp, threads))
+
+
+def needs_loop_models(dot_dp: str, threads: int) -> bool:
+    """Whether the system the project uses lacks the formulas. The GUI stores an empty set if they were declined. Raises
+    SystemStoreError."""
+    system = system_store.load_system(dot_dp)
+    if system is not None and (system_store.LOOP_MODELS in system or system_store.is_entered(system, threads)):
+        return False
+    return _get_cpu_count() >= _MIN_CPUS
+
+
+def can_measure_loop_models() -> bool:
+    try:
+        import discopop_microbenchmark as microbench
+    except ImportError:
+        return False
+    return hasattr(microbench, "measure_scaling")
 
 
 def get_host_values(measured: Dict[str, Any]) -> Dict[str, Any]:
@@ -142,9 +159,9 @@ def measure(threads: int) -> Dict[str, Any]:
     return {"delays": delays, "speedup": round(result.speedup, 2), "compiler": result.compiler}
 
 
-def measure_loop_models() -> Dict[str, Any]:
+def measure_loop_models() -> Tuple[Dict[str, Any], Dict[str, List[LoopPoint]]]:
     """The formulas for the overhead of parallel loops with up to as many threads as there are CPUs, as they are stored
-    in a system. Raises CalibrationFailure."""
+    in a system, and the medians of the measured values by the type of the loops. Raises CalibrationFailure."""
     try:
         import discopop_microbenchmark as microbench
     except ImportError as error:
@@ -168,7 +185,20 @@ def measure_loop_models() -> Dict[str, Any]:
     if result.returncode != 0:
         raise CalibrationFailure("Extra-P found no formulas: " + result.stderr.strip()[-500:])
     models = json.loads(result.stdout.splitlines()[-1])
-    return {system_store.COMPILER: measurements["compiler"], system_store.MODELS: models}
+    points = {kind: _get_points(measurements["measurements"][name]) for kind, name in _TESTS.items()}
+    return {system_store.COMPILER: measurements["compiler"], system_store.MODELS: models}, points
+
+
+def _get_points(metrics: Dict[str, Any]) -> List[LoopPoint]:
+    def get(metric: str) -> Dict[Tuple[int, int, int], float]:
+        return {
+            (int(threads), int(workload), int(iterations)): statistics.median(entry["values"])
+            for entry in metrics[metric]
+            for threads, workload, iterations in [entry["point"]]
+        }
+
+    sequential, overhead = get("Reference time in us"), get("Overhead time in us")
+    return [LoopPoint(*point, sequential[point], time) for point, time in overhead.items()]
 
 
 def _apply(configuration: Dict[str, Any], host: Dict[str, Any], values: Dict[str, Any]) -> None:

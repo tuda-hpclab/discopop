@@ -39,9 +39,8 @@ from PySide6.QtWidgets import (
 from discopop_library.ProjectManager.plots import cost_chart
 from discopop_library.ProjectManager.plots.cost_chart import format_time
 from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, widgets
-from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
+from discopop_library.ProjectManager.qt_gui.measurement_review import MEASURE, MEASURE_TIP, MEASURING
 from discopop_library.ProjectManager.services.cost_tree import CostRow, CostTree, Values
-from discopop_library.ProjectManager.services.jobs import WorkContext, WorkEvent, WorkFinished
 
 EXPLANATION = (
     "Estimated from the instructions of the profiled run. Change the iterations or the suggestion of a loop to see the "
@@ -53,14 +52,10 @@ SCALING_NOTE = (
     "The selection is the one for {threads} threads."
 )
 EXTRAPOLATED = " This computer was measured with up to {measured} threads."
-NO_SCALING = "This computer was only measured for {threads} threads, so it is not known how the program scales."
-VALUES_ENTERED = (
-    "The values of this computer for {threads} threads were entered by hand (Set Up System), so it is not known how "
-    "the program scales."
+NO_SCALING = (
+    "Only the simple values of this computer for {threads} threads are used, so it is not known how the program "
+    "scales. Measure this computer and accept the result to see it."
 )
-MEASURE = "Measure This Computer"
-MEASURING = "Measuring…"
-MEASURE_TIP = "Takes about 10 seconds, once for all projects. Other programs should not run meanwhile."
 SEQUENTIAL = "Sequential"
 PARALLEL = "With suggestions"
 OTHER_CODE = "other code"
@@ -87,20 +82,22 @@ def _get_share_color(share: float) -> QColor:
     return QColor.fromHsv(round(hue), 200, 220, 110)
 
 
+# Measures this computer in the background, the parent of the windows is given. The function gets the formulas to be
+# used from now on, None if they stay the same, and the error.
+Measure = Callable[[QWidget, Callable[[Optional[Dict[str, Any]], str], None]], object]
+
+
 class CostTreeWindow(QDialog):
     """Non-modal, deleted when closed. Nothing is saved."""
 
     def __init__(
         self,
         tree: CostTree,
-        measure: Optional[Callable[[], Dict[str, Any]]] = None,
+        measure: Optional[Measure] = None,
         is_busy: Callable[[], bool] = lambda: False,
-        on_measured: Callable[[], object] = lambda: None,
         parent: Optional[QWidget] = None,
     ) -> None:
-        """``measure`` measures how parallel loops scale on this computer, stores and returns the models of the loops;
-        it runs in another thread. None: the values were entered by hand and shall be kept. ``is_busy``: whether
-        something runs whose measurements this would disturb."""
+        """``is_busy``: whether something runs whose measurements a measurement of this computer would disturb."""
         super().__init__(parent)
         self.setWindowTitle("Cost Functions")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -115,12 +112,13 @@ class CostTreeWindow(QDialog):
         self.loop = tree.get_most_important_loop(tree.selection)
         self._measure = measure
         self._is_busy = is_busy
-        self._on_measured = on_measured
         self._versions: List[Values] = []
 
         explanation = widgets.caption_label(EXPLANATION)
         explanation.setWordWrap(True)
         self.summary = widgets.heading_label("")
+        self.measure_button = widgets.create_button(MEASURE, self._start_measurement, tooltip=MEASURE_TIP)
+        self.measure_button.setVisible(measure is not None)
         self.reset_options_button = widgets.create_button(
             "Reset Suggestions",
             self.reset_options,
@@ -175,7 +173,9 @@ class CostTreeWindow(QDialog):
         ]:
             button.setAutoDefault(False)  # Enter searches
         layout = QVBoxLayout(self)
-        layout.addLayout(widgets.hbox(self.summary, None, self.reset_options_button, self.reset_button))
+        layout.addLayout(
+            widgets.hbox(self.summary, None, self.measure_button, self.reset_options_button, self.reset_button)
+        )
         layout.addWidget(explanation)
         layout.addWidget(self.banner)
         layout.addWidget(splitter, 1)
@@ -197,7 +197,6 @@ class CostTreeWindow(QDialog):
         self.plot_side = QWidget()
         self.scaling_label = widgets.caption_label("")
         self.scaling_label.setWordWrap(True)
-        self.measure_button = widgets.create_button(MEASURE, self._start_measurement, tooltip=MEASURE_TIP)
         self.threads_slider = QSlider(Qt.Orientation.Horizontal)
         self.threads_slider.setRange(0, _SLIDER_STEPS)
         self.threads_slider.setPageStep(_SLIDER_STEPS // 20)
@@ -219,9 +218,7 @@ class CostTreeWindow(QDialog):
         self.threads_row = QWidget()
         self.threads_row.setToolTip("Of the times in the tree and the marked point of the plot")
         self.threads_row.setLayout(threads_row)
-        layout = widgets.vbox(
-            self.canvas_widget, self.threads_row, self.scaling_label, widgets.hbox(self.measure_button, None)
-        )
+        layout = widgets.vbox(self.canvas_widget, self.threads_row, self.scaling_label)
         layout.setStretch(0, 1)
         self.plot_side.setLayout(layout)
         return self.plot_side
@@ -619,11 +616,10 @@ class CostTreeWindow(QDialog):
             maximum or tree.threads,
         )
         chart_embedding.redraw(self.canvas)
-        text = SCALING_NOTE if maximum else VALUES_ENTERED if self._measure is None else NO_SCALING
+        text = SCALING_NOTE if maximum else NO_SCALING
         if maximum is not None and self.threads > maximum:
             text += EXTRAPOLATED
         self.scaling_label.setText(text.format(threads=tree.threads, measured=maximum))
-        self.measure_button.setVisible(maximum is None and self._measure is not None)
 
     def _show_threads(self, measured: Optional[int]) -> None:
         """Without formulas, only the threads of the prediction are known."""
@@ -651,35 +647,23 @@ class CostTreeWindow(QDialog):
             self._refresh()
 
     def _start_measurement(self) -> None:
-        measure = self._measure
-        if measure is None:
-            return
         if self._is_busy():
             dialogs.show_error(self, MEASURE, "Wait until the running prediction, measurement or search has ended.")
             return
         self.measure_button.setEnabled(False)
         self.measure_button.setText(MEASURING)
 
-        def show(event: WorkEvent) -> None:
-            if not isinstance(event, WorkFinished):
-                return
+        def end(models: Optional[Dict[str, Any]], error: str) -> None:
             self.measure_button.setEnabled(True)
             self.measure_button.setText(MEASURE)
-            if event.error is not None:
-                dialogs.show_error(self, MEASURE, "This computer could not be measured: " + event.error)
-                return
-            self.cost_tree.set_models(event.result)
-            self._refresh()
-            self._on_measured()
-            if self.cost_tree.max_threads is None:
-                dialogs.show_error(
-                    self, MEASURE, f"The prediction uses {self.cost_tree.threads} threads, more than there are CPUs."
-                )
+            if error:
+                dialogs.show_error(self, MEASURE, error)
+            if models is not None:
+                self.cost_tree.set_models(models)
+                self._refresh()
 
-        def work(_context: WorkContext) -> Dict[str, Any]:
-            return measure()
-
-        start_work(self, work, show)
+        assert self._measure is not None
+        self._measure(self, end)
 
     # --- the search ---------------------------------------------------------------------------------------------------
 

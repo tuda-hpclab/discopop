@@ -15,6 +15,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from discopop_library.ProjectManager.services.computer_measurement import Decision
 from discopop_library.discopop_optimizer.classes.system import system_store as store
 from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system.system_store import PROJECT, USER, SystemStoreError
@@ -137,11 +138,12 @@ class SystemDraft:
             target = self.get_device(device_id)
         _set(target, field, value)
 
-    def set_measured(self, values: Dict[str, Any], loop_models: Optional[Dict[str, Any]]) -> None:
-        """``values``: as in ``host_values``; ``loop_models``: as in ``parallel_loop_models``, if they were measured."""
-        self.system[store.HOST_VALUES][str(self.threads)] = values
-        if loop_models is not None:
-            self.system[store.LOOP_MODELS] = loop_models
+    def apply(self, decision: Decision) -> None:
+        """What the user decided about a measurement."""
+        if decision.values is not None:
+            self.system[store.HOST_VALUES][str(self.threads)] = decision.values
+        if decision.loop_models is not None:
+            self.system[store.LOOP_MODELS] = decision.loop_models
 
     @property
     def has_loop_models(self) -> bool:

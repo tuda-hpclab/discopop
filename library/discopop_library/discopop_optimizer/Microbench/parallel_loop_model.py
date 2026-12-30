@@ -32,6 +32,17 @@ def _simplify(exponent: float) -> float:
 
 
 @dataclass(frozen=True)
+class LoopPoint:
+    """A measured loop; times in us."""
+
+    threads: int
+    workload: int
+    iterations: int
+    sequential: float
+    overhead: float
+
+
+@dataclass(frozen=True)
 class ParallelLoopModel:
     terms: Tuple[Term, ...]
     time_per_workload: float  # us, translates the time of an iteration to the workload of the microbenchmarks
