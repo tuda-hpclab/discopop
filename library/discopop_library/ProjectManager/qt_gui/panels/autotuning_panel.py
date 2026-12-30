@@ -51,6 +51,7 @@ from discopop_library.ProjectManager.qt_gui.cluster_connection import log_in
 from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter, start_work
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_AUTOTUNING, TAB_PATTERN_DETECTION, TAB_PROFILING
+from discopop_library.ProjectManager.qt_gui.evaluation_view import ConfigurationDialog
 from discopop_library.ProjectManager.qt_gui.measurement_review import measure_and_review
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
 from discopop_library.ProjectManager.qt_gui.execution_section import CLUSTER, ExecutionSection
@@ -91,6 +92,7 @@ from discopop_library.ProjectManager.services.jobs import (
     WorkRunner,
 )
 from discopop_library.ProjectManager.services.patches import sort_suggestion_ids
+from discopop_library.ProjectManager.services.prediction_evaluation import read_predictions
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
     AutotuningFinished,
@@ -162,7 +164,8 @@ AUTOTUNING_HELP = (
     "1 Prediction\n"
     "Estimates the benefit of each loop from the hotspot data, without running the program. This is fast and takes all "
     "inputs measured in the Hotspots stage into account, but is limited to do-all and reduction loops. Use Measure "
-    "Speedup to verify the estimated benefit.\n\n"
+    "Speedup to verify the estimated benefit, and Evaluate Prediction to compare the predicted with the measured "
+    "speedups of several configurations.\n\n"
     "2 Autotuning\n"
     "Builds and runs the program with many different combinations and selects the fastest one with a valid result "
     "(checked by validate.sh). This is based on real measurements and supports all types of suggestions, but takes "
@@ -205,6 +208,7 @@ def _set_state_text(label: QLabel, text: str, active: bool) -> None:
 class _SelectionRun:
     """The measurement of the predicted selection."""
 
+    button: widgets.RunStopButton
     request: AutotunerRequest
     # still to be measured, one after the other
     configurations: List[str]
@@ -212,6 +216,7 @@ class _SelectionRun:
     suggestions: Tuple[str, ...]
     # the one measured now
     measuring: str = ""
+    failed: List[str] = field(default_factory=list)
     # of that one; the charts keep showing the last search
     progress: ProgressModel = field(default_factory=ProgressModel)
 
@@ -274,6 +279,7 @@ class AutotuningPanel(Panel):
             self.apply_selection,
             self.apply_search,
             self.measure_selection,
+            self.evaluate_prediction,
             self.stop,
             lambda: self.running,
             self._refresh_suggestions_display,
@@ -959,7 +965,26 @@ class AutotuningPanel(Panel):
 
     def measure_selection(self) -> None:
         """Compare the predicted selection with the sequential program."""
-        self._run_if_possible(self._start_measurement, PREDICTION)
+
+        def start(request: AutotunerRequest) -> None:
+            self._start_measurement(request, self.optimizer_section.measure_button, [request.configuration])
+
+        self._run_if_possible(start, PREDICTION)
+
+    def evaluate_prediction(self) -> None:
+        """Compare the predicted with the measured speedups, for configurations the user chooses."""
+        if not self._can_start():
+            return
+
+        def start(configurations: List[str]) -> None:
+            button = self.optimizer_section.evaluate_button
+            self._run_if_possible(lambda request: self._start_measurement(request, button, configurations), PREDICTION)
+
+        predicted = read_predictions(self.arguments.dot_dp).by_configuration
+        names = list_configurations(self.arguments.project_config_dir)
+        ConfigurationDialog(
+            {name: name in predicted for name in names}, self.project_state.current_config or "", start, self
+        ).open()
 
     def _can_start(self) -> bool:
         if self.running or self._preparing:
@@ -1109,16 +1134,18 @@ class AutotuningPanel(Panel):
         self.header.chip.set_status(widgets.CHIP_ERROR, title, error)
         self.status.set(title, widgets.STATUS_FAIL, reset_ms=3000)
 
-    def _start_measurement(self, request: AutotunerRequest) -> None:
+    def _start_measurement(
+        self, request: AutotunerRequest, button: widgets.RunStopButton, configurations: List[str]
+    ) -> None:
         section = self.optimizer_section
         if section.selection is None or not section.selection.suggestions:
             return
         dot_dp = self.arguments.dot_dp
-        others = section.other_configurations(request.configuration)
         self._selection_run = _SelectionRun(
-            request, [*others, request.configuration], PreviousResults(dot_dp), section.selection.suggestions
+            button, request, list(configurations), PreviousResults(dot_dp), section.selection.suggestions
         )
-        self._begin(section.measure_button, "Measuring the speedup...", "Measuring…")
+        section.evaluation_radio.setChecked(True)
+        self._begin(button, "Measuring the speedup...", "Measuring…")
         self.views.setCurrentWidget(section.chart)
         self.console.set_text("")
         self._measure_next(self._selection_run)
@@ -1127,22 +1154,29 @@ class AutotuningPanel(Panel):
         """One configuration was measured. ``returncode``: None if the tuner could not be started."""
         measurement: Optional[SelectionMeasurement] = None
         if returncode == 0 and not cancelled:
-            measurement = optimizer_selection.get_measurement(run.progress, run.measuring)
+            cluster = run.request.slurm.cluster if run.request.slurm is not None else ""
+            threads = optimizer_selection.get_local_threads(run.request.threads)
+            measurement = optimizer_selection.get_measurement(run.progress, run.measuring, threads, cluster)
         run.previous_results.restore(run.measuring)
         if cancelled:
             self._end_measurement("", stopped=True)
-        elif measurement is None:
+            return
+        if measurement is None:
             optimizer_selection.discard_measurement(self.arguments.dot_dp, run.measuring)
-            self._end_measurement(
-                "The configuration " + run.measuring + " was not measured: the sequential program does not compile or "
-                "run, or the patches were refused. The output below tells the reason."
-            )
+            run.failed.append(run.measuring)
         else:
             optimizer_selection.store_measurement(self.arguments.dot_dp, measurement)
-            if run.configurations:
-                self._measure_next(run)
-            else:
-                self._end_measurement("")
+        if run.configurations:
+            self.optimizer_section.refresh(self.project_state.current_config)
+            self.optimizer_section.disable_actions()
+            self._measure_next(run)
+        elif run.failed:
+            self._end_measurement(
+                "Not measured: " + ", ".join(run.failed) + ". The sequential program does not compile or run, or the "
+                "patches were refused. The output below tells the reason."
+            )
+        else:
+            self._end_measurement("")
 
     def _measure_next(self, run: _SelectionRun) -> None:
         dot_dp = self.arguments.dot_dp
@@ -1176,12 +1210,13 @@ class AutotuningPanel(Panel):
         )
 
     def _end_measurement(self, error: str, stopped: bool = False) -> None:
-        self._selection_run = None
-        self._end_run(self.optimizer_section.measure_button)
+        run, self._selection_run = self._selection_run, None
+        assert run is not None
+        self._end_run(run.button)
+        self.project_state.publish(AutotuningFinished())
         if error:
             self._show_failure("Measurement failed", error)
             return
-        self.project_state.publish(AutotuningFinished())
         if stopped:
             self.status.set("Stopped", widgets.STATUS_IDLE, reset_ms=3000)
         else:

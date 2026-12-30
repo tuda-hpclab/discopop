@@ -11,7 +11,7 @@
 from typing import Any, List, Sequence
 
 from discopop_library.ProjectManager.plots import interaction, mode_style
-from discopop_library.ProjectManager.services.optimizer_selection import RatedLoop, Selection, SelectionMeasurement
+from discopop_library.ProjectManager.services.optimizer_selection import RatedLoop, Selection
 
 SELECTED_COLOR = mode_style.CONFIG_PALETTE[0]
 OTHER_COLOR = mode_style.REFERENCE_COLOR
@@ -29,8 +29,8 @@ def shown_loops(loops: Sequence[RatedLoop]) -> List[RatedLoop]:
     return sorted(loops, key=lambda loop: (not loop.selected, -loop.saved_share))[:MAX_LOOPS]
 
 
-def count_rows(selection: Selection, measurements: Sequence[SelectionMeasurement]) -> int:
-    return max(min(len(selection.loops), MAX_LOOPS) + _count_combined(selection), len(measurements) + 1, _MIN_ROWS)
+def _count_rows(selection: Selection) -> int:
+    return max(min(len(selection.loops), MAX_LOOPS) + _count_combined(selection), _MIN_ROWS)
 
 
 def _count_combined(selection: Selection) -> int:
@@ -38,16 +38,13 @@ def _count_combined(selection: Selection) -> int:
     return int(any(loop.selected for loop in selection.loops))
 
 
-def needed_height(selection: Selection, measurements: Sequence[SelectionMeasurement]) -> int:
+def needed_height(selection: Selection) -> int:
     """The height in pixels below which the labels of the loops would overlap."""
-    return count_rows(selection, measurements) * _ROW_PX + _FRAME_PX
+    return _count_rows(selection) * _ROW_PX + _FRAME_PX
 
 
-def render_loops(figure: Any, selection: Selection, rows: int) -> None:
-    """Draw the predicted savings into ``figure`` (cleared first). Caller redraws the canvas.
-
-    ``rows``: see :func:`count_rows`; the same for both charts, so their bars are equally thick next to each other.
-    """
+def render_loops(figure: Any, selection: Selection) -> None:
+    """Draw the predicted savings into ``figure`` (cleared first). Caller redraws the canvas."""
     figure.clear()
     ax = figure.add_subplot(111)
     loops = shown_loops(selection.loops)
@@ -68,37 +65,10 @@ def render_loops(figure: Any, selection: Selection, rows: int) -> None:
     title = "Predicted time saving compared to sequential execution"
     if len(selection.loops) > len(loops):
         title += f" ({len(loops)} of {len(selection.loops)} loops)"
-    _finish(ax, [COMBINED] * first + [loop.loop for loop in loops], title, "time saved [%]", rows)
+    _finish(ax, [COMBINED] * first + [loop.loop for loop in loops], title, "time saved [%]", _count_rows(selection))
     if first:
         ax.get_yticklabels()[0].set_fontweight("bold")
     ax.axvline(0, color=OTHER_COLOR, linewidth=1)
-    interaction.setup_interaction(figure, str)
-
-
-def render_measurements(figure: Any, measurements: Sequence[SelectionMeasurement], rows: int) -> None:
-    """Draw the measured speedups into ``figure`` (cleared first). Caller redraws the canvas."""
-    figure.clear()
-    ax = figure.add_subplot(111)
-    names = []
-    for row, measurement in enumerate(measurements):
-        valid = measurement.status == mode_style.STATUS_ORDER[0]
-        length = measurement.speedup if valid else 0.0
-        [bar] = ax.barh(row, length, _BAR_HEIGHT, color=SELECTED_COLOR if measurement.is_good else OTHER_COLOR)
-        interaction.attach(bar, measurement.configuration + ": " + measurement.describe())
-        _label_bar(ax, length, row, f"{length:.2f}x" if valid else measurement.describe())
-        names.append(measurement.configuration)
-    _finish(ax, names, "Measured speedup", "speedup", rows)
-    ax.set_xlim(0, max(1.25, 1.2 * max(m.speedup for m in measurements)))
-    ax.axvline(1, color=OTHER_COLOR, linewidth=1.5, linestyle="--")
-    ax.annotate(
-        "sequential 1x",
-        (1, len(measurements)),
-        xytext=(4, 0),
-        va="center",
-        textcoords="offset points",
-        fontsize=mode_style.ANNOTATION_SIZE,
-        color="#5f6368",
-    )
     interaction.setup_interaction(figure, str)
 
 

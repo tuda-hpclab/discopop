@@ -19,13 +19,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFrame,
     QGridLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
     QProgressBar,
+    QRadioButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from discopop_library.ProjectManager.plots import selection_chart
 from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
 from discopop_library.ProjectManager.qt_gui.cost_tree_window import CostTreeWindow
+from discopop_library.ProjectManager.qt_gui.evaluation_view import EVALUATE, EVALUATE_TIP, EvaluationView
 from discopop_library.ProjectManager.qt_gui.measurement_review import measure_and_review
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
 from discopop_library.ProjectManager.services import optimizer_selection as service
@@ -41,6 +42,7 @@ from discopop_library.ProjectManager.services.autotuner_results import SearchRes
 from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
 from discopop_library.ProjectManager.services.cost_tree import cost_tree_path, read_cost_tree
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
+from discopop_library.ProjectManager.services.prediction_evaluation import Predictions, evaluate, read_predictions
 from discopop_library.ProjectManager.services.prediction_progress import PredictionProgress
 from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.discopop_optimizer.utilities.progress import PHASES
@@ -50,13 +52,12 @@ MEASURE_TIP = "Compares the run time of the sequential program and of the select
 LEGEND = f'<span style="color:{selection_chart.SELECTED_COLOR}">■</span> selected&nbsp;&nbsp; ' + (
     f'<span style="color:{selection_chart.OTHER_COLOR}">■</span> not selected'
 )
-MEASUREMENTS_LEGEND = f'<span style="color:{selection_chart.SELECTED_COLOR}">■</span> faster&nbsp;&nbsp; ' + (
-    f'<span style="color:{selection_chart.OTHER_COLOR}">■</span> not faster, or failed'
-)
-# narrower, the titles are cut
+# narrower, the title is cut
 _LOOPS_WIDTH_PX = 560
-_MEASUREMENTS_WIDTH_PX = 280
 NOT_PREDICTED = "Not run yet: the optimizer predicts the most beneficial loops from the hotspot data."
+SAVINGS = "Predicted Savings"
+EVALUATION = "Evaluation"
+_MAX_LINES = 2  # of the measurements, the others are only shown in the evaluation
 NOT_MEASURED = "Not measured yet: the speedup of the selection"
 _BAR_WIDTH_PX = 420
 _BAR_STEPS = 1000
@@ -187,6 +188,7 @@ class OptimizerSection(QWidget):
         apply_selection: Callable[[], None],
         apply_search: Callable[[], None],
         measure: Callable[[], None],
+        evaluate: Callable[[], None],
         stop: Callable[[], None],
         is_busy: Callable[[], bool],
         on_measured: Callable[[], object],
@@ -215,10 +217,6 @@ class OptimizerSection(QWidget):
         self.best_labels = {step: QLabel(BEST) for step in (PREDICTION, SEARCH)}
         for label in self.best_labels.values():
             widgets.set_label_color(label, widgets.STATUS_OK)
-        self.all_inputs_check = QCheckBox()
-        self.all_inputs_check.setToolTip(
-            "A selection which is good for large inputs can be slower for small ones. Every input takes further runs."
-        )
         self.banner = widgets.WarningBanner()
         self.suggestions = SelectedSuggestions(dot_dp)
         self.find_button = find_button
@@ -226,6 +224,8 @@ class OptimizerSection(QWidget):
         self.run_button = run_button
         self.measure_button = widgets.RunStopButton(MEASURE, measure, stop)
         self.measure_button.setToolTip(MEASURE_TIP)
+        self.evaluate_button = widgets.RunStopButton(EVALUATE, evaluate, stop)
+        self.evaluate_button.setToolTip(EVALUATE_TIP)
         self.apply_button = widgets.create_button(APPLY, apply_selection)
         self.apply_button.setToolTip("Open Apply Suggestions with the predicted selection")
         self.apply_search_button = widgets.create_button(APPLY, apply_search)
@@ -238,14 +238,15 @@ class OptimizerSection(QWidget):
         rows.setColumnStretch(1, 1)
         rows.setHorizontalSpacing(16)
         self.search_actions = widgets.hbox(run_button, self.apply_search_button, None)
-        self.prediction_actions = widgets.hbox(find_button, self.measure_button, self.apply_button, None)
+        # those which move into the second row
+        self._result_buttons = [self.measure_button, self.evaluate_button, self.apply_button]
+        self.prediction_actions = widgets.hbox(find_button, *self._result_buttons, None)
         self._second_actions = widgets.hbox(None)  # used in narrow windows, see _arrange_actions
         prediction = (
             self.predict_label,
             self.measure_label,
             widgets.vbox(self.prediction_actions, self._second_actions, spacing=6),
             self.run_label,
-            self.all_inputs_check,
         )
         row = 0
         for step, title, lines in (
@@ -268,16 +269,20 @@ class OptimizerSection(QWidget):
 
         self.chart = QStackedWidget()
         self.chart.addWidget(widgets.empty_state_label(NO_CHART))
-        # each chart in a frame of its own and scrolled on its own
         self.loops_chart = _ChartCard(LEGEND)
-        self.measurements_chart = _ChartCard(MEASUREMENTS_LEGEND)
-        charts = widgets.hbox(self.loops_chart, self.measurements_chart, spacing=10)
-        charts.setStretch(0, 3)
-        charts.setStretch(1, 2)
+        self.evaluation_view = EvaluationView()
+        self.results = QStackedWidget()
+        self.results.addWidget(self.loops_chart)
+        self.results.addWidget(self.evaluation_view)
+        self.savings_radio = QRadioButton(SAVINGS)
+        self.evaluation_radio = QRadioButton(EVALUATION)
+        self.savings_radio.setChecked(True)
+        self.evaluation_radio.toggled.connect(lambda checked: self.results.setCurrentIndex(int(checked)))
         self.cost_button = widgets.create_button(EXPLORE, self._explore_costs)
         self._cost_window: Optional[CostTreeWindow] = None
         chart_page = QWidget()
-        page_layout = widgets.vbox(widgets.hbox(self.cost_button, None), charts, margins=4)
+        choice = widgets.hbox(QLabel("Show:"), self.savings_radio, self.evaluation_radio, None, self.cost_button)
+        page_layout = widgets.vbox(choice, self.results, margins=4)
         page_layout.setStretch(1, 1)
         chart_page.setLayout(page_layout)
         self.chart.addWidget(chart_page)
@@ -298,7 +303,7 @@ class OptimizerSection(QWidget):
         """Each step (PREDICTION, SEARCH) has a button for its settings, after the one which runs it."""
         self.prediction_actions.insertWidget(1, buttons[PREDICTION])
         self.search_actions.insertWidget(1, buttons[SEARCH])
-        self._prediction_buttons = [self.find_button, buttons[PREDICTION], self.measure_button, self.apply_button]
+        self._prediction_buttons = [self.find_button, buttons[PREDICTION], *self._result_buttons]
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -311,21 +316,12 @@ class OptimizerSection(QWidget):
         is_narrow = needed > self.width() - _CARD_MARGINS
         if is_narrow != (self._second_actions.indexOf(self.apply_button) >= 0):
             target, index = (self._second_actions, 0) if is_narrow else (self.prediction_actions, 2)
-            target.insertWidget(index, self.measure_button)
-            target.insertWidget(index + 1, self.apply_button)
-
-    def other_configurations(self, configuration: Optional[str]) -> List[str]:
-        """The other configurations to be measured: those with hotspot data, if the user wants it."""
-        if self.all_inputs_check.isHidden() or not self.all_inputs_check.isChecked():
-            return []
-        return self._get_others(configuration)
-
-    def _get_others(self, configuration: Optional[str]) -> List[str]:
-        return [c for c in service.configurations_with_hotspots(self._dot_dp) if c != configuration]
+            for offset, button in enumerate(self._result_buttons):
+                target.insertWidget(index + offset, button)
 
     def disable_actions(self) -> None:
         """While a step runs; :meth:`refresh` decides again after it."""
-        for button in (self.apply_button, self.apply_search_button, self.measure_button):
+        for button in (*self._result_buttons, self.apply_search_button):
             button.setEnabled(False)
 
     def show_step(self, label: QLabel, text: str) -> None:
@@ -341,6 +337,7 @@ class OptimizerSection(QWidget):
         if self._cost_window is not None:
             self._cost_window.close()  # shows the last prediction
         self._is_waiting = True
+        self.savings_radio.setChecked(True)
         self.waiting_page.start()
         self.chart.setCurrentWidget(self.waiting_page)
 
@@ -391,9 +388,6 @@ class OptimizerSection(QWidget):
 
     def refresh(self, configuration: Optional[str], error: str = "", error_title: str = "Prediction failed") -> None:
         """Show what is on the disk; ``error``: why the last step ended early."""
-        others = self._get_others(configuration)
-        self.all_inputs_check.setVisible(bool(others))
-        self.all_inputs_check.setText("Also measure the other inputs with hotspot data: " + ", ".join(others))
         self.selection = service.read_selection(self._dot_dp)
         measurements = service.read_measurements(self._dot_dp).values() if self.selection else []
         self.measurements = sorted(measurements, key=lambda m: m.configuration != configuration)
@@ -411,6 +405,7 @@ class OptimizerSection(QWidget):
         selected = self.selection is not None and bool(self.selection.suggestions) and not outdated
         self.apply_button.setEnabled(selected and all(m.status == service.VALID for m in self.measurements))
         self.measure_button.setEnabled(selected)
+        self.evaluate_button.setEnabled(selected)
         self.apply_search_button.setEnabled(bool(self.search.suggestions) and not self.search.is_outdated)
         self.best = self._get_best(configuration)
         for step, label in self.best_labels.items():
@@ -418,8 +413,7 @@ class OptimizerSection(QWidget):
         next_button = self._get_next(selected, bool(error))
         for button in (
             self.find_button,
-            self.measure_button,
-            self.apply_button,
+            *self._result_buttons,
             self.run_button,
             self.apply_search_button,
         ):
@@ -477,17 +471,14 @@ class OptimizerSection(QWidget):
         if self.selection is None or not self.selection.loops:
             self.chart.setCurrentIndex(0)
             return
-        rows = selection_chart.count_rows(self.selection, self.measurements)
-        height = selection_chart.needed_height(self.selection, self.measurements)
-        selection_chart.render_loops(self.loops_chart.figure, self.selection, rows)
-        self.loops_chart.redraw(_LOOPS_WIDTH_PX, height)
+        selection_chart.render_loops(self.loops_chart.figure, self.selection)
+        self.loops_chart.redraw(_LOOPS_WIDTH_PX, selection_chart.needed_height(self.selection))
+        # without a suggestion that can be measured, there is nothing to compare
+        predictions = read_predictions(self._dot_dp) if self.selection.suggestions else Predictions()
+        self.evaluation_view.show_evaluations(evaluate(predictions, self.measurements))
         has_costs = os.path.exists(cost_tree_path(self._dot_dp))
         self.cost_button.setEnabled(has_costs)
         self.cost_button.setToolTip(EXPLORE_TIP if has_costs else NO_COSTS)
-        self.measurements_chart.setVisible(bool(self.measurements))
-        if self.measurements:
-            selection_chart.render_measurements(self.measurements_chart.figure, self.measurements, rows)
-            self.measurements_chart.redraw(_MEASUREMENTS_WIDTH_PX, height)
         self.chart.setCurrentIndex(1)
 
     def _show_prediction(self, outdated: bool) -> None:
@@ -509,7 +500,10 @@ class OptimizerSection(QWidget):
         if not self.measurements:
             text, color = NOT_MEASURED, widgets.STATUS_IDLE
         else:
-            text = "\n".join(m.configuration + ": " + m.describe() for m in self.measurements)
+            lines = [m.configuration + ": " + m.describe() for m in self.measurements]
+            if len(lines) > _MAX_LINES:
+                lines[1:] = [f"and {len(lines) - 1} other configurations, see {EVALUATION}"]
+            text = "\n".join(lines)
             color = widgets.STATUS_OK if service.is_good(self.measurements) else widgets.STATUS_FAIL
             if outdated:
                 color = widgets.STATUS_IDLE

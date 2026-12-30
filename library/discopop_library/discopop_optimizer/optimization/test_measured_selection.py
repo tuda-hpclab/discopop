@@ -157,6 +157,10 @@ def test_the_rated_loops_are_written_to_a_file(explored_program: Path, optimize:
     assert ("code.cpp:6 do_all", True) in loops and ("code.cpp:19 do_all", True) in loops
     assert ("code.cpp:7 do_all", False, "code.cpp:6 do_all") in loops
     assert ("code.cpp:13 reduction", False) in loops
+    [time] = selection["program_times"].values()
+    assert selection["threads"] > 0
+    for loop in selection["loops"]:
+        assert loop["saved_times"]["0"] / time == pytest.approx(loop["saved_share"])
     shares = [loop["saved_share"] for loop in selection["loops"]]
     assert shares == sorted(shares, reverse=True) and shares[-1] < 0 < shares[0] < 1
     # the ids are those of the patches

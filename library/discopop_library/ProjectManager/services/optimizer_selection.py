@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.HostpotLoader.detailed_hotspot_loader import has_loop_entries, hotspots_json_path
 from discopop_library.ProjectManager.plots.autotuning_chart import ProgressModel
-from discopop_library.ProjectManager.plots.hotspot_data import deserialize_log, load_json_file, sidecar_path
+from discopop_library.ProjectManager.plots.hotspot_data import load_json_file
 from discopop_library.ProjectManager.services.apply_transaction import write_json_atomically
 from discopop_library.ProjectManager.services.cost_tree import cost_tree_path
 from discopop_library.ProjectManager.services.patches import discover_suggestion_ids
@@ -87,6 +87,8 @@ class SelectionMeasurement:
     status: str  # VALID or a key of FAILURES
     sequential: float  # seconds
     parallel: float
+    threads: int = 0  # 0: not known, measured by an older version
+    machine: str = ""  # the cluster, empty: this computer
 
     @property
     def speedup(self) -> float:
@@ -197,14 +199,6 @@ def is_outdated(dot_dp: str) -> bool:
     return changed_after(dot_dp, predicted_at)
 
 
-def configurations_with_hotspots(dot_dp: str) -> List[str]:
-    """The configurations whose runs the hotspot data holds, in the order of their first run."""
-    data = load_json_file(sidecar_path(dot_dp))
-    if data is None:
-        return []
-    return list(dict.fromkeys(run.config for run in deserialize_log(data).runs if run.config))
-
-
 def read_measurements(dot_dp: str) -> Dict[str, SelectionMeasurement]:
     """configuration -> measurement of the last prediction."""
     try:
@@ -231,7 +225,9 @@ def _write_measurements(dot_dp: str, measurements: Dict[str, SelectionMeasuremen
     write_json_atomically(_measurements_path(dot_dp), entries)
 
 
-def get_measurement(progress: ProgressModel, configuration: str) -> Optional[SelectionMeasurement]:
+def get_measurement(
+    progress: ProgressModel, configuration: str, threads: int, machine: str
+) -> Optional[SelectionMeasurement]:
     """What a run of the autotuner with a fixed combination measured, None if it did not get that far."""
     sequential = [m for m in progress.measurements if not m.suggestions]
     selected = [m for m in progress.measurements if m.suggestions]
@@ -242,6 +238,8 @@ def get_measurement(progress: ProgressModel, configuration: str) -> Optional[Sel
         selected[-1].status,
         float(sequential[0].runtime or 0),
         float(selected[-1].runtime or 0),
+        threads,
+        machine,
     )
 
 

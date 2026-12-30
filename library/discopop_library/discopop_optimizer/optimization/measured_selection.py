@@ -273,6 +273,7 @@ def _describe(
 ) -> Dict[str, Any]:
     """The rated loops, the most beneficial first. excluded_by: the selected loops which can not be combined with a loop
     that would save time as well."""
+    system = evaluator.experiment.get_system()
     total = sum(program.values())
     labels = {candidate.option: candidate.label for candidate in candidates}
     loops = [
@@ -281,6 +282,7 @@ def _describe(
             "loop": candidate.label,
             "selected": candidate.option in selected,
             "saved_share": candidate.total / total,
+            "saved_times": candidate.savings,
             "excluded_by": sorted(labels[o] for o in conflicts.get(candidate.option, set()) & selected),
         }
         for candidate in sorted(candidates, key=lambda c: (-c.total, c.option))
@@ -288,6 +290,9 @@ def _describe(
     return {
         "loops": loops,
         "not_considered": list(dict.fromkeys(unrated)),
+        # in s, by the run of the hotspot detection like saved_times: predicts the speedup for each input
+        "program_times": program,
+        "threads": int(system.get_device(system.get_host_device_id()).get_thread_count()),
         # the GUI marks the prediction as out of date if this file changes
         "system_configuration": evaluator.arguments.system_configuration_path,
     }

@@ -29,6 +29,7 @@ from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
 from discopop_library.ProjectManager.qt_gui.cost_tree_window import CostTreeWindow
+from discopop_library.ProjectManager.qt_gui.evaluation_view import ConfigurationDialog
 from discopop_library.ProjectManager.qt_gui.help_dialogs import HelpDialog
 from discopop_library.ProjectManager.qt_gui.optimizer_section import PREDICTION, SEARCH
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
@@ -825,11 +826,12 @@ def find(
     loops: List[Dict[str, Any]],
     runtimes: Dict[str, float],
     status: str = '"return_code": 0, "valid": true, "tsan": true',
+    **details: Any,
 ) -> List[AutotunerRequest]:
     """Runs the steps with an optimizer that rates ``loops`` and a tuner that measures 10 s for the sequential program
     and ``runtimes`` (by configuration) for the selection. Returns the requests of the tuner."""
     requests: List[AutotunerRequest] = []
-    selection = json.dumps({"loops": loops, "not_considered": []})
+    selection = json.dumps({"loops": loops, "not_considered": [], **details})
 
     def tuner(request: AutotunerRequest, _dot_dp: str) -> List[str]:
         requests.append(request)
@@ -1050,21 +1052,60 @@ def test_the_optimizer_needs_hotspots_with_entries(fixture: Fixture, qtbot: QtBo
     assert "Hotspots stage" in text and ("older version" in text) == measured
 
 
-def test_the_other_inputs_are_measured_on_request(fixture: Fixture, qtbot: QtBot) -> None:
-    """The small input gets slower, which matters less than the gain for the large one."""
+def test_the_prediction_is_evaluated_for_the_chosen_configurations(
+    fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder
+) -> None:
     add_patches(fixture, "3")
-    add_hotspots(fixture, "small", "tiny", "small")
-    section = fixture.panel.optimizer_section
-    fixture.panel.project_state.publish(HotspotsChanged())
-    assert not section.all_inputs_check.isHidden() and section.all_inputs_check.text().endswith(": small")
-    assert len(find(fixture, qtbot, [rated(3)], {"tiny": 5.0})) == 1
-    section.all_inputs_check.setChecked(True)
+    add_hotspots(fixture, "small", "tiny")
+    for name in ("broken", "other", "small", "tiny"):
+        (fixture.dot_dp / "project" / "configs" / name).mkdir(parents=True, exist_ok=True)
+    panel, section = fixture.panel, fixture.panel.optimizer_section
+    loop = {**rated(3), "saved_times": {"0": 0.1, "1": 5.0}}
+    requests = find(fixture, qtbot, [loop], {"tiny": 5.0}, program_times={"0": 1.0, "1": 10.0}, threads=4)
+    assert [request.configuration for request in requests] == ["tiny"] and section.evaluation_radio.isChecked()
+    assert section.evaluate_button.objectName() != widgets.VARIANT_PRIMARY
 
-    requests = find(fixture, qtbot, [rated(3)], {"tiny": 5.0, "small": 11.0})
+    section.evaluate_button.click()
+    [dialog] = panel.findChildren(ConfigurationDialog)
+    assert {name: check.isChecked() for name, check in dialog.checks.items()} == {
+        "broken": False,
+        "other": False,
+        "small": True,
+        "tiny": True,
+    }
+    for name in ("small", "tiny"):
+        dialog.checks[name].setChecked(False)
+    assert not dialog.start_button.isEnabled()
+    for name in ("broken", "other", "small"):
+        dialog.checks[name].setChecked(True)
 
-    assert [request.configuration for request in requests] == ["small", "tiny"]
-    assert "small: sequential 10 s → 11 s (0.91x), not faster" in section.measure_label.text()
-    assert fixture.panel.header.chip.text() == "Selection measured: 2.00x, 0.91x"
+    def tuner(request: AutotunerRequest, _dot_dp: str) -> List[str]:
+        if request.configuration == "broken":
+            return program("raise SystemExit(1)")
+        event = '@@AT_PROGRESS {"event": "measurement", "suggestions": [%s], "runtime": %s, "return_code": 0, '
+        event += '"valid": true, "tsan": true}'
+        return program(f"print({event % ('', 10.0)!r})\nprint({event % ('3', 11.0)!r})")
+
+    with mock.patch.object(autotuning_panel, "autotuner_command", tuner):
+        dialog.start_button.click()
+        assert section.evaluate_button.is_running() and not section.measure_button.isEnabled()
+        qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+
+    # the others are measured in spite of the first failure
+    assert "Not measured: broken" in section.banner.text() and section.evaluate_button.isEnabled()
+    assert {m.configuration: round(m.speedup, 2) for m in section.measurements} == {
+        "tiny": 2.0,
+        "other": 0.91,
+        "small": 0.91,
+    }
+    assert "and 2 other configurations" in section.measure_label.text()
+    view = section.evaluation_view
+    assert "(2 configurations)" in view.summary_label.text() and "no hotspot data" in view.note_label.text()
+    names = [label.get_text() for label in view.figure.axes[0].get_yticklabels()]
+    assert names[0] == "tiny" and sorted(names[1:]) == ["other", "small"]
+
+    section.savings_radio.setChecked(True)
+    assert section.results.currentWidget() is section.loops_chart
 
 
 def test_the_measurements_of_all_configurations_are_kept(fixture: Fixture, qtbot: QtBot) -> None:
