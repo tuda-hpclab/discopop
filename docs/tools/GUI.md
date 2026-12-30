@@ -258,7 +258,7 @@ The search does not always find the best combination. If both steps have a resul
 Three tabs show the results:
 
 - *Selected Suggestions*: a table with the suggestions at least one of the steps selected. *All rated loops* adds the loops the optimizer did not select, with the reason. A click on a suggestion shows its details and its patch.
-- *1 Prediction*: while the optimizer runs, what it is doing and, as soon as the loops are selected, how each of them reduces the predicted time of the program. Then the predicted time saving per loop compared to sequential execution, which ranks the loops, and the measured speedups with a bar for every configuration measured since the prediction (select another configuration and measure again to add one).
+- *1 Prediction*: while the optimizer runs, what it is doing and, as soon as the loops are selected, how each of them reduces the predicted time of the program. Then the predicted time saving per loop compared to sequential execution, which ranks the loops, with the saving of all selected loops together at the top, and the measured speedups with a bar for every configuration measured since the prediction (select another configuration and measure again to add one).
 - *2 Autotuning*: the progress of the last search, see below.
 
 The measurement of the selection and the search share these settings:

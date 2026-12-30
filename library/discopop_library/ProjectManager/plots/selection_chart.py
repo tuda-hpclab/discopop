@@ -15,6 +15,7 @@ from discopop_library.ProjectManager.services.optimizer_selection import RatedLo
 
 SELECTED_COLOR = mode_style.CONFIG_PALETTE[0]
 OTHER_COLOR = mode_style.REFERENCE_COLOR
+COMBINED = "selected, combined"
 # drawing more takes too long; the table lists all
 MAX_LOOPS = 60
 _BAR_HEIGHT = 0.55
@@ -30,7 +31,12 @@ def shown_loops(loops: Sequence[RatedLoop]) -> List[RatedLoop]:
 
 
 def count_rows(selection: Selection, measurements: Sequence[SelectionMeasurement]) -> int:
-    return max(min(len(selection.loops), MAX_LOOPS), len(measurements) + 1, _MIN_ROWS)
+    return max(min(len(selection.loops), MAX_LOOPS) + _count_combined(selection), len(measurements) + 1, _MIN_ROWS)
+
+
+def _count_combined(selection: Selection) -> int:
+    """The rows for all selected loops together, above the single loops."""
+    return int(any(loop.selected for loop in selection.loops))
 
 
 def needed_height(selection: Selection, measurements: Sequence[SelectionMeasurement]) -> int:
@@ -46,7 +52,15 @@ def render_loops(figure: Any, selection: Selection, rows: int) -> None:
     figure.clear()
     ax = figure.add_subplot(111)
     loops = shown_loops(selection.loops)
-    for row, loop in enumerate(loops):
+    first = _count_combined(selection)
+    if first:
+        saving = selection.saved_share
+        count = sum(loop.selected for loop in selection.loops)
+        [bar] = ax.barh(0, saving * 100, _BAR_HEIGHT, color=SELECTED_COLOR)
+        interaction.attach(bar, f"The {count} selected loops together: {saving:.1%}")
+        _label_bar(ax, saving * 100, 0, f"{saving:.0%}")
+        ax.axhline(0.5, color=OTHER_COLOR, linewidth=1)
+    for row, loop in enumerate(loops, first):
         # slower than sequential by a multiple says no more than "slower", but would hide the other bars
         length = max(loop.saved_share, -1.0) * 100
         [bar] = ax.barh(row, length, _BAR_HEIGHT, color=SELECTED_COLOR if loop.selected else OTHER_COLOR)
@@ -55,7 +69,9 @@ def render_loops(figure: Any, selection: Selection, rows: int) -> None:
     title = "Predicted time saving compared to sequential execution"
     if len(selection.loops) > len(loops):
         title += f" ({len(loops)} of {len(selection.loops)} loops)"
-    _finish(ax, [loop.loop for loop in loops], title, "time saved [%]", rows)
+    _finish(ax, [COMBINED] * first + [loop.loop for loop in loops], title, "time saved [%]", rows)
+    if first:
+        ax.get_yticklabels()[0].set_fontweight("bold")
     ax.axvline(0, color=OTHER_COLOR, linewidth=1)
     interaction.setup_interaction(figure, str)
 

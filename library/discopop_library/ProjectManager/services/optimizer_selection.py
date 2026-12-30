@@ -71,6 +71,11 @@ class Selection:
     without_patch: Tuple[str, ...]
     suggestions: Tuple[str, ...]
 
+    @property
+    def saved_share(self) -> float:
+        """Of all selected loops together."""
+        return sum(loop.saved_share for loop in self.loops if loop.selected)
+
 
 @dataclass(frozen=True)
 class SelectionMeasurement:

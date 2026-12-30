@@ -41,6 +41,17 @@ def test_the_history_starts_with_the_sequential_program(count: int) -> None:
     assert (names[:2] == ["sequential", "+ a.cpp:1"]) == (count == 2)
 
 
+def test_the_selected_loops_are_shown_together_as_well() -> None:
+    loops = [RatedLoop(str(i), f"a.cpp:{i} do_all", i < 2, 0.2, ()) for i in range(3)]
+    for selected, names in ((loops, [selection_chart.COMBINED, "a.cpp:0 do_all"]), (loops[2:], ["a.cpp:2 do_all"])):
+        figure: Any = Figure()
+        selection = Selection(tuple(selected), (), ())
+        selection_chart.render_loops(figure, selection, selection_chart.count_rows(selection, []))
+        [axes] = figure.axes
+        assert [label.get_text() for label in axes.get_yticklabels()][:2] == names
+        assert _texts(axes)[0] == ("40%" if len(selected) == 3 else "20%")
+
+
 def test_the_measured_speedups_are_shown_next_to_the_prediction() -> None:
     loops = (RatedLoop("1", "a.cpp:1 do_all", True, 0.4, ()), RatedLoop("2", "a.cpp:2 do_all", False, -20.0, ()))
     measurements = [
