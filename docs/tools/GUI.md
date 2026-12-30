@@ -237,21 +237,31 @@ The right side shows *Results* (one row per suggestion) and *Patch*, the patch o
 ![A run that repairs several suggestions at the same time: the chip counts the finished ones](../assets/screenshots/gui_patch_repair_running.svg)
 
 ## Autotuning
-The stage finds a fast combination of suggestions for the selected configuration.
+The stage finds a fast combination of suggestions for the selected configuration in two steps. The card at the top has a row for each of them, with its result and its buttons; the recommended next action is highlighted.
 
-**Predict Selection** lets the [optimizer](Optimizer.md) select the most beneficial do-all and reduction loops from the hotspot data; nothing is executed. While it runs, the tab *Results* shows what the optimizer is doing and, as soon as the loops are selected, how each of them reduces the predicted time of the program. Then it shows the predicted time saving per loop compared to sequential execution, which ranks the loops. The prediction needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
+**1 Prediction**
 
-Then there are three ways to go on; the recommended one is highlighted:
-
-- **Show Selected Suggestions** opens the tab with the selection, see below. *Apply* there opens the stage *Apply Suggestions* with it. It asks first if the selection was not measured or is not faster, and is not available if the program with the selection fails.
-- **Measure Speedup** runs the sequential program and the program with exactly this selection, at least three times each, and shows the speedup in a chart of its own next to the prediction, with a bar for every configuration measured since the prediction (select another configuration and measure again to add one). *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. Only the run times are compared: `validate.sh` is not run (the *Execute* stage does that), and the results of an earlier search are kept.
-- **Continue with Autotuning** searches for a better combination, see below. The stage recommends it if no good selection was found (nothing to select, a failing program, or less than 2 % faster over all measured inputs), but never starts the search by itself.
+- **Predict Selection** lets the [optimizer](Optimizer.md) select the most beneficial do-all and reduction loops from the hotspot data; nothing is executed. It needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
+- **Measure Speedup** runs the sequential program and the program with exactly this selection, at least three times each. *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. Only the run times are compared: `validate.sh` is not run (the *Execute* stage does that), and the results and charts of an earlier search are kept.
+- **Apply** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not measured or is not faster, and is not available if the program with the selection fails.
 
 A change of the sources, the suggestions or the hotspot data afterwards marks the selection as out of date.
 
-The tab *Selected Suggestions* shows the results of the prediction and, after a search, of the autotuning for the selected configuration next to each other: their measured speedups, an *Apply* button for each, and a table with the suggestions at least one of them selected. *All rated loops* adds the loops the optimizer did not select, with the reason. A click on a suggestion shows its details and its patch. The search does not always find the best combination, so the status of the stage names the predicted selection if it was measured clearly faster (more than 2 %) for this configuration.
+**2 Autotuning**
 
-**Change…** resp. **Show Settings** opens the settings of the measurements, which the measurement of the selection and the search share:
+- **Run Autotuning** searches for the fastest combination by measuring many of them, see below. The stage recommends it if no good selection was found (nothing to select, a failing program, or less than 2 % faster over all measured inputs), but never starts it by itself.
+- **Show Settings** opens the settings of the measurements and of the search.
+- **Apply** opens the stage *Apply Suggestions* with the combination the search found. After a new pattern detection, the result is out of date and can not be applied.
+
+The search does not always find the best combination. If both steps have a result for the selected configuration, *★ best* marks the better one: the predicted selection if it was measured clearly faster (more than 2 %) on the same machine, otherwise the result of the search.
+
+Three tabs show the results:
+
+- *Selected Suggestions*: a table with the suggestions at least one of the steps selected. *All rated loops* adds the loops the optimizer did not select, with the reason. A click on a suggestion shows its details and its patch.
+- *1 Prediction*: while the optimizer runs, what it is doing and, as soon as the loops are selected, how each of them reduces the predicted time of the program. Then the predicted time saving per loop compared to sequential execution, which ranks the loops, and the measured speedups with a bar for every configuration measured since the prediction (select another configuration and measure again to add one).
+- *2 Autotuning*: the progress of the last search, see below.
+
+The measurement of the selection and the search share these settings:
 
 | Card | Setting |
 |---|---|
@@ -259,7 +269,7 @@ The tab *Selected Suggestions* shows the results of the prediction and, after a 
 | Measurement | `Threads`: `OMP_NUM_THREADS` of the measurements (`auto` = CPU count / 2). `Repetitions`: runs per candidate (default 1; a predicted selection is measured with at least 3). |
 
 ### Searching with the autotuner
-**Continue with Autotuning** shows the settings and charts of [`discopop_auto_tuner`](Autotuner.md), which searches for the fastest combination by measuring many of them; **Run Autotuning** starts it. **Hide Autotuning** hides them again.
+**Run Autotuning** starts [`discopop_auto_tuner`](Autotuner.md), which searches for the fastest combination by measuring many of them.
 
 ![Autotuning stage with the live plot](../assets/screenshots/gui_autotuning.svg)
 
@@ -273,7 +283,7 @@ The stage needs the output of pattern detection and the `dp` and `hd` settings. 
 | Suggestion Selection | *Search for best combination* (optionally restricted to a subset) or *Evaluate a specific combination*. **Browse / Edit →** opens the list of suggestions. |
 | Advanced (collapsed) | Log level, build trees |
 
-The right side shows the search while the tuner runs, and the last run when the project is opened again (also one started on the command line). The output of the tuner is in the output pane.
+The tab *2 Autotuning* shows the search while the tuner runs, and the last search when the project is opened again (also one started on the command line). The output of the tuner is in the output pane.
 
 - **Speedup**: the plot of every measured configuration.
 - **Stages**: the [stages](Autotuner.md#stages) of the search from left to right, each a box with a tile per job. A stage is added when the search enters it. A tile shows the suggestions of the job and its state: queued, preparing, building, *built, waiting* (with parallel builds: until no other candidate is built or run; on a cluster: until its run starts), running, validating, then the speedup of a valid result or what went wrong (build or run failed, invalid result, not applied; *no result* if its Slurm job ended without one). On a cluster, the box says how many Slurm jobs run and wait. The combination the search ended with is framed and marked *best*. A click on a tile shows its runtime, return code, node and duration below the graph. The view follows the running stage until you scroll; *Follow the running stage* turns that on again. Searches that try one candidate after the other (all but `0` and `3`) have a stage per candidate; they share one box, in which arrows lead from tile to tile (the tiles of a stage without arrows are independent of each other). The tiles of the ceiling-guided search say what each step was for: *built* (compile check), *correct* (correctness run) or the speedup (timed run); *too slow* and *out of time* mark runs that a limit of the search ended.
@@ -282,7 +292,7 @@ The right side shows the search while the tuner runs, and the last run when the 
 
 Closing the window during a search asks whether to **Resume Later**, to **End the Search** (its result is the best combination measured so far) or to keep the window open. An unfinished search, also one that was ended by a crash, is shown above the settings with **Resume** and **Discard**; Slurm jobs that were submitted go on meanwhile. See [Resuming a search](Autotuner.md#resuming-a-search).
 
-The stage does not apply the result of a search: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
+To run the program with the result of a search without changing your sources, go to the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode.
 
 ## Execute
 ![Execute stage](../assets/screenshots/gui_execute.svg)

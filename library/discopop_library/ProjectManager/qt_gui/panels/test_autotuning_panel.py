@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Tuple, Type, TypeVar
 from unittest import mock
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
@@ -25,6 +26,7 @@ from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
+from discopop_library.ProjectManager.qt_gui.optimizer_section import PREDICTION, SEARCH
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
 from discopop_library.ProjectManager.qt_gui.suggestion_table import COLUMNS
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
@@ -125,7 +127,7 @@ def test_defaults(fixture: Fixture) -> None:
     assert list(panel.hotspot_type_checks) == ["yes", "maybe", "no"]
     assert panel.output_console() is panel.console and panel.output_title == "Autotuning"
     assert panel.plot_stack.currentWidget() is panel.plot_empty_label
-    assert panel.plot_empty_label.text() == "Run the autotuner to see its progress here."
+    assert panel.plot_empty_label.text() == autotuning_panel.NO_PLOT_TEXT
     assert panel.threads.value() == widgets.THREAD_AUTO and panel.repetitions.value() == 1
     assert [t for t, check in panel.hotspot_type_checks.items() if check.isChecked()] == ["yes"]
     assert panel.algorithm_combo.currentText() == "Hotspot-guided region descent"
@@ -185,7 +187,7 @@ def test_the_algorithm_hint_follows_the_hotspot_results(fixture: Fixture) -> Non
 
 def test_the_evaluate_mode_swaps_the_selectors_and_disables_the_algorithm(fixture: Fixture, qtbot: QtBot) -> None:
     panel = fixture.panel
-    panel.show_autotuning(True)
+    panel.splitter.set_settings_visible(True)
     panel.show()
     assert panel.search_space_container.isVisible() and not panel.evaluate_container.isVisible()
     assert panel.algorithm_combo.isEnabled()
@@ -432,7 +434,7 @@ def test_a_run_opens_the_output_pane_and_waits_for_the_first_measurement(fixture
         run_with(fixture, qtbot, "import sys; sys.exit(3)", finished=False)
     assert panel.plot_empty_label.text() == "Waiting for the first measurement…"
     qtbot.waitUntil(lambda: not panel.running, timeout=20000)
-    assert panel.plot_empty_label.text() == "Run the autotuner to see its progress here."
+    assert panel.plot_empty_label.text() == autotuning_panel.NO_PLOT_TEXT
 
 
 def test_a_long_combination_is_summarized_in_the_chip(fixture: Fixture) -> None:
@@ -574,7 +576,7 @@ def test_the_result_names_the_cluster_it_was_measured_on(fixture: Fixture) -> No
 
 def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:
     panel = fixture.panel
-    panel.show_autotuning(True)
+    panel.splitter.set_settings_visible(True)
     panel.show()
     assert ("7", "Ceiling-guided batch search (budgeted)") in autotuning_panel.ALGORITHM_OPTIONS
     assert autotuning_panel.DEFAULT_ALGORITHM == "Hotspot-guided region descent"
@@ -651,10 +653,9 @@ def test_ceiling_progress_events_drive_the_tiles_and_the_warning(fixture: Fixtur
 def test_the_stages_of_a_run_are_shown_live_and_after_it(fixture: Fixture, qtbot: QtBot) -> None:
     panel = fixture.panel
     assert [panel.views.tabText(i) for i in range(panel.views.count())] == [
-        "Results",
         "Selected Suggestions",
-        "Speedup",
-        "Stages",
+        "1 Prediction",
+        "2 Autotuning",
     ]
     code = (
         'print(\'@@AT_PROGRESS {"event": "stage_started", "stage": 1, "name": "Reference", "t": 0.0, '
@@ -666,6 +667,9 @@ def test_the_stages_of_a_run_are_shown_live_and_after_it(fixture: Fixture, qtbot
         assert redraw.call_count == 1  # for the start of the run; the events of the stages leave the plot alone
     assert [stage.name for stage in panel.stage_view.model.stages] == ["Reference"]
     assert panel.stage_view.model.stages[0].jobs[0].state == "running"
+    assert panel.views.currentWidget() is panel.search_view and not panel.search_choice.isHidden()
+    panel.stages_radio.click()
+    assert panel.search_pages.currentWidget() is panel.stage_view
 
     # a run that left its events behind, but was killed
     progress = fixture.dot_dp / "auto_tuner" / "progress.jsonl"
@@ -843,27 +847,32 @@ def find(
     return requests
 
 
-def test_the_search_is_hidden_until_the_user_asks_for_it(fixture: Fixture) -> None:
+def test_every_step_has_a_row_and_a_tab(fixture: Fixture) -> None:
     panel = fixture.panel
     panel.resize(1200, 800)
     panel.show()
     section = panel.optimizer_section
-    tabs = [panel.views.tabText(index) for index in range(panel.views.count())]
-    assert tabs == ["Results", "Selected Suggestions", "Speedup", "Stages"]
-    assert [panel.views.isTabVisible(index) for index in range(4)] == [True, True, False, False]
-    assert panel.find_button.isVisible() and not panel.run_button.isVisible()
-    assert not panel.splitter.settings_visible()
+    assert section.find_button.isVisible() and section.run_button.isVisible() and section.measure_label.isHidden()
+    assert section.find_button.objectName() == widgets.VARIANT_PRIMARY != section.run_button.objectName()
     assert not section.apply_button.isEnabled() and not section.measure_button.isEnabled()
+    assert not section.apply_search_button.isEnabled()
     QApplication.processEvents()
-    for label in (section.predict_label, section.measure_label):
+    for label in (section.predict_label, section.search_label):
         assert label.height() >= label.heightForWidth(label.width())  # not cut off
+    # nothing to choose from before the first search
+    panel.views.setCurrentWidget(panel.search_view)
+    assert "searches for the fastest combination" in panel.plot_empty_label.text()
+    assert panel.plot_empty_label.isVisible() and not panel.search_choice.isVisible() and not panel.tiles.isVisible()
 
-    section.continue_button.click()
-    assert panel.run_button.isVisible() and panel.algorithm_combo.isVisible() and panel.threads.isVisible()
-    assert panel.views.isTabVisible(2) and panel.views.currentWidget() is panel.search_view
-    section.continue_button.click()
-    assert not panel.run_button.isVisible() and not panel.splitter.settings_visible()
-    assert panel.views.currentWidget() is section.chart
+    assert section.run_label.text().startswith("Measured on this computer")
+    assert not panel.splitter.settings_visible()
+    panel.splitter.toggle_button.click()
+    assert panel.algorithm_combo.isVisible() and panel.threads.isVisible() and not section.run_label.isVisible()
+    # the settings take half of a small window
+    panel.resize(930, 700)
+    QApplication.processEvents()
+    for button in (section.find_button, section.measure_button, section.apply_button, section.run_button):
+        assert button.width() >= button.sizeHint().width()
 
 
 def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qtbot: QtBot) -> None:
@@ -873,7 +882,6 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     fixture.listen(AutotuningFinished)
     add_patches(fixture, "3", "4", "5")
     add_hotspots(fixture, "tiny")
-    panel.show_autotuning(True)
     panel.algorithm_combo.setCurrentText("Ceiling-guided batch search (budgeted)")
     panel.budget_minutes.setValue(5)
     panel.repetitions.setValue(4)
@@ -887,11 +895,11 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     section = panel.optimizer_section
     assert section.predict_label.text() == "1 of 3 rated loops selected, saving 40% compared to sequential execution"
     assert section.measure_label.text() == "tiny: sequential 10 s → 5 s (2.00x)"
-    assert section.show_button.objectName() == widgets.VARIANT_PRIMARY
-    section.show_button.click()
-    assert panel.views.currentWidget() is section.suggestions
+    assert section.apply_button.objectName() == widgets.VARIANT_PRIMARY != section.measure_button.objectName()
+    assert panel.views.currentWidget() is section.chart
+    assert all(label.isHidden() for label in section.best_labels.values())  # nothing to compare with
     assert panel.header.chip.text() == "Selection measured: 2.00x" and section.banner.isHidden()
-    assert not panel.autotuning_shown() and not panel.find_button.is_running() and panel.run_button.isEnabled()
+    assert not panel.find_button.is_running() and panel.run_button.isEnabled()
     assert fixture.events == [AutotuningFinished()]
     section.apply_button.click()
     assert applied == [["3"]]
@@ -905,9 +913,10 @@ def shown_results(suggestions: SelectedSuggestions) -> List[List[str]]:
 
 
 def test_the_results_of_prediction_and_search_are_shown_together(fixture: Fixture, qtbot: QtBot) -> None:
-    panel, suggestions = fixture.panel, fixture.panel.optimizer_section.suggestions
+    panel, section = fixture.panel, fixture.panel.optimizer_section
+    suggestions = section.suggestions
     applied: List[List[str]] = []
-    suggestions.apply_search_button.clicked.connect(lambda: applied.append(suggestions.search_ids))
+    panel._apply_selection = lambda ids: applied.append(list(ids))
     add_patches(fixture, "3", "4", "6")
     add_hotspots(fixture, "tiny")
     (fixture.dot_dp / "auto_tuner").mkdir()
@@ -921,25 +930,36 @@ def test_the_results_of_prediction_and_search_are_shown_together(fixture: Fixtur
 
     # 5 has no patch
     find(fixture, qtbot, [rated(3), rated(4, False, 0.2, "a.cpp:3 do_all"), rated(5, saved_share=0.1)], {"tiny": 5.0})
-    assert suggestions.apply_search_button.isHidden() and shown_results(suggestions)[1] == ["5", "✓", "–", "10.0%"]
+    assert not section.apply_search_button.isEnabled() and shown_results(suggestions)[1] == ["5", "✓", "–", "10.0%"]
 
     # the faster measured combination is the best one, unless the machines differ
-    assert store(1.5) == "Best combination: 3"
-    assert store(1.99) == store(3.0) == "Best combination: 3, 6"
+    def get_recommended() -> List[bool]:
+        steps = ((PREDICTION, section.apply_button), (SEARCH, section.apply_search_button))
+        for step, button in steps:
+            assert section.best_labels[step].isHidden() == (button.objectName() != widgets.VARIANT_PRIMARY)
+        return [button.objectName() == widgets.VARIANT_PRIMARY for _step, button in steps]
+
+    assert store(1.5) == "Best combination: 3" and get_recommended() == [True, False]
+    for speedup in (1.99, 3.0):
+        assert store(speedup) == "Best combination: 3, 6" and get_recommended() == [False, True]
     assert store(1.5, machine="lab") == "Best combination: 3, 6 (measured on lab)"
     store(1.5)
 
-    assert suggestions.prediction_label.text() == "2 suggestions · tiny 2.00x"
-    assert suggestions.search_label.text() == "2 suggestions · tiny 1.50x"
+    assert section.search_label.text() == "2 suggestions selected, tiny: 1.50x"
     selected = [["3", "✓", "✓", "40.0%"], ["5", "✓", "–", "10.0%"], ["6", "not rated", "✓", "–"]]
     assert shown_results(suggestions) == selected
+    alignments = [
+        suggestions.table.proxy.index(0, len(COLUMNS) + column).data(Qt.ItemDataRole.TextAlignmentRole)
+        for column in range(3)
+    ]
+    assert alignments == [int(Qt.AlignmentFlag.AlignCenter)] * 2 + [None]
     suggestions.all_radio.setChecked(True)
     assert shown_results(suggestions)[1] == ["4", "excluded by a.cpp:3 do_all", "–", "20.0%"]
     suggestions.table.select_id("3")
     assert suggestions.details.title.text() == "Suggestion 3" and suggestions.details.patch_view.toPlainText() == "x"
     suggestions.table.select_id("5")
     assert suggestions.details.patch_view.toPlainText() == ""
-    suggestions.apply_search_button.click()
+    section.apply_search_button.click()
     assert applied == [["3", "6"]]
 
     # the ids can belong to other loops after another pattern detection
@@ -949,8 +969,8 @@ def test_the_results_of_prediction_and_search_are_shown_together(fixture: Fixtur
     later = results.stat().st_mtime + 10
     os.utime(patterns, (later, later))
     panel.project_state.publish(AutotuningFinished())
-    assert "Out of date" in suggestions.search_label.text() and not suggestions.apply_search_button.isEnabled()
-    assert not suggestions.apply_button.isEnabled()
+    assert "Out of date" in section.search_label.text() and not section.apply_search_button.isEnabled()
+    assert not section.apply_button.isEnabled() and suggestions.search_ids == []
 
 
 @pytest.mark.parametrize(
@@ -973,10 +993,10 @@ def test_the_autotuning_is_offered_but_not_started_without_a_good_selection(
     section = fixture.panel.optimizer_section
     assert not section.banner.isHidden() and message in section.banner.text()
     assert "search for a better combination" in section.banner.text()
-    assert section.continue_button.objectName() == widgets.VARIANT_PRIMARY
+    assert section.run_button.objectName() == widgets.VARIANT_PRIMARY
     assert section.apply_button.isEnabled() == can_be_applied
     assert fixture.panel.header.chip.text() == "No good selection found"
-    assert not fixture.panel.running and not fixture.panel.autotuning_shown()
+    assert not fixture.panel.running
 
 
 def test_nothing_is_measured_if_no_loop_is_selected(fixture: Fixture, qtbot: QtBot) -> None:
@@ -1139,13 +1159,11 @@ def test_the_settings_of_the_measurement_open_next_to_the_prediction(
         section.run_label.text()
         == "Measured on this computer, 4 threads, 3 runs per program; the output is not checked"
     )
-    section.settings_button.click()
-    # without the settings of the search
+    panel.splitter.toggle_button.click()
     assert panel.threads.isVisible() and panel.execution_section.isVisible()
-    assert not panel.algorithm_combo.isVisible() and not panel.execution_section.local_workers.isVisible()
     panel.repetitions.setValue(5)
     assert section.run_label.text().endswith("4 threads, 5 runs per program; the output is not checked")
-    section.settings_button.click()
+    panel.splitter.toggle_button.click()
     assert not panel.threads.isVisible()
 
     # a missing setting is shown right there
@@ -1153,7 +1171,7 @@ def test_the_settings_of_the_measurement_open_next_to_the_prediction(
     assert "a cluster (none selected)" in section.run_label.text()
     panel.measure_selection()
     assert dialog_answers.titles("show_error") == ["No Cluster Selected"]
-    assert panel.execution_section.isVisible() and not panel.autotuning_shown() and not panel.running
+    assert panel.execution_section.isVisible() and not panel.running
 
 
 def test_the_result_of_an_earlier_search_is_kept(fixture: Fixture, qtbot: QtBot) -> None:
@@ -1162,16 +1180,24 @@ def test_the_result_of_an_earlier_search_is_kept(fixture: Fixture, qtbot: QtBot)
     results = fixture.dot_dp / "auto_tuner" / "results.json"
     results.parent.mkdir(exist_ok=True)
     results.write_text(json.dumps({"tiny": {"applied_suggestions": ["7"], "speedup": 1.5}}))
+    progress = results.parent / "progress.jsonl"
+    searched = '{"event": "measurement", "suggestions": [7], "runtime": 6.0, "return_code": 0, "valid": true}\n'
+    progress.write_text(searched)
+    fixture.panel._load_progress_from_file()
     original = AutotuningPanel._launch_tuner
 
     def launch(panel: AutotuningPanel, *arguments: Any) -> None:
         results.write_text(json.dumps({"tiny": {"applied_suggestions": ["3"], "speedup": 2.0}}))
+        progress.write_text("")
         original(panel, *arguments)
 
     with mock.patch.object(AutotuningPanel, "_launch_tuner", launch):
         find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
 
     assert json.loads(results.read_text())["tiny"]["applied_suggestions"] == ["7"]
+    # its charts as well
+    assert progress.read_text() == searched
+    assert [measurement.suggestions for measurement in fixture.panel.progress_model.measurements] == [[7]]
 
 
 def test_the_optimizer_predicts_for_the_threads_of_the_measurement(fixture: Fixture, qtbot: QtBot) -> None:
@@ -1208,4 +1234,4 @@ def test_a_measurement_that_could_not_run_keeps_the_selection(fixture: Fixture, 
     assert panel.header.chip.text() == "Measurement failed" and "patches were refused" in section.banner.text()
     assert section.measure_button.isEnabled() and section.selection is not None and section.measurements == []
     # more measurements would fail as well
-    assert section.continue_button.objectName() != widgets.VARIANT_PRIMARY
+    assert section.run_button.objectName() != widgets.VARIANT_PRIMARY

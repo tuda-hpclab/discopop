@@ -123,7 +123,7 @@ Choose the "Hotspot Types" to consider (YES, MAYBE, NO; NO is off by default) in
 ## Step 10: Autotuning
 The stage **Autotuning** measures which suggestions, or which combination of them, really speed the program up.
 
-Click "Predict Selection" first: the [optimizer](../tools/Optimizer.md) predicts the best selection from the hotspot data. "Measure Speedup" compares its run time with the sequential program, and "Show Selected Suggestions" lists it, with a button that takes it to the stage Apply Suggestions. To let the autotuner search among all suggestions, click "Continue with Autotuning", which shows the following settings:
+Click "Predict Selection" first: the [optimizer](../tools/Optimizer.md) predicts the best selection from the hotspot data. "Measure Speedup" compares its run time with the sequential program, and "Apply" takes it to the stage Apply Suggestions. The tab "Selected Suggestions" lists it. To let the autotuner search among all suggestions instead, click "Show Settings", which shows the following settings, and then "Run Autotuning":
 
 ![Autotuning stage with the live plot](../assets/screenshots/gui_autotuning.svg)
 

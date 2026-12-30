@@ -20,7 +20,7 @@ and the check marks only know the suggestions, and a blocked row has no check bo
 for applying can reach one.
 """
 
-from typing import Any, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Collection, List, Mapping, Optional, Sequence, Set, Tuple
 
 from PySide6.QtCore import (
     QAbstractTableModel,
@@ -109,6 +109,7 @@ class SuggestionModel(QAbstractTableModel):
         super().__init__(parent)
         self.checkable = checkable
         self._columns = (*COLUMNS, *extra_columns)
+        self.centered_columns: Collection[str] = ()  # of the extra columns
         self._extra: Mapping[str, Sequence[ExtraCell]] = {}
         self._infos: List[SuggestionInfo] = []
         self._blocked: List[BlockedLoop] = []
@@ -245,6 +246,8 @@ class SuggestionModel(QAbstractTableModel):
         text, sort_key = cells[column]
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
             return text
+        if role == Qt.ItemDataRole.TextAlignmentRole and self._columns[len(COLUMNS) + column] in self.centered_columns:
+            return int(Qt.AlignmentFlag.AlignCenter)
         return sort_key if role == _SORT_ROLE else None
 
     def _blocked_data(self, loop: BlockedLoop, row: SuggestionInfo, column: int, role: int) -> Any:

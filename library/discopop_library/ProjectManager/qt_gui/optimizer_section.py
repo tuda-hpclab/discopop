@@ -6,13 +6,13 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""The predicted selection in the Autotuning stage: its state, its chart and what to do with it.
+"""The two steps of the Autotuning stage: their results, the charts of the prediction and what to do next.
 
-Shows what ``services/optimizer_selection.py`` reads from the disk; the panel runs the jobs and places the chart and the
-table.
+Shows what ``services/optimizer_selection.py`` and ``services/autotuner_results.py`` read from the disk; the panel runs
+the jobs and places the charts and the table.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -31,11 +31,10 @@ from discopop_library.ProjectManager.plots import selection_chart
 from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
 from discopop_library.ProjectManager.services import optimizer_selection as service
+from discopop_library.ProjectManager.services.autotuner_results import SearchResult, read_search_result
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
 from discopop_library.discopop_optimizer.utilities.progress import PHASES
 
-CONTINUE = "Continue with Autotuning"
-HIDE = "Hide Autotuning"
 MEASURE = "Measure Speedup"
 MEASURE_TIP = "Compares the run time of the sequential program and of the selection. The output is not checked."
 LEGEND = f'<span style="color:{selection_chart.SELECTED_COLOR}">■</span> selected&nbsp;&nbsp; ' + (
@@ -54,6 +53,19 @@ WAITING = "The solution is shown here as soon as the loops are selected."
 NO_CHART = "Predict a selection to see which loops pay off."
 OUTDATED = "Out of date: the suggestions, the hotspot data or the sources changed since."
 NOTHING_SELECTED = "The optimizer expects none of the rated loops to pay off."
+
+BEST = "★ best"
+APPLY = "Apply"
+PREDICTION_TITLE = "1 Prediction"
+SEARCH_TITLE = "2 Autotuning"
+NOT_SEARCHED = (
+    "Not run yet: searches for a better combination by measuring many of them, which takes longer than the prediction."
+)
+SEARCH_OUTDATED = "Out of date: the suggestions changed since."
+
+# the steps
+PREDICTION = "prediction"
+SEARCH = "search"
 
 # the states of the verdict
 GOOD = "good"
@@ -129,65 +141,84 @@ class _WaitingPage(QWidget):
 
 
 class OptimizerSection(QWidget):
-    """The card with the state of the prediction and the actions. ``chart`` and ``loops`` are placed by the panel."""
+    """The card with the two steps of the stage, the prediction and the search of the autotuner: their results and
+    actions. ``chart`` and ``suggestions`` are placed by the panel, which owns ``find_button`` and ``run_button``."""
 
     def __init__(
         self,
         dot_dp: str,
+        find_button: widgets.RunStopButton,
+        run_button: widgets.RunStopButton,
         apply_selection: Callable[[], None],
+        apply_search: Callable[[], None],
         measure: Callable[[], None],
         stop: Callable[[], None],
-        toggle_autotuning: Callable[[], None],
-        change_settings: Callable[[], None],
-        show_suggestions: Callable[[], None],
-        apply_search: Callable[[Sequence[str]], object],
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._dot_dp = dot_dp
         self.selection: Optional[Selection] = None
         self.measurements: List[SelectionMeasurement] = []
+        self.search = SearchResult()
         self.verdict = OPEN
+        # the step with the better combination for the configuration: PREDICTION, SEARCH or empty
+        self.best = ""
 
         self.predict_label = QLabel()
         self.measure_label = QLabel()
-        self.predict_label.setWordWrap(True)
-        self.measure_label.setWordWrap(True)
+        self.search_label = QLabel()
+        for label in (self.predict_label, self.measure_label, self.search_label):
+            label.setWordWrap(True)
+        self.best_labels = {step: QLabel(BEST) for step in (PREDICTION, SEARCH)}
+        for label in self.best_labels.values():
+            widgets.set_label_color(label, widgets.STATUS_OK)
         self.all_inputs_check = QCheckBox()
         self.all_inputs_check.setToolTip(
             "A selection which is good for large inputs can be slower for small ones. Every input takes further runs."
         )
         self.banner = widgets.WarningBanner()
-        # a tab of its own: what was selected, and the buttons which apply it
-        self.suggestions = SelectedSuggestions(dot_dp, apply_selection, apply_search)
-        self.apply_button = self.suggestions.apply_button
-        self.show_button = widgets.create_button("Show Selected Suggestions", show_suggestions)
+        self.suggestions = SelectedSuggestions(dot_dp)
+        self.find_button = find_button
+        self.run_button = run_button
         self.measure_button = widgets.RunStopButton(MEASURE, measure, stop)
         self.measure_button.setToolTip(MEASURE_TIP)
-        self.continue_button = widgets.create_button(CONTINUE, toggle_autotuning)
+        self.apply_button = widgets.create_button(APPLY, apply_selection)
+        self.apply_button.setToolTip("Open Apply Suggestions with the predicted selection")
+        self.apply_search_button = widgets.create_button(APPLY, apply_search)
+        self.apply_search_button.setToolTip("Open Apply Suggestions with the combination the autotuning found")
         self.run_label = widgets.caption_label("")
-        self.run_label.setWordWrap(False)
-        self.settings_button = widgets.create_button("Change…", change_settings)
 
-        steps = widgets.FormSection("Predicted Selection")
+        card = widgets.FormSection()
         # a grid: the rows of a form are too low for wrapped labels
         rows = QGridLayout()
         rows.setColumnStretch(1, 1)
-        rows.setHorizontalSpacing(12)
-        top_right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
-        rows.addWidget(QLabel("Prediction:"), 0, 0, top_right)
-        rows.addWidget(self.predict_label, 0, 1)
-        rows.addWidget(QLabel("Measurement:"), 1, 0, top_right)
-        rows.addWidget(self.measure_label, 1, 1)
-        # how it is measured; while a search is set up, its settings say that
-        self.measurement_settings = QWidget()
-        run_row = widgets.hbox(self.run_label, self.settings_button, None, spacing=10)
-        self.measurement_settings.setLayout(widgets.vbox(run_row, self.all_inputs_check))
-        rows.addWidget(self.measurement_settings, 2, 1)
-        actions = widgets.hbox(self.show_button, self.measure_button, self.continue_button, None)
-        steps_layout = cast(QVBoxLayout, steps.layout())
-        steps_layout.addLayout(rows)
-        steps_layout.addLayout(actions)
+        rows.setHorizontalSpacing(16)
+        self.search_actions = widgets.hbox(run_button, self.apply_search_button, None)
+        prediction = (
+            self.predict_label,
+            self.measure_label,
+            widgets.hbox(find_button, self.measure_button, self.apply_button, None),
+            self.run_label,
+            self.all_inputs_check,
+        )
+        row = 0
+        for step, title, lines in (
+            (PREDICTION, PREDICTION_TITLE, prediction),
+            (SEARCH, SEARCH_TITLE, (self.search_label, self.search_actions)),
+        ):
+            if row:
+                rows.setRowMinimumHeight(row, 8)
+                row += 1
+            rows.addWidget(widgets.heading_label(title), row, 0, Qt.AlignmentFlag.AlignTop)
+            rows.addWidget(self.best_labels[step], row, 2, Qt.AlignmentFlag.AlignTop)
+            for line in lines:
+                if isinstance(line, QWidget):
+                    # beside the mark of the better step, or below it
+                    rows.addWidget(line, row, 1, 1, 1 if line is lines[0] else 2)
+                else:
+                    rows.addLayout(line, row, 0, 1, 3)  # the buttons need the room in narrow windows
+                row += 1
+        cast(QVBoxLayout, card.layout()).addLayout(rows)
 
         self.chart = QStackedWidget()
         self.chart.addWidget(widgets.empty_state_label(NO_CHART))
@@ -207,16 +238,14 @@ class OptimizerSection(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(widgets.CARD_SPACING)
-        layout.addWidget(steps)
+        layout.addWidget(card)
         layout.addWidget(self.banner)
         # the chart below gives way, not the buttons
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        self.set_autotuning_shown(False)
         self.banner.hide()
 
-    def set_autotuning_shown(self, shown: bool) -> None:
-        self.continue_button.setText(HIDE if shown else CONTINUE)
-        self.measurement_settings.setVisible(not shown)
+    def add_settings_button(self, button: QWidget) -> None:
+        self.search_actions.insertWidget(1, button)
 
     def other_configurations(self, configuration: Optional[str]) -> List[str]:
         """The other configurations to be measured: those with hotspot data, if the user wants it."""
@@ -227,18 +256,21 @@ class OptimizerSection(QWidget):
     def _get_others(self, configuration: Optional[str]) -> List[str]:
         return [c for c in service.configurations_with_hotspots(self._dot_dp) if c != configuration]
 
-    def show_step(self, step: int, text: str) -> None:
-        """What a running step does. The results of an earlier run are not valid any more."""
+    def disable_actions(self) -> None:
+        """While a step runs; :meth:`refresh` decides again after it."""
+        for button in (self.apply_button, self.apply_search_button, self.measure_button):
+            button.setEnabled(False)
+
+    def show_step(self, label: QLabel, text: str) -> None:
+        """What a running step does, in the label of its result."""
         self.banner.hide()
-        self.apply_button.setEnabled(False)
-        self.measure_button.setEnabled(False)
-        label = self.predict_label if step == 1 else self.measure_label
         label.setText(text)
+        label.show()
         widgets.set_label_color(label, widgets.STATUS_BUSY)
 
     def start_waiting(self) -> None:
         """The optimizer runs: its progress is shown instead of the results until :meth:`end_waiting`."""
-        self.show_step(1, "The optimizer rates the loops…")
+        self.show_step(self.predict_label, "The optimizer rates the loops…")
         self._is_waiting = True
         self.waiting_page.start()
         self.chart.setCurrentWidget(self.waiting_page)
@@ -258,7 +290,9 @@ class OptimizerSection(QWidget):
         outdated = service.is_outdated(self._dot_dp)
         self._show_prediction(outdated)
         self._show_measurements(outdated)
-        self.suggestions.refresh(self.selection, self.measurements, outdated, configuration)
+        self.search = read_search_result(self._dot_dp, configuration or "")
+        self._show_search(configuration)
+        self.suggestions.refresh(self.selection, self.search, configuration)
         problem = error or self._get_problem(configuration)
         self.verdict = BAD if problem else GOOD if self.measurements and not outdated else OPEN
         self.banner.setVisible(bool(problem))
@@ -267,12 +301,65 @@ class OptimizerSection(QWidget):
         selected = self.selection is not None and bool(self.selection.suggestions) and not outdated
         self.apply_button.setEnabled(selected and all(m.status == service.VALID for m in self.measurements))
         self.measure_button.setEnabled(selected)
-        # what to do next is the primary action
-        for button in (self.show_button, self.apply_button):
-            self._set_primary(button, self.verdict == GOOD)
-        self._set_primary(self.measure_button, selected and self.verdict == OPEN)
-        self._set_primary(self.continue_button, self.verdict == BAD and not error)
+        self.apply_search_button.setEnabled(bool(self.search.suggestions) and not self.search.is_outdated)
+        self.best = self._get_best(configuration)
+        for step, label in self.best_labels.items():
+            label.setVisible(self.best == step and self.verdict != OPEN and self.search.exists)
+        next_button = self._get_next(selected, bool(error))
+        for button in (
+            self.find_button,
+            self.measure_button,
+            self.apply_button,
+            self.run_button,
+            self.apply_search_button,
+        ):
+            self._set_primary(button, button is next_button)
         self._draw_chart()
+
+    def _get_best(self, configuration: Optional[str]) -> str:
+        search = self.search
+        found = bool(search.suggestions) and not search.is_outdated
+        if self.verdict == GOOD and self.selection is not None:
+            is_same = set(search.suggestions) == set(self.selection.suggestions)
+            # speedups of different machines are not comparable
+            is_faster = not search.machine and search.speedup is not None and self._is_faster(search, configuration)
+            if not found or is_same or is_faster:
+                return PREDICTION
+        return SEARCH if found else ""
+
+    def _is_faster(self, search: SearchResult, configuration: Optional[str]) -> bool:
+        """Clearly: single measurements differ."""
+        return any(
+            m.configuration == configuration and m.speedup > (search.speedup or 0.0) * (1 + service.MIN_GAIN)
+            for m in self.measurements
+        )
+
+    def _get_next(self, selected: bool, failed: bool) -> Optional[QPushButton]:
+        """The recommended action, None after a failed step."""
+        if failed:
+            return None
+        if selected and self.verdict == OPEN:
+            return self.measure_button
+        if self.best:
+            return self.apply_button if self.best == PREDICTION else self.apply_search_button
+        return self.run_button if self.verdict == BAD else self.find_button
+
+    def _show_search(self, configuration: Optional[str]) -> None:
+        search = self.search
+        text, color = NOT_SEARCHED, widgets.STATUS_IDLE
+        if search.exists and search.is_outdated:
+            text, color = SEARCH_OUTDATED, widgets.STATUS_STOP
+        elif search.exists and not search.suggestions:
+            text = f"No combination was faster than the sequential program for {configuration}"
+        elif search.exists:
+            count = len(search.suggestions)
+            text, color = f"{count} suggestion{'' if count == 1 else 's'} selected", widgets.STATUS_OK
+            if search.speedup is not None:
+                text += f", {configuration}: {search.speedup:.2f}x"
+            if search.machine:
+                text += " on " + search.machine
+        self.search_label.setText(text)
+        widgets.set_label_color(self.search_label, color)
 
     def _draw_chart(self) -> None:
         if self._is_waiting:
@@ -315,6 +402,7 @@ class OptimizerSection(QWidget):
             if outdated:
                 color = widgets.STATUS_IDLE
         self.measure_label.setText(text)
+        self.measure_label.setVisible(self.selection is not None)
         widgets.set_label_color(self.measure_label, color)
 
     def _get_problem(self, configuration: Optional[str]) -> str:
@@ -337,12 +425,6 @@ class OptimizerSection(QWidget):
     @staticmethod
     def _set_primary(button: QPushButton, primary: bool) -> None:
         widgets.set_button_variant(button, widgets.VARIANT_PRIMARY if primary else widgets.VARIANT_DEFAULT)
-
-    def is_faster_than(self, speedup: float, configuration: Optional[str]) -> bool:
-        """Whether the measured selection is good and clearly faster than another combination for ``configuration``."""
-        return self.verdict == GOOD and any(
-            m.configuration == configuration and m.speedup > speedup * (1 + service.MIN_GAIN) for m in self.measurements
-        )
 
     def chip(self) -> Optional[Tuple[str, str]]:
         """Level and text for the header of the panel; None: nothing was predicted."""

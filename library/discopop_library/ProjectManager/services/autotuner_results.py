@@ -10,9 +10,12 @@
 
 import json
 import os
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from discopop_library.ProjectManager.services.apply_transaction import write_json_atomically
+from discopop_library.ProjectManager.services.patches import discover_suggestion_ids
 
 
 def autotuner_results_path(dot_dp_path: str) -> str:
@@ -36,18 +39,37 @@ def read_autotuner_machine(dot_dp_path: str, configuration: str) -> str:
     return str(_read_result(dot_dp_path, configuration).get("machine", ""))
 
 
-def read_autotuner_speedup(dot_dp_path: str, configuration: str) -> Optional[float]:
-    """Of the selection of ``configuration``, None without a result."""
-    speedup = _read_result(dot_dp_path, configuration).get("speedup")
-    return float(speedup) if isinstance(speedup, (int, float)) else None
+@dataclass(frozen=True)
+class SearchResult:
+    """What the autotuner found for a configuration."""
+
+    exists: bool = False
+    suggestions: Tuple[str, ...] = ()
+    speedup: Optional[float] = None
+    machine: str = ""  # the cluster it was measured on; empty: this computer
+    # the ids can belong to other loops now, or are gone
+    is_outdated: bool = False
 
 
-def are_autotuner_results_outdated(dot_dp_path: str) -> bool:
-    """Whether the patterns were detected again since: the ids can belong to other loops now."""
+def read_search_result(dot_dp_path: str, configuration: str) -> SearchResult:
+    entry = _read_result(dot_dp_path, configuration)
+    if not entry:
+        return SearchResult()
+    suggestions = tuple(read_autotuner_applied_suggestions(dot_dp_path, configuration))
+    speedup = entry.get("speedup")
+    return SearchResult(
+        True,
+        suggestions,
+        float(speedup) if isinstance(speedup, (int, float)) else None,
+        read_autotuner_machine(dot_dp_path, configuration),
+        _are_patterns_newer(dot_dp_path) or not set(suggestions) <= set(discover_suggestion_ids(dot_dp_path)),
+    )
+
+
+def _are_patterns_newer(dot_dp_path: str) -> bool:
     try:
-        return os.path.getmtime(os.path.join(dot_dp_path, "explorer", "patterns.json")) > os.path.getmtime(
-            autotuner_results_path(dot_dp_path)
-        )
+        patterns_time = os.path.getmtime(os.path.join(dot_dp_path, "explorer", "patterns.json"))
+        return patterns_time > os.path.getmtime(autotuner_results_path(dot_dp_path))
     except OSError:
         return False
 
@@ -69,6 +91,7 @@ def _read_results(dot_dp_path: str) -> Dict[str, Any]:
 class PreviousResults:
     """The results before the speedup of a given combination is measured: the autotuner stores such a combination as the
     best one of the configuration, although its output is not checked and an earlier search may have found a better one.
+    The progress of that search is kept as well, for its charts.
     """
 
     def __init__(self, dot_dp_path: str) -> None:
@@ -76,9 +99,15 @@ class PreviousResults:
         self._path = autotuner_results_path(dot_dp_path)
         self._results = _read_results(dot_dp_path)
         self._times = _modification_times(self._path)
+        self._progress_path = Path(dot_dp_path, "auto_tuner", "progress.jsonl")
+        self._progress = self._progress_path.read_bytes() if self._progress_path.is_file() else None
 
     def restore(self, configuration: str) -> None:
         """Bring the previous result of ``configuration`` back, or remove the new one if there was none."""
+        if self._progress is not None:
+            self._progress_path.write_bytes(self._progress)
+        else:
+            self._progress_path.unlink(missing_ok=True)
         results = _read_results(self._dot_dp_path)
         previous = self._results.get(configuration)
         if results.get(configuration) == previous:
