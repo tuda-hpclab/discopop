@@ -6,7 +6,7 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""The chart of the predicted selection: the saving per loop and, once it was measured, its speedups."""
+"""The charts of the predicted selection: the saving per loop and, once it was measured, its speedups."""
 
 from typing import Any, List, Sequence
 
@@ -37,20 +37,13 @@ def needed_height(selection: Selection, measurements: Sequence[SelectionMeasurem
     return count_rows(selection, measurements) * _ROW_PX + _FRAME_PX
 
 
-def render(figure: Any, selection: Selection, measurements: Sequence[SelectionMeasurement]) -> None:
-    """Draw into ``figure`` (cleared first). Caller redraws the canvas."""
+def render_loops(figure: Any, selection: Selection, rows: int) -> None:
+    """Draw the predicted savings into ``figure`` (cleared first). Caller redraws the canvas.
+
+    ``rows``: see :func:`count_rows`; the same for both charts, so their bars are equally thick next to each other.
+    """
     figure.clear()
-    rows = count_rows(selection, measurements)
-    if measurements:
-        grid = figure.add_gridspec(1, 2, width_ratios=[3, 2])
-        _render_loops(figure.add_subplot(grid[0]), selection, rows)
-        _render_measurements(figure.add_subplot(grid[1]), measurements, rows)
-    else:
-        _render_loops(figure.add_subplot(111), selection, rows)
-    interaction.setup_interaction(figure, str)
-
-
-def _render_loops(ax: Any, selection: Selection, rows: int) -> None:
+    ax = figure.add_subplot(111)
     loops = shown_loops(selection.loops)
     for row, loop in enumerate(loops):
         # slower than sequential by a multiple says no more than "slower", but would hide the other bars
@@ -63,9 +56,13 @@ def _render_loops(ax: Any, selection: Selection, rows: int) -> None:
         title += f" ({len(loops)} of {len(selection.loops)} loops)"
     _finish(ax, [loop.loop for loop in loops], title, "time saved [%]", rows)
     ax.axvline(0, color=OTHER_COLOR, linewidth=1)
+    interaction.setup_interaction(figure, str)
 
 
-def _render_measurements(ax: Any, measurements: Sequence[SelectionMeasurement], rows: int) -> None:
+def render_measurements(figure: Any, measurements: Sequence[SelectionMeasurement], rows: int) -> None:
+    """Draw the measured speedups into ``figure`` (cleared first). Caller redraws the canvas."""
+    figure.clear()
+    ax = figure.add_subplot(111)
     names = []
     for row, measurement in enumerate(measurements):
         valid = measurement.status == mode_style.STATUS_ORDER[0]
@@ -74,7 +71,7 @@ def _render_measurements(ax: Any, measurements: Sequence[SelectionMeasurement], 
         interaction.attach(bar, measurement.configuration + ": " + measurement.describe())
         _label_bar(ax, length, row, f"{length:.2f}x" if valid else measurement.describe())
         names.append(measurement.configuration)
-    _finish(ax, names, "Measured speedup of the selection", "speedup", rows)
+    _finish(ax, names, "Measured speedup", "speedup", rows)
     ax.set_xlim(0, max(1.25, 1.2 * max(m.speedup for m in measurements)))
     ax.axvline(1, color=OTHER_COLOR, linewidth=1.5, linestyle="--")
     ax.annotate(
@@ -86,6 +83,7 @@ def _render_measurements(ax: Any, measurements: Sequence[SelectionMeasurement], 
         fontsize=mode_style.ANNOTATION_SIZE,
         color="#5f6368",
     )
+    interaction.setup_interaction(figure, str)
 
 
 def _label_bar(ax: Any, length: float, row: int, text: str) -> None:
@@ -104,7 +102,7 @@ def _label_bar(ax: Any, length: float, row: int, text: str) -> None:
 def _finish(ax: Any, names: Sequence[str], title: str, label: str, rows: int) -> None:
     ax.set_yticks(range(len(names)), names)
     ax.set_ylim(rows - 0.4, -0.6)
-    ax.margins(x=0.15)
+    ax.margins(x=0.2)  # room for the labels of the bars
     ax.set_xlabel(label)
     ax.set_title(title, loc="left", fontsize=mode_style.AXIS_LABEL_SIZE)
     mode_style.style_axes(ax)

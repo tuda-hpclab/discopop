@@ -23,7 +23,7 @@ def test_the_selected_loops_come_first_and_the_rest_is_cut() -> None:
     shown = selection_chart.shown_loops(loops)
     assert [loop.suggestion for loop in shown[:3]] == ["3", "30", "0"] and len(shown) == selection_chart.MAX_LOOPS
     figure: Any = Figure()
-    selection_chart.render(figure, Selection(tuple(loops), (), ("3", "30")), [])
+    selection_chart.render_loops(figure, Selection(tuple(loops), (), ("3", "30")), 60)
     [axes] = figure.axes
     assert "(60 of 80 loops)" in axes.get_title(loc="left")
     few = Selection(tuple(loops[:2]), (), ())
@@ -37,9 +37,13 @@ def test_the_measured_speedups_are_shown_next_to_the_prediction() -> None:
         SelectionMeasurement("small", "valid", 1.0, 2.0),
         SelectionMeasurement("wrong", "invalid", 1.0, 0.1),
     ]
-    figure: Any = Figure()
-    selection_chart.render(figure, Selection(loops, (), ("1",)), measurements)
-    prediction, measured = figure.axes
+    selection = Selection(loops, (), ("1",))
+    rows = selection_chart.count_rows(selection, measurements)
+    figures: List[Any] = [Figure(), Figure()]
+    selection_chart.render_loops(figures[0], selection, rows)
+    selection_chart.render_measurements(figures[1], measurements, rows)
+    [prediction], [measured] = figures[0].axes, figures[1].axes
+    assert prediction.get_ylim() == measured.get_ylim()
     # a loop which gets much slower does not hide the others, the label tells the value
     assert min(bar.get_width() for bar in prediction.patches) == -100 and "-2000%" in _texts(prediction)
     assert [bar.get_width() for bar in measured.patches] == [2.0, 0.5, 0.0]

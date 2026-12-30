@@ -244,7 +244,7 @@ The stage finds a fast combination of suggestions for the selected configuration
 Then there are three ways to go on; the recommended one is highlighted:
 
 - **Apply Selection** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not measured or is not faster, and is not available if the program with the selection fails.
-- **Measure Speedup** runs the sequential program and the program with exactly this selection, at least three times each, and adds the speedup to the chart. *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. Only the run times are compared: `validate.sh` is not run (the *Execute* stage does that), and the results of an earlier search are kept.
+- **Measure Speedup** runs the sequential program and the program with exactly this selection, at least three times each, and shows the speedup in a chart of its own next to the prediction. *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. Only the run times are compared: `validate.sh` is not run (the *Execute* stage does that), and the results of an earlier search are kept.
 - **Continue with Autotuning** searches for a better combination, see below. The stage recommends it if no good selection was found (nothing to select, a failing program, or less than 2 % faster over all measured inputs), but never starts the search by itself.
 
 A change of the sources, the suggestions or the hotspot data afterwards marks the selection as out of date.

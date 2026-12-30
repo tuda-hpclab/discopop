@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QFrame,
     QGridLayout,
     QHeaderView,
     QLabel,
@@ -43,7 +44,12 @@ MEASURE_TIP = "Compares the run time of the sequential program and of the select
 LEGEND = f'<span style="color:{selection_chart.SELECTED_COLOR}">■</span> selected&nbsp;&nbsp; ' + (
     f'<span style="color:{selection_chart.OTHER_COLOR}">■</span> not selected'
 )
-_CHART_WIDTH_PX = 560  # narrower, the titles are cut
+MEASUREMENTS_LEGEND = f'<span style="color:{selection_chart.SELECTED_COLOR}">■</span> faster&nbsp;&nbsp; ' + (
+    f'<span style="color:{selection_chart.OTHER_COLOR}">■</span> not faster, or failed'
+)
+# narrower, the titles are cut
+_LOOPS_WIDTH_PX = 560
+_MEASUREMENTS_WIDTH_PX = 280
 NOT_PREDICTED = "Not run yet: the optimizer predicts the most beneficial loops from the hotspot data."
 NOT_MEASURED = "Not run yet: compares the run time of the selection with the sequential program."
 NO_CHART = "Predict a selection to see which loops pay off."
@@ -65,6 +71,23 @@ def _caption(text: str) -> QLabel:
     label = widgets.caption_label(text)
     label.setContentsMargins(8, 4, 8, 4)
     return label
+
+
+class _ChartCard(QFrame):
+    """A chart in a frame, below a caption that does not scroll with it."""
+
+    def __init__(self, caption: str) -> None:
+        super().__init__()
+        self.setObjectName(widgets.CARD_NAME)
+        canvas_widget, self.figure, self.canvas, _toolbar = chart_embedding.create_canvas(toolbar=False)
+        self.area = chart_embedding.ScrollableChart(canvas_widget, self.canvas)
+        layout = widgets.vbox(_caption(caption), self.area, margins=4)
+        layout.setStretchFactor(self.area, 1)
+        self.setLayout(layout)
+
+    def redraw(self, width: int, height: int) -> None:
+        self.area.set_needed_size(width, height)
+        chart_embedding.redraw(self.canvas)
 
 
 class OptimizerSection(QWidget):
@@ -123,14 +146,15 @@ class OptimizerSection(QWidget):
         steps_layout.addLayout(rows)
         steps_layout.addLayout(actions)
 
-        canvas_widget, self.figure, self.canvas, _toolbar = chart_embedding.create_canvas(toolbar=False)
         self.chart = QStackedWidget()
         self.chart.addWidget(widgets.empty_state_label(NO_CHART))
-        self.chart_area = chart_embedding.ScrollableChart(canvas_widget, self.canvas)
+        # each chart in a frame of its own and scrolled on its own
+        self.loops_chart = _ChartCard(LEGEND)
+        self.measurements_chart = _ChartCard(MEASUREMENTS_LEGEND)
         chart_page = QWidget()
-        # above the scrolled part, so it stays visible
-        page_layout = widgets.vbox(_caption(LEGEND), self.chart_area)
-        page_layout.setStretchFactor(self.chart_area, 1)
+        page_layout = widgets.hbox(self.loops_chart, self.measurements_chart, margins=4, spacing=10)
+        page_layout.setStretch(0, 3)
+        page_layout.setStretch(1, 2)
         chart_page.setLayout(page_layout)
         self.chart.addWidget(chart_page)
 
@@ -208,11 +232,14 @@ class OptimizerSection(QWidget):
         if self.selection is None or not self.selection.loops:
             self.chart.setCurrentIndex(0)
             return
-        selection_chart.render(self.figure, self.selection, self.measurements)
-        # two charts next to each other once it was measured
-        width = _CHART_WIDTH_PX * (5 if self.measurements else 3) // 3
-        self.chart_area.set_needed_size(width, selection_chart.needed_height(self.selection, self.measurements))
-        chart_embedding.redraw(self.canvas)
+        rows = selection_chart.count_rows(self.selection, self.measurements)
+        height = selection_chart.needed_height(self.selection, self.measurements)
+        selection_chart.render_loops(self.loops_chart.figure, self.selection, rows)
+        self.loops_chart.redraw(_LOOPS_WIDTH_PX, height)
+        self.measurements_chart.setVisible(bool(self.measurements))
+        if self.measurements:
+            selection_chart.render_measurements(self.measurements_chart.figure, self.measurements, rows)
+            self.measurements_chart.redraw(_MEASUREMENTS_WIDTH_PX, height)
         self.chart.setCurrentIndex(1)
 
     def _show_prediction(self, outdated: bool) -> None:
