@@ -16,28 +16,24 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QFrame,
     QGridLayout,
-    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from discopop_library.ProjectManager.plots import selection_chart
 from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
+from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
 from discopop_library.ProjectManager.services import optimizer_selection as service
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
 from discopop_library.discopop_optimizer.utilities.progress import PHASES
 
-COLUMNS = ("ID", "Loop", "Predicted saving", "Result")
 CONTINUE = "Continue with Autotuning"
 HIDE = "Hide Autotuning"
 MEASURE = "Measure Speedup"
@@ -58,10 +54,6 @@ WAITING = "The solution is shown here as soon as the loops are selected."
 NO_CHART = "Predict a selection to see which loops pay off."
 OUTDATED = "Out of date: the suggestions, the hotspot data or the sources changed since."
 NOTHING_SELECTED = "The optimizer expects none of the rated loops to pay off."
-COVERAGE = (
-    "Rated are do-all and reduction loops of hot functions with hotspot measurements. Tasks, agent-approved "
-    "suggestions and all other loops are only tried by the autotuning."
-)
 
 # the states of the verdict
 GOOD = "good"
@@ -147,6 +139,8 @@ class OptimizerSection(QWidget):
         stop: Callable[[], None],
         toggle_autotuning: Callable[[], None],
         change_settings: Callable[[], None],
+        show_suggestions: Callable[[], None],
+        apply_search: Callable[[Sequence[str]], object],
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -164,7 +158,10 @@ class OptimizerSection(QWidget):
             "A selection which is good for large inputs can be slower for small ones. Every input takes further runs."
         )
         self.banner = widgets.WarningBanner()
-        self.apply_button = widgets.create_button("Apply Selection", apply_selection)
+        # a tab of its own: what was selected, and the buttons which apply it
+        self.suggestions = SelectedSuggestions(dot_dp, apply_selection, apply_search)
+        self.apply_button = self.suggestions.apply_button
+        self.show_button = widgets.create_button("Show Selected Suggestions", show_suggestions)
         self.measure_button = widgets.RunStopButton(MEASURE, measure, stop)
         self.measure_button.setToolTip(MEASURE_TIP)
         self.continue_button = widgets.create_button(CONTINUE, toggle_autotuning)
@@ -187,7 +184,7 @@ class OptimizerSection(QWidget):
         run_row = widgets.hbox(self.run_label, self.settings_button, None, spacing=10)
         self.measurement_settings.setLayout(widgets.vbox(run_row, self.all_inputs_check))
         rows.addWidget(self.measurement_settings, 2, 1)
-        actions = widgets.hbox(self.apply_button, self.measure_button, self.continue_button, None)
+        actions = widgets.hbox(self.show_button, self.measure_button, self.continue_button, None)
         steps_layout = cast(QVBoxLayout, steps.layout())
         steps_layout.addLayout(rows)
         steps_layout.addLayout(actions)
@@ -206,18 +203,6 @@ class OptimizerSection(QWidget):
         self.waiting_page = _WaitingPage()
         self.chart.addWidget(self.waiting_page)
         self._is_waiting = False
-
-        self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels(list(COLUMNS))
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setAlternatingRowColors(True)
-        self.table.setShowGrid(False)
-        self.loops = QWidget()
-        self.loops.setLayout(widgets.vbox(_caption(COVERAGE), self.table))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -273,7 +258,7 @@ class OptimizerSection(QWidget):
         outdated = service.is_outdated(self._dot_dp)
         self._show_prediction(outdated)
         self._show_measurements(outdated)
-        self._fill_table()
+        self.suggestions.refresh(self.selection, self.measurements, outdated, configuration)
         problem = error or self._get_problem(configuration)
         self.verdict = BAD if problem else GOOD if self.measurements and not outdated else OPEN
         self.banner.setVisible(bool(problem))
@@ -283,7 +268,8 @@ class OptimizerSection(QWidget):
         self.apply_button.setEnabled(selected and all(m.status == service.VALID for m in self.measurements))
         self.measure_button.setEnabled(selected)
         # what to do next is the primary action
-        self._set_primary(self.apply_button, self.verdict == GOOD)
+        for button in (self.show_button, self.apply_button):
+            self._set_primary(button, self.verdict == GOOD)
         self._set_primary(self.measure_button, selected and self.verdict == OPEN)
         self._set_primary(self.continue_button, self.verdict == BAD and not error)
         self._draw_chart()
@@ -348,25 +334,15 @@ class OptimizerSection(QWidget):
     def _continue_hint() -> str:
         return "The autotuning can search for a better combination by measuring many of them, which takes longer."
 
-    def _fill_table(self) -> None:
-        loops = self.selection.loops if self.selection is not None else ()
-        self.table.setRowCount(len(loops))
-        for row, loop in enumerate(loops):
-            texts: Sequence[str] = (loop.suggestion, loop.loop, f"{loop.saved_share:.1%}", loop.reason)
-            for column, text in enumerate(texts):
-                item = QTableWidgetItem(text)
-                item.setToolTip(text)
-                if column == 2:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                if loop.selected:
-                    font = item.font()
-                    font.setBold(True)
-                    item.setFont(font)
-                self.table.setItem(row, column, item)
-
     @staticmethod
     def _set_primary(button: QPushButton, primary: bool) -> None:
         widgets.set_button_variant(button, widgets.VARIANT_PRIMARY if primary else widgets.VARIANT_DEFAULT)
+
+    def is_faster_than(self, speedup: float, configuration: Optional[str]) -> bool:
+        """Whether the measured selection is good and clearly faster than another combination for ``configuration``."""
+        return self.verdict == GOOD and any(
+            m.configuration == configuration and m.speedup > speedup * (1 + service.MIN_GAIN) for m in self.measurements
+        )
 
     def chip(self) -> Optional[Tuple[str, str]]:
         """Level and text for the header of the panel; None: nothing was predicted."""

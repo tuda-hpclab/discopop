@@ -36,6 +36,22 @@ def read_autotuner_machine(dot_dp_path: str, configuration: str) -> str:
     return str(_read_result(dot_dp_path, configuration).get("machine", ""))
 
 
+def read_autotuner_speedup(dot_dp_path: str, configuration: str) -> Optional[float]:
+    """Of the selection of ``configuration``, None without a result."""
+    speedup = _read_result(dot_dp_path, configuration).get("speedup")
+    return float(speedup) if isinstance(speedup, (int, float)) else None
+
+
+def are_autotuner_results_outdated(dot_dp_path: str) -> bool:
+    """Whether the patterns were detected again since: the ids can belong to other loops now."""
+    try:
+        return os.path.getmtime(os.path.join(dot_dp_path, "explorer", "patterns.json")) > os.path.getmtime(
+            autotuner_results_path(dot_dp_path)
+        )
+    except OSError:
+        return False
+
+
 def _read_result(dot_dp_path: str, configuration: str) -> Dict[str, Any]:
     result: Dict[str, Any] = _read_results(dot_dp_path).get(configuration, {})
     return result

@@ -20,7 +20,7 @@ and the check marks only know the suggestions, and a blocked row has no check bo
 for applying can reach one.
 """
 
-from typing import Any, List, Optional, Sequence, Set, Tuple
+from typing import Any, List, Mapping, Optional, Sequence, Set, Tuple
 
 from PySide6.QtCore import (
     QAbstractTableModel,
@@ -72,6 +72,9 @@ _MISSING = "—"
 _SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 _APPROVAL_TYPE_WIDTH = 230
 
+# a cell of a column of the caller: its text and its sort key
+ExtraCell = Tuple[str, Tuple[Any, ...]]
+
 _Index = Any  # QModelIndex or QPersistentModelIndex
 
 
@@ -102,9 +105,11 @@ class SuggestionModel(QAbstractTableModel):
 
     checks_changed = Signal()
 
-    def __init__(self, checkable: bool, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, checkable: bool, parent: Optional[QWidget] = None, extra_columns: Sequence[str] = ()) -> None:
         super().__init__(parent)
         self.checkable = checkable
+        self._columns = (*COLUMNS, *extra_columns)
+        self._extra: Mapping[str, Sequence[ExtraCell]] = {}
         self._infos: List[SuggestionInfo] = []
         self._blocked: List[BlockedLoop] = []
         self._blocked_rows: List[SuggestionInfo] = []
@@ -121,10 +126,13 @@ class SuggestionModel(QAbstractTableModel):
         infos: Sequence[SuggestionInfo],
         checked: Optional[Set[str]] = None,
         blocked: Sequence[BlockedLoop] = (),
+        extra: Optional[Mapping[str, Sequence[ExtraCell]]] = None,
     ) -> None:
         """Replace the rows; ``checked``: the IDs with a check mark (default: all of them); ``blocked``: loops shown
-        in rows of their own, which are not suggestions and have no check mark."""
+        in rows of their own, which are not suggestions and have no check mark; ``extra``: ID -> the cells of the
+        extra columns."""
         self.beginResetModel()
+        self._extra = extra or {}
         self._infos = list(infos)
         self._blocked = list(blocked)
         self._blocked_rows = [_blocked_row(loop) for loop in self._blocked]
@@ -173,14 +181,14 @@ class SuggestionModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self._infos) + len(self._blocked)
 
     def columnCount(self, parent: _Index = QModelIndex()) -> int:  # noqa: N802 (Qt's name)
-        return 0 if parent.isValid() else len(COLUMNS) + self.offset
+        return 0 if parent.isValid() else len(self._columns) + self.offset
 
     def headerData(  # noqa: N802 (Qt's name)
         self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
     ) -> Any:
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
             column = section - self.offset
-            return COLUMNS[column] if 0 <= column < len(COLUMNS) else ""
+            return self._columns[column] if 0 <= column < len(self._columns) else ""
         return None
 
     def flags(self, index: _Index) -> Qt.ItemFlag:
@@ -195,6 +203,8 @@ class SuggestionModel(QAbstractTableModel):
             return None
         loop = self.blocked_at(index.row())
         column = index.column() - self.offset
+        if column >= len(COLUMNS):
+            return self._extra_data(info, column - len(COLUMNS), role)
         if loop is not None:
             return self._blocked_data(loop, info, column, role)
         if column < 0:
@@ -227,6 +237,15 @@ class SuggestionModel(QAbstractTableModel):
         if role == _SORT_ROLE:
             return self.sort_key(info, column)
         return None
+
+    def _extra_data(self, info: SuggestionInfo, column: int, role: int) -> Any:
+        cells = self._extra.get(info.id, ())
+        if column >= len(cells):
+            return None
+        text, sort_key = cells[column]
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
+            return text
+        return sort_key if role == _SORT_ROLE else None
 
     def _blocked_data(self, loop: BlockedLoop, row: SuggestionInfo, column: int, role: int) -> Any:
         if column < 0:  # no check box: a blocked loop has no patch to select
@@ -357,10 +376,11 @@ class SuggestionTable(QWidget):
         *,
         checkable: bool = False,
         empty_text: str = NO_SUGGESTIONS_TEXT,
+        extra_columns: Sequence[str] = (),
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self.model = SuggestionModel(checkable, self)
+        self.model = SuggestionModel(checkable, self, extra_columns)
         self.proxy = _FilterProxy(self)
         self.proxy.setSourceModel(self.model)
         self.empty_text = empty_text
@@ -443,11 +463,13 @@ class SuggestionTable(QWidget):
         infos: Sequence[SuggestionInfo],
         checked: Optional[Set[str]] = None,
         blocked: Sequence[BlockedLoop] = (),
+        extra: Optional[Mapping[str, Sequence[ExtraCell]]] = None,
     ) -> None:
         """Show ``infos``; the current row and the type filter are kept when they still exist.
 
         ``checked`` (checkable tables only): the IDs with a check mark, all of them by default. ``blocked``: loops
-        to show under the origin choice "Blocked" (never checkable, never part of ``suggestions()``).
+        to show under the origin choice "Blocked" (never checkable, never part of ``suggestions()``). ``extra``: the
+        cells of the ``extra_columns`` per ID.
         """
         previous = self.current_suggestion()
         previous_blocked = self.current_blocked()
@@ -472,7 +494,7 @@ class SuggestionTable(QWidget):
             header = self.view.horizontalHeader()
             header.resizeSection(type_column, max(header.sectionSize(type_column), _APPROVAL_TYPE_WIDTH))
         self.proxy.set_filters(self.filter_edit.text(), self._type_filter(), self.origin_combo.currentText())
-        self.model.set_suggestions(infos, checked, blocked)
+        self.model.set_suggestions(infos, checked, blocked, extra)
         self.filter_bar.setVisible(bool(infos or blocked))
         self._update_state()
         if previous is not None and self.select_id(previous.id):

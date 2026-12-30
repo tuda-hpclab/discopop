@@ -27,11 +27,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
-    QFormLayout,
-    QFrame,
     QLabel,
     QRadioButton,
-    QScrollArea,
     QSplitter,
     QStackedWidget,
     QTableWidget,
@@ -45,8 +42,8 @@ from discopop_library.ProjectManager.plots import hotspot_data
 
 from discopop_library.ProjectManager.qt_gui import dialogs, suggestion_browser, widgets
 from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
-from discopop_library.ProjectManager.qt_gui.widgets import CodeView
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter
+from discopop_library.ProjectManager.qt_gui.suggestion_details import SuggestionDetails
 from discopop_library.ProjectManager.qt_gui.suggestion_table import NO_SUGGESTIONS_TEXT, SuggestionTable
 from discopop_library.ProjectManager.qt_gui.tabs import (
     TAB_BLOCKER_RESOLUTION,
@@ -84,7 +81,6 @@ from discopop_library.ProjectManager.services.project_state import (
     ResultsChanged,
 )
 from discopop_library.ProjectManager.services.requests import ExplorerRequest
-from discopop_library.ProjectManager.services.patches import discover_patches
 from discopop_library.ProjectManager.services.blocked_loops import (
     UNSURE_FILE,
     BlockedLoop,
@@ -96,7 +92,6 @@ from discopop_library.ProjectManager.services.suggestions import (
     ORIGIN_BLOCKED,
     SuggestionInfo,
     load_suggestions,
-    suggestion_detail_fields,
 )
 from discopop_library.ProjectManager.services.text import clean_ansi_output
 from discopop_library.ProjectManager.services.workflow_status import detection_is_stale
@@ -354,7 +349,6 @@ class PatternDetectionPanel(Panel):
         return ", ".join(parts) if parts else "all defaults"
 
     def _build_results(self) -> QWidget:
-        self.detail_title = widgets.heading_label("")
         self.open_vscode_button = widgets.create_button(
             "Open Code in VSCode",
             self.open_selected_in_vscode,
@@ -367,21 +361,6 @@ class PatternDetectionPanel(Panel):
             tooltip="Let an LLM agent check whether the blockers of this loop can be resolved",
         )
         self.resolve_button.hide()
-        self.detail_form = QFormLayout()
-        self.detail_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-        self.detail_form.setContentsMargins(0, 0, 8, 0)
-        fields = QWidget()
-        fields_layout = QVBoxLayout(fields)
-        fields_layout.setContentsMargins(0, 0, 0, 0)
-        fields_layout.addLayout(self.detail_form)
-        fields_layout.addStretch(1)
-        fields_area = QScrollArea()
-        fields_area.setWidgetResizable(True)
-        fields_area.setFrameShape(QFrame.Shape.NoFrame)
-        fields_area.setWidget(fields)
-        fields_area.setMinimumWidth(240)
-        self.patch_view = CodeView()
-        self.patch_view.setPlaceholderText("The patch of the suggestion appears here.")
         # a blocked loop has no patch: its blockers instead
         self.blockers_table = QTableWidget(0, len(BLOCKER_COLUMNS))
         self.blockers_table.setHorizontalHeaderLabels(list(BLOCKER_COLUMNS))
@@ -391,23 +370,10 @@ class PatternDetectionPanel(Panel):
         self.blockers_table.horizontalHeader().setStretchLastSection(True)
         self.blockers_table.setShowGrid(False)
         self.blockers_table.setAlternatingRowColors(True)
-        self.patch_stack = QStackedWidget()
-        self.patch_stack.addWidget(self.patch_view)
-        self.patch_stack.addWidget(self.blockers_table)
-        self.detail_body = QSplitter(Qt.Orientation.Horizontal)
-        self.detail_body.addWidget(fields_area)
-        self.detail_body.addWidget(self.patch_stack)
-        self.detail_body.setStretchFactor(1, 1)
-        self.detail_body.setSizes([300, 700])
-        self.detail_placeholder = widgets.empty_state_label(_SELECT_HINT)
-        self.detail_stack = QStackedWidget()
-        self.detail_stack.addWidget(self.detail_placeholder)
-        self.detail_stack.addWidget(self.detail_body)
-        detail = self.detail_area = QWidget()
-        detail_layout = QVBoxLayout(detail)
-        detail_layout.setContentsMargins(0, 4, 0, 0)
-        detail_layout.addLayout(widgets.hbox(self.detail_title, None, self.resolve_button, self.open_vscode_button))
-        detail_layout.addWidget(self.detail_stack, 1)
+        self.details = SuggestionDetails(
+            self.arguments.dot_dp, _SELECT_HINT, (self.resolve_button, self.open_vscode_button)
+        )
+        self.details.patch_stack.addWidget(self.blockers_table)
 
         # the suggestions the blocker resolution added are marked in the table; the line says what the marker means
         self.agent_approved_hint = widgets.caption_label(AGENT_APPROVED_HINT)
@@ -433,7 +399,7 @@ class PatternDetectionPanel(Panel):
 
         results = QSplitter(Qt.Orientation.Vertical)
         results.addWidget(listing)
-        results.addWidget(detail)
+        results.addWidget(self.details)
         results.setStretchFactor(0, 3)
         results.setStretchFactor(1, 2)
         results.setChildrenCollapsible(False)
@@ -475,7 +441,7 @@ class PatternDetectionPanel(Panel):
         self.table.set_empty_text(_NONE_FOUND_TEXT if none_found else NO_SUGGESTIONS_TEXT)
         self.vscode_button.setEnabled(bool(infos))
         self.browse_button.setEnabled(bool(infos))
-        self.detail_area.setVisible(bool(infos or blocked))
+        self.details.setVisible(bool(infos or blocked))
         agent_approved = sum(1 for info in infos if info.agent_approved)
         self._update_blocked_hint()
         self._update_chip(ready, len(infos), none_found, agent_approved, len(blocked))
@@ -699,19 +665,8 @@ class PatternDetectionPanel(Panel):
 
     def _show_blocked(self, loop: BlockedLoop) -> None:
         self.open_vscode_button.setEnabled(bool(loop.file_path) and loop.start_line > 0)
-        self.detail_title.setText(f"Blocked loop {loop.id}")
-        while self.detail_form.rowCount():
-            self.detail_form.removeRow(0)
-        for label, value in blocked_detail_fields(loop):
-            if label == "Blocked loop":
-                continue
-            value_label = QLabel(value)
-            value_label.setWordWrap(True)
-            value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.detail_form.addRow(label + ":", value_label)
-        note = QLabel(max_blockers_note(loop.max_blockers))
-        note.setWordWrap(True)
-        self.detail_form.addRow("Note:", note)
+        fields = [(label, value) for label, value in blocked_detail_fields(loop) if label != "Blocked loop"]
+        self.details.show_fields(f"Blocked loop {loop.id}", [*fields, ("Note", max_blockers_note(loop.max_blockers))])
         self.blockers_table.setRowCount(len(loop.blockers))
         for row, blocker in enumerate(loop.blockers):
             for column, text in enumerate(
@@ -720,30 +675,12 @@ class PatternDetectionPanel(Panel):
                 item = QTableWidgetItem(text or "—")
                 self.blockers_table.setItem(row, column, item)
         self.blockers_table.resizeColumnsToContents()
-        self.patch_stack.setCurrentWidget(self.blockers_table)
-        self.detail_stack.setCurrentWidget(self.detail_body)
+        self.details.patch_stack.setCurrentWidget(self.blockers_table)
 
     def _on_suggestion_selected(self, info: Optional[SuggestionInfo]) -> None:
         self._selected = info
         self.open_vscode_button.setEnabled(info is not None)
-        self.patch_stack.setCurrentWidget(self.patch_view)
-        if info is None:
-            self.detail_title.setText("")
-            self.detail_stack.setCurrentWidget(self.detail_placeholder)
-            return
-        self.detail_title.setText(f"Suggestion {info.id}")
-        while self.detail_form.rowCount():
-            self.detail_form.removeRow(0)
-        for label, value in suggestion_detail_fields(info):
-            if label == "Suggestion":
-                continue
-            value_label = QLabel(value)
-            value_label.setWordWrap(True)
-            value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.detail_form.addRow(label + ":", value_label)
-        filenames = discover_patches(self.arguments.dot_dp).get(info.id, [])
-        self.patch_view.set_diff(suggestion_browser.read_suggestion_patches(self.arguments.dot_dp, info.id, filenames))
-        self.detail_stack.setCurrentWidget(self.detail_body)
+        self.details.show_suggestion(info)
 
     def open_selected_in_vscode(self) -> None:
         info: Optional[Union[SuggestionInfo, BlockedLoop]] = self._selected or self._selected_blocked

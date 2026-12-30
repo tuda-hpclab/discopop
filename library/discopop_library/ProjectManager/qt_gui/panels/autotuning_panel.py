@@ -61,6 +61,7 @@ from discopop_library.ProjectManager.services.autotuner_results import (
     autotuner_results_exist,
     read_autotuner_applied_suggestions,
     read_autotuner_machine,
+    read_autotuner_speedup,
 )
 from discopop_library.ProjectManager.services.commands import autotuner_command, optimizer_command
 from discopop_library.ProjectManager.services.optimizer_selection import SelectionMeasurement
@@ -229,6 +230,8 @@ class AutotuningPanel(Panel):
             self.stop,
             lambda: self.show_autotuning(not self.autotuning_shown()),
             lambda: self.splitter.set_settings_visible(not self.splitter.settings_visible()),
+            lambda: self.views.setCurrentWidget(self.optimizer_section.suggestions),
+            self._apply_selection,
         )
         self.prerequisites_banner = widgets.WarningBanner()
         self.goto_profiling_button = widgets.primary_button(
@@ -524,7 +527,7 @@ class AutotuningPanel(Panel):
         self.stage_view = StageGraphView()
         self.views = QTabWidget()
         self.views.addTab(self.optimizer_section.chart, "Results")
-        self.views.addTab(self.optimizer_section.loops, "Rated Loops")
+        self.views.addTab(self.optimizer_section.suggestions, "Selected Suggestions")
         self.views.addTab(self.search_view, "Speedup")
         self.views.addTab(self.stage_view, "Stages")
         plot_layout.addWidget(self.views, 1)
@@ -644,8 +647,17 @@ class AutotuningPanel(Panel):
         selection = self.optimizer_section.selection
         measured_selection = self.optimizer_section.chip()
         predicted_ids = sort_suggestion_ids(selection.suggestions) if selection is not None else []
-        # a search of the autotuner after the prediction found something else: that is the best combination then
-        if measured_selection is not None and (not suggested_ids or suggested_ids == predicted_ids):
+        speedup = read_autotuner_speedup(self.arguments.dot_dp, self.project_state.current_config or "")
+        predicted_is_faster = (
+            speedup is not None
+            and not machine  # speedups of different machines are not comparable
+            and self.optimizer_section.is_faster_than(speedup, self.project_state.current_config)
+        )
+        # otherwise, a search of the autotuner which found something else has the best combination
+        if suggested_ids and suggested_ids != predicted_ids and predicted_is_faster:
+            count = f"{len(predicted_ids)} predicted suggestions" if len(predicted_ids) != 1 else predicted_ids[0]
+            chip.set_status(widgets.CHIP_OK, "Best combination: " + count, ", ".join(predicted_ids))
+        elif measured_selection is not None and (not suggested_ids or suggested_ids == predicted_ids):
             chip.set_status(*measured_selection)
         elif suggested_ids:
             joined = ", ".join(suggested_ids)
@@ -1077,6 +1089,7 @@ class AutotuningPanel(Panel):
         button.set_running(True)
         self.update_tab_state()
         self.optimizer_section.apply_button.setEnabled(False)
+        self.optimizer_section.suggestions.apply_search_button.setEnabled(False)
         self.optimizer_section.measure_button.setEnabled(False)
         self.set_busy(True)
         if button is self.run_button:

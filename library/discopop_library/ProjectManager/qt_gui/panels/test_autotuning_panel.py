@@ -25,6 +25,8 @@ from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
+from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
+from discopop_library.ProjectManager.qt_gui.suggestion_table import COLUMNS
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services import cluster_access
@@ -650,7 +652,7 @@ def test_the_stages_of_a_run_are_shown_live_and_after_it(fixture: Fixture, qtbot
     panel = fixture.panel
     assert [panel.views.tabText(i) for i in range(panel.views.count())] == [
         "Results",
-        "Rated Loops",
+        "Selected Suggestions",
         "Speedup",
         "Stages",
     ]
@@ -847,7 +849,7 @@ def test_the_search_is_hidden_until_the_user_asks_for_it(fixture: Fixture) -> No
     panel.show()
     section = panel.optimizer_section
     tabs = [panel.views.tabText(index) for index in range(panel.views.count())]
-    assert tabs == ["Results", "Rated Loops", "Speedup", "Stages"]
+    assert tabs == ["Results", "Selected Suggestions", "Speedup", "Stages"]
     assert [panel.views.isTabVisible(index) for index in range(4)] == [True, True, False, False]
     assert panel.find_button.isVisible() and not panel.run_button.isVisible()
     assert not panel.splitter.settings_visible()
@@ -885,16 +887,70 @@ def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qt
     section = panel.optimizer_section
     assert section.predict_label.text() == "1 of 3 rated loops selected, saving 40% compared to sequential execution"
     assert section.measure_label.text() == "tiny: sequential 10 s → 5 s (2.00x)"
-    assert [section.table.model().index(row, 3).data() for row in range(3)] == [
-        "selected",
-        "excluded by a.cpp:3 do_all",
-        "does not pay off",
-    ]
+    assert section.show_button.objectName() == widgets.VARIANT_PRIMARY
+    section.show_button.click()
+    assert panel.views.currentWidget() is section.suggestions
     assert panel.header.chip.text() == "Selection measured: 2.00x" and section.banner.isHidden()
     assert not panel.autotuning_shown() and not panel.find_button.is_running() and panel.run_button.isEnabled()
     assert fixture.events == [AutotuningFinished()]
     section.apply_button.click()
     assert applied == [["3"]]
+
+
+def shown_results(suggestions: SelectedSuggestions) -> List[List[str]]:
+    """ID and the columns about the results, in the order of the table."""
+    proxy = suggestions.table.proxy
+    columns = [0, *range(len(COLUMNS), proxy.columnCount())]
+    return [[str(proxy.index(row, column).data()) for column in columns] for row in range(proxy.rowCount())]
+
+
+def test_the_results_of_prediction_and_search_are_shown_together(fixture: Fixture, qtbot: QtBot) -> None:
+    panel, suggestions = fixture.panel, fixture.panel.optimizer_section.suggestions
+    applied: List[List[str]] = []
+    suggestions.apply_search_button.clicked.connect(lambda: applied.append(suggestions.search_ids))
+    add_patches(fixture, "3", "4", "6")
+    add_hotspots(fixture, "tiny")
+    (fixture.dot_dp / "auto_tuner").mkdir()
+    results = fixture.dot_dp / "auto_tuner" / "results.json"
+
+    def store(speedup: float, **more: str) -> str:
+        entry = {"applied_suggestions": [3, 6], "speedup": speedup, **more}
+        results.write_text(json.dumps({"tiny": entry}))
+        panel.project_state.publish(AutotuningFinished())
+        return panel.header.chip.text()
+
+    # 5 has no patch
+    find(fixture, qtbot, [rated(3), rated(4, False, 0.2, "a.cpp:3 do_all"), rated(5, saved_share=0.1)], {"tiny": 5.0})
+    assert suggestions.apply_search_button.isHidden() and shown_results(suggestions)[1] == ["5", "✓", "–", "10.0%"]
+
+    # the faster measured combination is the best one, unless the machines differ
+    assert store(1.5) == "Best combination: 3"
+    assert store(1.99) == store(3.0) == "Best combination: 3, 6"
+    assert store(1.5, machine="lab") == "Best combination: 3, 6 (measured on lab)"
+    store(1.5)
+
+    assert suggestions.prediction_label.text() == "2 suggestions · tiny 2.00x"
+    assert suggestions.search_label.text() == "2 suggestions · tiny 1.50x"
+    selected = [["3", "✓", "✓", "40.0%"], ["5", "✓", "–", "10.0%"], ["6", "not rated", "✓", "–"]]
+    assert shown_results(suggestions) == selected
+    suggestions.all_radio.setChecked(True)
+    assert shown_results(suggestions)[1] == ["4", "excluded by a.cpp:3 do_all", "–", "20.0%"]
+    suggestions.table.select_id("3")
+    assert suggestions.details.title.text() == "Suggestion 3" and suggestions.details.patch_view.toPlainText() == "x"
+    suggestions.table.select_id("5")
+    assert suggestions.details.patch_view.toPlainText() == ""
+    suggestions.apply_search_button.click()
+    assert applied == [["3", "6"]]
+
+    # the ids can belong to other loops after another pattern detection
+    patterns = fixture.dot_dp / "explorer" / "patterns.json"
+    patterns.parent.mkdir(exist_ok=True)
+    patterns.write_text("{}")
+    later = results.stat().st_mtime + 10
+    os.utime(patterns, (later, later))
+    panel.project_state.publish(AutotuningFinished())
+    assert "Out of date" in suggestions.search_label.text() and not suggestions.apply_search_button.isEnabled()
+    assert not suggestions.apply_button.isEnabled()
 
 
 @pytest.mark.parametrize(
@@ -927,6 +983,9 @@ def test_nothing_is_measured_if_no_loop_is_selected(fixture: Fixture, qtbot: QtB
     add_hotspots(fixture, "tiny")
     assert find(fixture, qtbot, [rated(3, False, -0.2)], {}) == []
     section = fixture.panel.optimizer_section
+    assert not section.suggestions.table.filter_bar.isHidden() and not shown_results(section.suggestions)
+    section.suggestions.all_radio.setChecked(True)
+    assert len(shown_results(section.suggestions)) == 1
     assert "none of the rated loops to pay off" in section.banner.text() and not section.apply_button.isEnabled()
 
 

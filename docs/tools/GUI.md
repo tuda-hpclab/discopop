@@ -239,15 +239,17 @@ The right side shows *Results* (one row per suggestion) and *Patch*, the patch o
 ## Autotuning
 The stage finds a fast combination of suggestions for the selected configuration.
 
-**Predict Selection** lets the [optimizer](Optimizer.md) select the most beneficial do-all and reduction loops from the hotspot data; nothing is executed. While it runs, the tab *Results* shows what the optimizer is doing and, as soon as the loops are selected, how each of them reduces the predicted time of the program. Then it shows the predicted time saving per loop compared to sequential execution, which ranks the loops, and *Rated Loops* lists all of them with the reason why a loop was not selected. The prediction needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
+**Predict Selection** lets the [optimizer](Optimizer.md) select the most beneficial do-all and reduction loops from the hotspot data; nothing is executed. While it runs, the tab *Results* shows what the optimizer is doing and, as soon as the loops are selected, how each of them reduces the predicted time of the program. Then it shows the predicted time saving per loop compared to sequential execution, which ranks the loops. The prediction needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
 
 Then there are three ways to go on; the recommended one is highlighted:
 
-- **Apply Selection** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not measured or is not faster, and is not available if the program with the selection fails.
+- **Show Selected Suggestions** opens the tab with the selection, see below. *Apply* there opens the stage *Apply Suggestions* with it. It asks first if the selection was not measured or is not faster, and is not available if the program with the selection fails.
 - **Measure Speedup** runs the sequential program and the program with exactly this selection, at least three times each, and shows the speedup in a chart of its own next to the prediction, with a bar for every configuration measured since the prediction (select another configuration and measure again to add one). *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. Only the run times are compared: `validate.sh` is not run (the *Execute* stage does that), and the results of an earlier search are kept.
 - **Continue with Autotuning** searches for a better combination, see below. The stage recommends it if no good selection was found (nothing to select, a failing program, or less than 2 % faster over all measured inputs), but never starts the search by itself.
 
 A change of the sources, the suggestions or the hotspot data afterwards marks the selection as out of date.
+
+The tab *Selected Suggestions* shows the results of the prediction and, after a search, of the autotuning for the selected configuration next to each other: their measured speedups, an *Apply* button for each, and a table with the suggestions at least one of them selected. *All rated loops* adds the loops the optimizer did not select, with the reason. A click on a suggestion shows its details and its patch. The search does not always find the best combination, so the status of the stage names the predicted selection if it was measured clearly faster (more than 2 %) for this configuration.
 
 **Change…** resp. **Show Settings** opens the settings of the measurements, which the measurement of the selection and the search share:
 
