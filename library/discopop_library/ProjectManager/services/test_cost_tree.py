@@ -119,6 +119,13 @@ def test_find() -> None:
     assert tree.find("nothing") == []
 
 
+def test_the_most_important_loop() -> None:
+    tree = CostTree(make_data())
+    assert tree.get_most_important_loop((40,)) == 4
+    assert tree.get_most_important_loop((20, 50)) == 2
+    assert tree.get_most_important_loop(()) == 4  # all executions of the nest
+
+
 def test_nested_parallel_loops_are_found_across_calls() -> None:
     tree = CostTree(make_data())
     assert tree.get_nested((40,)) == []

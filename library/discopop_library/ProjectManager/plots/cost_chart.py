@@ -43,24 +43,32 @@ def get_break_even(x_values: Any, sequential: Any, parallel: Any) -> Optional[fl
 
 def render_costs(
     figure: Any,
-    loop: str,
+    axis: str,
     x_values: Any,
     curves: Sequence[Tuple[str, Any]],
+    profiled_curves: Sequence[Any],
     current: int,
     current_costs: Sequence[float],
     profiled: int,
 ) -> None:
     """Draw the time of the program (us) for the sequential and the parallel version into ``figure`` (cleared first).
-    Caller redraws the canvas."""
+    Caller redraws the canvas.
+
+    ``axis``: whose iterations vary; ``profiled_curves``: without the changes of the user, to compare with; empty if
+    they are the same."""
     figure.clear()
     ax = figure.add_subplot(111)
-    highest = max(float(np.max(costs)) for _, costs in curves)
+    highest = max(float(np.max(costs)) for costs in [c for _, c in curves] + list(profiled_curves))
     scale, unit = (1e6, "s") if highest >= 1e6 else (1e3, "ms") if highest >= 1e3 else (1.0, "µs")
     sampled: List[Any] = [np.broadcast_to(np.asarray(costs, dtype=float), np.shape(x_values)) for _, costs in curves]
     for (label, _), costs, value, color in zip(curves, sampled, current_costs, (SEQUENTIAL_COLOR, PARALLEL_COLOR)):
         ax.plot(x_values, costs / scale, color=color, linewidth=2, label=label)
         [point] = ax.plot(current, value / scale, "o", color=color, markersize=8)
         interaction.attach(point, f"{label}\n{current:,} iterations: {format_time(value)}")
+    for index, (costs, color) in enumerate(zip(profiled_curves, (SEQUENTIAL_COLOR, PARALLEL_COLOR))):
+        costs = np.broadcast_to(np.asarray(costs, dtype=float), np.shape(x_values))
+        label = "without your changes" if index == 0 else "_nolegend_"
+        ax.plot(x_values, costs / scale, color=color, linewidth=1.2, linestyle=":", label=label)
     if current != profiled:
         ax.axvline(profiled, color=SEQUENTIAL_COLOR, linewidth=1, linestyle=":")
         _annotate(ax, "profiled", profiled)
@@ -71,7 +79,7 @@ def render_costs(
     ax.set_ylim(0, 1.08 * highest / scale)
     ax.set_xlim(0, float(x_values[-1]))
     mode_style.style_axes(ax)
-    ax.set_xlabel(f"iterations of {loop}", fontsize=mode_style.TICK_LABEL_SIZE)
+    ax.set_xlabel(f"iterations of {axis}", fontsize=mode_style.TICK_LABEL_SIZE)
     ax.set_ylabel(f"time of the program [{unit}]", fontsize=mode_style.TICK_LABEL_SIZE)
     ax.legend(loc="lower right", fontsize=mode_style.LEGEND_SIZE)
     interaction.setup_interaction(figure, str)

@@ -97,14 +97,73 @@ def test_small_parts_are_other_code_until_they_are_searched(qtbot: QtBot) -> Non
     item = _find(window, "tiny")
     assert not item.isHidden() and other.text(0) == "other code" and other.text(4) == "50 µs"
     _find(window, "a.cpp:2")
+    window.iterations_spin.setValue(9)
     assert item.isHidden()
     window.small_check.setChecked(True)
     assert not item.isHidden()
 
 
-def test_nothing_is_edited_for_a_function(window: CostTreeWindow) -> None:
+def test_the_plot_does_not_depend_on_the_selected_loop(window: CostTreeWindow) -> None:
+    assert (window.loop, window.axis_loop) == (4, 4)  # the most expensive one of the selected suggestions
+    assert window.figure.axes[0].get_xlabel() == "iterations of a.cpp:4" and not window.axis_button.isEnabled()
+    _find(window, "a.cpp:2")
+    axes = window.figure.axes[0]
+    assert window.loop == 2 and axes.get_xlabel() == "iterations of a.cpp:4"
+    assert "without your changes" not in axes.get_legend_handles_labels()[1]
+
+    # the change of another loop moves the curves, and the old ones stay for comparison
+    window.iterations_spin.setValue(20)
+    axes = window.figure.axes[0]
+    assert axes.get_xlabel() == "iterations of a.cpp:4"
+    assert "without your changes" in axes.get_legend_handles_labels()[1]
+
+    window.axis_button.click()
+    assert window.figure.axes[0].get_xlabel() == "iterations of a.cpp:2"
+    # only the loop of the axis was changed, which is a point of the same curve
+    assert "without your changes" not in window.figure.axes[0].get_legend_handles_labels()[1]
+
+
+def test_a_selected_function_keeps_the_loop(window: CostTreeWindow) -> None:
     _find(window, "work")
-    assert window.loop is None and window.loop_card.isHidden() and not window.empty_label.isHidden()
+    assert window.loop == 4 and window.loop_label.text() == "Loop a.cpp:4"
     window.find_edit.setText("missing")
     window.find_next()
     assert window.find_label.text() == "not found"
+
+
+def test_the_iterations_can_be_changed_with_the_slider(window: CostTreeWindow, qtbot: QtBot) -> None:
+    slider = window.iterations_slider
+    profiled = slider.value()
+    slider.setValue(slider.maximum())
+    qtbot.waitUntil(lambda: window.iterations == {4: 10000})
+    slider.setValue(slider.minimum())
+    # the last position counts, also if another loop is selected before it was evaluated
+    _find(window, "a.cpp:2")
+    assert window.iterations == {4: 1}
+    _find(window, "a.cpp:4")
+    assert slider.value() == slider.minimum()
+    slider.setValue(profiled + 3)
+    qtbot.waitUntil(lambda: window.iterations == {})
+
+    window.iterations_spin.setValue(10**9)  # beyond the slider
+    assert window.iterations == {4: 10**9} and slider.value() == slider.maximum()
+
+
+def test_the_axis_can_stand_for_linked_loops(qtbot: QtBot) -> None:
+    data = make_data()
+    data["nodes"]["5"]["iterations"] = 100
+    window = CostTreeWindow(CostTree(data))
+    qtbot.addWidget(window)
+    window.linked_check.setChecked(True)
+    assert window.figure.axes[0].get_xlabel() == "iterations of a.cpp:4 and 1 other loop"
+    _find(window, "a.cpp:5")
+    assert not window.linked_check.isChecked()
+    window.iterations_spin.setValue(7)  # has a number of its own now
+    assert window.figure.axes[0].get_xlabel() == "iterations of a.cpp:4"
+
+
+def test_a_program_without_loops(qtbot: QtBot) -> None:
+    nodes = {"1": {"kind": "function", "name": "main"}}
+    window = CostTreeWindow(CostTree({"main": 1, "nodes": nodes, "definitions": {"p1": [[5.0]]}, "selection": []}))
+    qtbot.addWidget(window)
+    assert window.loop_card.isHidden() and window.canvas_widget.isHidden()

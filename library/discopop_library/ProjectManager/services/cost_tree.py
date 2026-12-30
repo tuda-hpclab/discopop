@@ -171,6 +171,19 @@ class CostTree:
     def find(self, text: str) -> List[List[int]]:
         """The nodes whose names contain ``text``, each with one of the shortest paths from the main function
         to it."""
+        return [path for node, path in self._get_paths().items() if text.lower() in self.nodes[node].name.lower()]
+
+    def get_most_important_loop(self, options: Collection[int]) -> Optional[int]:
+        """The most expensive one of the loops with these options, of those with any, or of all loops."""
+        loops = [node for node in self._get_paths() if self.nodes[node].is_loop]
+        active = {self.loop_by_option[option] for option in options}
+        total = self.get_total(self.evaluate((), {}))
+        for candidates in ([n for n in loops if n in active], [n for n in loops if self.nodes[n].options], loops):
+            if candidates:
+                return max(candidates, key=lambda n: float(total - self.get_total(self.evaluate((), {n: 0}))))
+        return None
+
+    def _get_paths(self) -> Dict[int, List[int]]:
         predecessor: Dict[int, Optional[int]] = {self.main: None}
         queue = [self.main]
         for node in queue:
@@ -178,13 +191,10 @@ class CostTree:
                 if child not in predecessor:
                     predecessor[child] = node
                     queue.append(child)
-        paths = []
+        paths: Dict[int, List[int]] = {}
         for node in queue:
-            if text.lower() in self.nodes[node].name.lower():
-                path = [node]
-                while (parent := predecessor[path[0]]) is not None:
-                    path.insert(0, parent)
-                paths.append(path)
+            parent = predecessor[node]
+            paths[node] = ([] if parent is None else paths[parent]) + [node]
         return paths
 
     def get_nested(self, options: Collection[int]) -> List[Tuple[int, int]]:
