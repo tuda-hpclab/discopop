@@ -37,6 +37,7 @@ from discopop_library.ProjectManager.services import optimizer_selection as serv
 from discopop_library.ProjectManager.services.autotuner_results import SearchResult, read_search_result
 from discopop_library.ProjectManager.services.cost_tree import cost_tree_path, read_cost_tree
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
+from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.discopop_optimizer.utilities.progress import PHASES
 
 MEASURE = "Measure Speedup"
@@ -68,8 +69,8 @@ NOT_SEARCHED = (
 SEARCH_OUTDATED = "Out of date: the suggestions changed since."
 
 EXPLORE = "Explore Cost Functions…"
-EXPLORE_TIP = "Shows the estimated costs of the functions and loops, and how they depend on the iterations"
-NO_COSTS = "Predict the selection again: this prediction was made without storing the cost functions."
+EXPLORE_TIP = "Shows the estimated costs of the functions and loops, and how the program scales with the threads"
+NO_COSTS = "Predict the selection again: this prediction did not store the cost functions, or an older version did."
 
 # the steps
 _CARD_MARGINS = 32
@@ -162,10 +163,16 @@ class OptimizerSection(QWidget):
         apply_search: Callable[[], None],
         measure: Callable[[], None],
         stop: Callable[[], None],
+        is_busy: Callable[[], bool],
+        on_measured: Callable[[], object],
         parent: Optional[QWidget] = None,
     ) -> None:
+        """``is_busy``: whether something runs whose measurements would be disturbed; ``on_measured``: called when the
+        values of this computer have changed."""
         super().__init__(parent)
         self._dot_dp = dot_dp
+        self._is_busy = is_busy
+        self._on_measured = on_measured
         self.selection: Optional[Selection] = None
         self.measurements: List[SelectionMeasurement] = []
         self.search = SearchResult()
@@ -315,11 +322,33 @@ class OptimizerSection(QWidget):
             tree = read_cost_tree(self._dot_dp)
             if tree is None:
                 self.cost_button.setEnabled(False)
+                self.cost_button.setToolTip(NO_COSTS)
                 return
-            self._cost_window = CostTreeWindow(tree, self)
+            system = self._load_system()
+            if system is not None and not tree.models:  # measured after the prediction
+                tree.set_models(system_store.get_loop_models(system, tree.threads))
+            # the values entered by the user are not replaced
+            is_entered = system is not None and system_store.is_entered(system, tree.threads)
+            measure = None if is_entered else self._measure_loop_models
+            self._cost_window = CostTreeWindow(tree, measure, self._is_busy, self._on_measured, self)
             self._cost_window.destroyed.connect(self._forget_cost_window)
         self._cost_window.show()
         self._cost_window.raise_()
+
+    def _load_system(self) -> Optional[system_store.System]:
+        try:
+            return system_store.load_system(self._dot_dp)
+        except system_store.SystemStoreError:
+            return None  # reported by the system window and the next prediction
+
+    def _measure_loop_models(self) -> Dict[str, Any]:
+        """Runs in another thread."""
+        # imported when needed: the start of the GUI does not have to wait for it
+        from discopop_library.discopop_optimizer.classes.system.calibration import measure_loop_models
+
+        loop_models = measure_loop_models()
+        system_store.store_loop_models(self._dot_dp, loop_models)
+        return dict(loop_models[system_store.MODELS])
 
     def _forget_cost_window(self) -> None:
         self._cost_window = None

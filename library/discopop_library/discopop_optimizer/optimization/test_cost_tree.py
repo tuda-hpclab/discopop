@@ -56,7 +56,7 @@ def test_the_tree_leads_to_the_costs_of_the_optimizer(
     tree = _compare(SymbolicEvaluator(experiment, experiment.arguments), factor)
 
     options = [tree.get_option(option) for option in tree.loop_by_option]
-    assert all((option.model is not None) == has_formulas for option in options)
+    assert set(tree.models) == ({"do_all", "reduction"} if has_formulas else set())
     assert {option.label for option in options} >= {"do_all", "do_all collapse(2)", "reduction"}
     [nest] = [option for option in options if option.collapsed_loops]
     assert tree.nodes[tree.loop_by_option[nest.id]].name == "code.cpp:6"

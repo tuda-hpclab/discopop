@@ -137,9 +137,16 @@ class SystemDraft:
             target = self.get_device(device_id)
         _set(target, field, value)
 
-    def set_measured(self, values: Dict[str, Any]) -> None:
-        """``values``: as in ``host_values``."""
+    def set_measured(self, values: Dict[str, Any], loop_models: Optional[Dict[str, Any]]) -> None:
+        """``values``: as in ``host_values``; ``loop_models``: as in ``parallel_loop_models``, if they were measured."""
         self.system[store.HOST_VALUES][str(self.threads)] = values
+        if loop_models is not None:
+            self.system[store.LOOP_MODELS] = loop_models
+
+    @property
+    def has_loop_models(self) -> bool:
+        """Whether the prediction uses the formulas instead of the values of the host."""
+        return bool(store.get_loop_models(self.system, self.threads))
 
     def set_name(self, device_id: int, name: str) -> None:
         device = self.get_device(device_id)

@@ -5,10 +5,13 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-"""Lets Extra-P derive the overhead of parallel loops from the results of the OpenMP microbenchmarks."""
+"""Lets Extra-P derive the overhead of parallel loops from the results of the OpenMP microbenchmarks.
+
+As a program (used by classes/system/calibration.py), it prints the models of the file given as its argument."""
 
 import json
 import statistics
+import sys
 from typing import List, Tuple
 
 import sympy  # type: ignore
@@ -19,6 +22,7 @@ from discopop_library.discopop_optimizer.Microbench.Microbench import Microbench
 from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import ParallelLoopModel, Term
 
 _PARAMETERS = (Symbol("threads"), Symbol("workload"), Symbol("iterations"))
+BENCH_TYPES = {"do_all": MicrobenchType.DOALL, "reduction": MicrobenchType.FOR}
 # us; the time of shorter loops is dominated by the resolution of the clock and the costs of the loop itself
 _MIN_REFERENCE_TIME = 50
 
@@ -59,3 +63,8 @@ def get_terms(overhead: Expr) -> Tuple[Term, ...]:
                 raise ValueError("Unknown term in the overhead of the microbenchmarks: " + str(factor))
         terms.append((value, tuple((a, b) for a, b in exponents)))
     return tuple(terms)
+
+
+if __name__ == "__main__":
+    models = {kind: load_parallel_loop_model(sys.argv[1], bench_type) for kind, bench_type in BENCH_TYPES.items()}
+    print(json.dumps({kind: model.to_json() for kind, model in models.items()}))

@@ -5,16 +5,17 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-from typing import List
+from typing import Any, Dict, List
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QTreeWidgetItem
 from pytestqt.qtbot import QtBot
 
-from discopop_library.ProjectManager.qt_gui.cost_tree_window import CostTreeWindow
+from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
+from discopop_library.ProjectManager.qt_gui.cost_tree_window import PARALLEL, SEQUENTIAL, CostTreeWindow
 from discopop_library.ProjectManager.services.cost_tree import CostTree
-from discopop_library.ProjectManager.services.test_cost_tree import make_data
+from discopop_library.ProjectManager.services.test_cost_tree import NO_MODELS, make_data, make_models
 
 
 @pytest.fixture
@@ -112,24 +113,70 @@ def test_small_parts_are_other_code_until_they_are_searched(qtbot: QtBot) -> Non
     assert not item.isHidden()
 
 
-def test_the_plot_does_not_depend_on_the_selected_loop(window: CostTreeWindow) -> None:
-    assert (window.loop, window.axis_loop) == (4, 4)  # the most expensive one of the selected suggestions
-    assert window.figure.axes[0].get_xlabel() == "iterations of a.cpp:4" and not window.axis_button.isEnabled()
+def _get_plot(window: CostTreeWindow) -> Dict[str, List[List[float]]]:
+    """The x and y values of the lines."""
+    axes = window.figure.axes[0]
+    assert axes.get_xlabel() == "threads"
+    lines = {line.get_label(): line for line in axes.get_lines() if not line.get_label().startswith("_")}
+    return {label: [list(line.get_xdata()), list(line.get_ydata())] for label, line in lines.items()}
+
+
+def test_the_plot_shows_the_scaling(qtbot: QtBot) -> None:
+    window = CostTreeWindow(CostTree({**make_data(), "parallel_loop_models": make_models()}))
+    qtbot.addWidget(window)
+    plot = _get_plot(window)
+    assert list(plot) == [SEQUENTIAL, PARALLEL] and plot[PARALLEL][0] == list(range(1, 9))
+    assert set(plot[SEQUENTIAL][1]) == {11.05}
+    assert plot[PARALLEL][1][3] == pytest.approx((50 + 11 * (1000 / 4 + 250 + 4)) / 1000)
+    assert "for 4 threads" in window.scaling_label.text() and window.measure_button.isHidden()
+
+    # selecting a loop does not change the plot, its iterations do: the old curves stay for comparison
     _find(window, "a.cpp:2")
-    axes = window.figure.axes[0]
-    assert window.loop == 2 and axes.get_xlabel() == "iterations of a.cpp:4"
-    assert "without your changes" not in axes.get_legend_handles_labels()[1]
-
-    # the change of another loop moves the curves, and the old ones stay for comparison
+    assert _get_plot(window) == plot
     window.iterations_spin.setValue(20)
-    axes = window.figure.axes[0]
-    assert axes.get_xlabel() == "iterations of a.cpp:4"
-    assert "without your changes" in axes.get_legend_handles_labels()[1]
+    changed = _get_plot(window)
+    assert "without your changes" in changed and max(changed[PARALLEL][1]) > max(plot[PARALLEL][1])
+    window.reset_button.click()
+    assert _get_plot(window) == plot
 
-    window.axis_button.click()
-    assert window.figure.axes[0].get_xlabel() == "iterations of a.cpp:2"
-    # only the loop of the axis was changed, which is a point of the same curve
-    assert "without your changes" not in window.figure.axes[0].get_legend_handles_labels()[1]
+
+def test_the_computer_can_be_measured(qtbot: QtBot, dialog_answers: DialogRecorder) -> None:
+    """Without the formulas, only the threads of the prediction are known."""
+    results: List[Any] = [RuntimeError("no OpenMP"), make_models(2), make_models()]
+    busy, measured = [True], []
+
+    def measure() -> Dict[str, Any]:
+        result = results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return dict(result)
+
+    window = CostTreeWindow(CostTree(make_data()), measure, lambda: busy[0], lambda: measured.append(True))
+    qtbot.addWidget(window)
+    assert _get_plot(window)[PARALLEL][0] in ([4], [])
+    assert "only measured for 4 threads" in window.scaling_label.text() and not window.measure_button.isHidden()
+
+    window.measure_button.click()
+    assert len(results) == 3 and "Wait until" in dialog_answers.messages("show_error")[-1]
+    busy[0] = False
+    for message in ("no OpenMP", "more than there are CPUs"):
+        window.measure_button.click()
+        assert not window.measure_button.isEnabled()
+        qtbot.waitUntil(window.measure_button.isEnabled)
+        assert message in dialog_answers.messages("show_error")[-1]
+    window.measure_button.click()
+    qtbot.waitUntil(window.measure_button.isHidden)
+    assert len(_get_plot(window)[PARALLEL][0]) == 8 and len(measured) == 2
+    assert "(threads)" in window.formula_label.text()
+
+
+def test_values_entered_by_hand_are_not_measured(window: CostTreeWindow) -> None:
+    assert window.measure_button.isHidden() and "entered by hand" in window.scaling_label.text()
+
+
+def test_a_loop_with_few_iterations(window: CostTreeWindow) -> None:
+    window.iterations_spin.setValue(3)
+    assert "/ 3 (one iteration per thread)" in window.formula_label.text()
 
 
 def test_a_selected_function_keeps_the_loop(window: CostTreeWindow) -> None:
@@ -158,24 +205,13 @@ def test_the_iterations_can_be_changed_with_the_slider(window: CostTreeWindow, q
     assert window.iterations == {4: 10**9} and slider.value() == slider.maximum()
 
 
-def test_the_axis_can_stand_for_linked_loops(qtbot: QtBot) -> None:
-    data = make_data()
-    data["nodes"]["5"]["iterations"] = 100
-    window = CostTreeWindow(CostTree(data))
-    qtbot.addWidget(window)
-    window.linked_check.setChecked(True)
-    assert window.figure.axes[0].get_xlabel() == "iterations of a.cpp:4 and 1 other loop"
-    _find(window, "a.cpp:5")
-    assert not window.linked_check.isChecked()
-    window.iterations_spin.setValue(7)  # has a number of its own now
-    assert window.figure.axes[0].get_xlabel() == "iterations of a.cpp:4"
-
-
 def test_a_program_without_loops(qtbot: QtBot) -> None:
     nodes = {"1": {"kind": "function", "name": "main"}}
-    window = CostTreeWindow(CostTree({"main": 1, "nodes": nodes, "definitions": {"p1": [[5.0]]}, "selection": []}))
+    window = CostTreeWindow(
+        CostTree({"main": 1, "nodes": nodes, "definitions": {"p1": [[5.0]]}, "selection": []} | NO_MODELS)
+    )
     qtbot.addWidget(window)
-    assert window.loop_card.isHidden() and window.canvas_widget.isHidden()
+    assert window.loop_card.isHidden() and window.plot_side.isHidden()
 
 
 def test_the_color_of_the_share_follows_the_values(window: CostTreeWindow) -> None:

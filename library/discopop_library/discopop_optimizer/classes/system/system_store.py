@@ -17,6 +17,11 @@ start-up delays: they depend on the number of threads and are stored for each of
 ``{"4": {"speedup": 3.6, "compute_init_delays[us]": {...}, "compiler": "clang++-19"}}``. ``compiler`` is the one of
 the measurement, None if the values were entered by hand. A number of threads without values was not measured yet.
 
+``parallel_loop_models`` holds the formulas for the overhead of parallel loops
+(``Microbench/parallel_loop_model.py``), which are valid for all numbers of threads up to the one of the measurement:
+``{"compiler": "clang++-19", "models": {"do_all": {...}, "reduction": {...}}}``. They are preferred to the values above
+unless these were entered by hand.
+
 :func:`resolve` puts these together to the configuration the optimizer reads. Imported by the GUI as well: no heavy
 imports here.
 """
@@ -28,8 +33,9 @@ import os
 import re
 import socket
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import ParallelLoopModel
 from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system.system_utils import (
     DEFAULT_HOTSPOT_SLOWDOWN,
@@ -47,6 +53,8 @@ HOST_VALUES = "host_values"
 SPEEDUP = "speedup"
 DELAYS = "compute_init_delays[us]"
 COMPILER = "compiler"
+LOOP_MODELS = "parallel_loop_models"
+MODELS = "models"
 
 System = Dict[str, Any]
 
@@ -141,10 +149,23 @@ def load_system(dot_dp: str) -> Optional[System]:
 
 def store_host_values(dot_dp: str, threads: int, values: Dict[str, Any]) -> None:
     """Adds the values for a number of threads to the system the project uses, which is created if necessary."""
+
+    def add(system: System) -> None:
+        delays = system[HOST_VALUES].get(str(threads), {}).get(DELAYS, {})
+        system[HOST_VALUES][str(threads)] = {**values, DELAYS: {**delays, **values[DELAYS]}}
+
+    _change_used_system(dot_dp, add)
+
+
+def store_loop_models(dot_dp: str, loop_models: Dict[str, Any]) -> None:
+    """Replaces the formulas of the system the project uses, which is created if necessary."""
+    _change_used_system(dot_dp, lambda system: system.update({LOOP_MODELS: loop_models}))
+
+
+def _change_used_system(dot_dp: str, change: Callable[[System], None]) -> None:
     settings = load_project_settings(dot_dp)
     system = (settings.system if settings.scope == PROJECT else load_user_system()) or create_system()
-    delays = system[HOST_VALUES].get(str(threads), {}).get(DELAYS, {})
-    system[HOST_VALUES][str(threads)] = {**values, DELAYS: {**delays, **values[DELAYS]}}
+    change(system)
     if settings.scope == PROJECT:
         settings.system = system
         save_project_settings(dot_dp, settings)
@@ -158,16 +179,34 @@ def get_default_host_values(threads: int) -> Dict[str, Any]:
     return {SPEEDUP: min(default, threads), DELAYS: dict(DEFAULT_START_UP_DELAYS), COMPILER: None}
 
 
+def is_entered(system: System, threads: int) -> bool:
+    """Whether the values for the number of threads were entered by hand."""
+    values = system[HOST_VALUES].get(str(threads))
+    return values is not None and values.get(COMPILER) is None
+
+
+def get_loop_models(system: System, threads: int) -> Dict[str, Any]:
+    """The formulas to be used for a number of threads, by the type of the suggestion."""
+    if is_entered(system, threads):
+        return {}
+    models = system.get(LOOP_MODELS, {}).get(MODELS, {})
+    return {kind: model for kind, model in models.items() if threads <= model["max_threads"]}
+
+
 def resolve(dot_dp: str, threads: int) -> Dict[str, Any]:
     """The system configuration of the project for a number of threads, with default values if they were not
     measured. Raises SystemStoreError."""
     settings = load_project_settings(dot_dp)
     system = settings.system if settings.scope == PROJECT else load_user_system()
     configuration = copy.deepcopy(system) if system is not None else create_system()
+    models = get_loop_models(configuration, threads)
+    configuration.pop(LOOP_MODELS, None)
     stored = configuration.pop(HOST_VALUES).get(str(threads))
     values = stored or get_default_host_values(threads)
     host = get_host(configuration)
     host.update({"threads": threads, SPEEDUP: values[SPEEDUP], DELAYS: values[DELAYS]})
+    if models:
+        host[LOOP_MODELS] = models
     configuration["hotspot_slowdown"] = settings.hotspot_slowdown
     if values.get(COMPILER) is not None:
         configuration["calibration"] = {"compiler": values[COMPILER], "threads": threads}
@@ -222,6 +261,8 @@ def _check(system: Any, path: str) -> System:
         get_host(system)["threads"]
         for threads, values in system[HOST_VALUES].items():
             int(threads), float(values[SPEEDUP]), float(values[DELAYS]["doall"])
+        for model in system.get(LOOP_MODELS, {}).get(MODELS, {}).values():
+            ParallelLoopModel.from_json(model)
         ids = [device["device_id"] for device in system["devices"]]
         if len(set(ids)) != len(ids):
             raise ValueError("several devices have the same ID")

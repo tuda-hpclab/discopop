@@ -10,7 +10,7 @@
 Everything is a draft (``services/system_setup.py``) until it is saved, for the user or for the project."""
 
 import math
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import shiboken6
 from PySide6.QtCore import Qt
@@ -40,6 +40,11 @@ GPU_NOTE = (
 )
 NOT_MEASURED = "Not measured yet: these are default values. The next prediction measures this computer."
 EDITED = "Entered by hand."
+HAS_FORMULAS = (
+    "The prediction uses the measured formulas for the overhead of parallel loops, which also depend on the size of a "
+    "loop, instead of the values above. Values entered by hand replace the formulas."
+)
+NO_FORMULAS = "The prediction uses the values above, as there are no formulas for this number of threads."
 
 
 def _format(value: Optional[float]) -> str:
@@ -56,11 +61,17 @@ def _parse(text: str) -> float:
         return math.nan
 
 
-def _measure(threads: int) -> Dict[str, Any]:
+def measure_computer(threads: int) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], str]:
+    """The values for the number of threads, the formulas for the overhead of parallel loops and, if there are none,
+    the reason."""
     # imported when needed: the start of the GUI does not have to wait for it
-    from discopop_library.discopop_optimizer.classes.system.calibration import get_host_values, measure
+    from discopop_library.discopop_optimizer.classes.system import calibration
 
-    return get_host_values(measure(threads))
+    values = calibration.get_host_values(calibration.measure(threads))
+    try:
+        return values, calibration.measure_loop_models(), ""
+    except calibration.CalibrationFailure as failure:
+        return values, None, str(failure)
 
 
 class SystemSetupDialog(QDialog):
@@ -76,6 +87,7 @@ class SystemSetupDialog(QDialog):
         self._is_busy = is_busy
         self.device = setup.draft.host_id  # the selected one
         self._measuring = False
+        self._no_models = ""  # why the last measurement found no formulas
         self.setWindowTitle(_TITLE)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowFlag(Qt.WindowType.Window)
@@ -97,12 +109,15 @@ class SystemSetupDialog(QDialog):
         self.edits: Dict[Field, QLineEdit] = {}
         self.threads_label = widgets.heading_label("")
         self.origin_label = widgets.caption_label("")
+        self.formulas_label = widgets.caption_label("")
+        self.formulas_label.setWordWrap(True)
         self.measure_button = widgets.create_button(MEASURE, self._start_measurement)
-        self.measure_button.setToolTip("Takes some seconds. Other programs should not run meanwhile.")
+        self.measure_button.setToolTip("Takes about 10 seconds. Other programs should not run meanwhile.")
         self.host_card = widgets.FormSection("Host CPU")
         self.host_card.add_row("Threads:", self.threads_label, "Follows the Threads setting of the measurement.")
         self._add_fields(self.host_card, HOST_FIELDS)
         self.host_card.add_widget(self.origin_label)
+        self.host_card.add_widget(self.formulas_label)
         self.host_card.add_widget(widgets.hbox(self.measure_button, None))
 
         self.enabled_check = QCheckBox("Use this device")
@@ -208,6 +223,10 @@ class SystemSetupDialog(QDialog):
             self.origin_label.setText(EDITED)
         else:
             self.origin_label.setText(f"Measured on this computer ({host['compiler'] or 'unknown compiler'}).")
+        if draft.has_loop_models:
+            self.formulas_label.setText(HAS_FORMULAS)
+        else:
+            self.formulas_label.setText(NO_FORMULAS + (f"\n{self._no_models}" if self._no_models else ""))
         self.path_label.setText("Stored in " + self.setup.get_path())
         errors = self.setup.get_errors()
         self.error_label.setText("\n".join(errors))
@@ -259,13 +278,14 @@ class SystemSetupDialog(QDialog):
                 return
             self._measuring = False
             if event.error is None:
-                draft.set_measured(event.result)
+                values, loop_models, self._no_models = event.result
+                draft.set_measured(values, loop_models)
             self.select(self.device)
             if event.error is not None:
                 dialogs.show_error(self, _TITLE, "This computer could not be measured: " + event.error)
 
-        def work(_context: WorkContext) -> Dict[str, Any]:
-            return _measure(draft.threads)
+        def work(_context: WorkContext) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], str]:
+            return measure_computer(draft.threads)
 
         start_work(self, work, show)
 

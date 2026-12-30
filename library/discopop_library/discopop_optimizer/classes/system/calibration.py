@@ -8,10 +8,14 @@
 """Creates the system configuration with values measured on this machine, or updates the ones of an existing file.
 
 The measurements are taken by the package discopop-microbenchmark. The start-up delays decide which small loops are
-worth being parallelized, and they depend on the machine, the number of threads and the OpenMP runtime."""
+worth being parallelized, and they depend on the machine, the number of threads and the OpenMP runtime. The formulas,
+which also describe how the overhead depends on the size of a loop and on the threads, are measured once per machine."""
 
 import json
 import os
+import subprocess
+import sys
+import tempfile
 import warnings
 from typing import Any, Dict, Optional, cast
 
@@ -68,6 +72,12 @@ def _prepare_stored_system(path: str, calibrate: Optional[bool]) -> None:
     default = _get_cpu_count() if system is None else int(system_store.get_host(system)["threads"])
     threads = _get_default_threads(default)
     is_known = system is not None and str(threads) in system[system_store.HOST_VALUES]
+    # 5: Extra-P needs this many numbers of threads
+    needs_models = (
+        (system is None or not (system_store.LOOP_MODELS in system or system_store.is_entered(system, threads)))
+        and _get_cpu_count() >= 5
+        and calibrate is not False
+    )
     if calibrate or (calibrate is None and not is_known):
         try:
             system_store.store_host_values(dot_dp, threads, get_host_values(measure(threads)))
@@ -75,6 +85,11 @@ def _prepare_stored_system(path: str, calibrate: Optional[bool]) -> None:
             if calibrate:
                 raise
             warnings.warn(f"The default start-up delays are used, as this machine could not be measured: {failure}")
+    if needs_models or (calibrate and _get_cpu_count() >= 5):
+        try:
+            system_store.store_loop_models(dot_dp, measure_loop_models())
+        except CalibrationFailure as failure:
+            warnings.warn(f"The measured speedup and delays are used, as there are no formulas: {failure}")
     scope = system_store.load_project_settings(dot_dp).scope
     print(f"System: settings of the {scope} for {threads} thread(s)")
     system_store.write_used_configuration(path, system_store.resolve(dot_dp, threads))
@@ -125,6 +140,35 @@ def measure(threads: int) -> Dict[str, Any]:
             "--calibrate."
         )
     return {"delays": delays, "speedup": round(result.speedup, 2), "compiler": result.compiler}
+
+
+def measure_loop_models() -> Dict[str, Any]:
+    """The formulas for the overhead of parallel loops with up to as many threads as there are CPUs, as they are stored
+    in a system. Raises CalibrationFailure."""
+    try:
+        import discopop_microbenchmark as microbench
+    except ImportError as error:
+        raise CalibrationFailure("the package discopop-microbenchmark is not installed") from error
+    if not hasattr(microbench, "measure_scaling"):
+        raise CalibrationFailure("the package discopop-microbenchmark is older than 1.1.0")
+    threads = _get_cpu_count()
+    print(f"Measuring how parallel loops scale with up to {threads} threads, once for this computer...", flush=True)
+    try:
+        measurements = microbench.measure_scaling(threads)
+    except microbench.CalibrationError as error:
+        raise CalibrationFailure(str(error)) from error
+    with tempfile.TemporaryDirectory(prefix="discopop_scaling_") as directory:
+        path = os.path.join(directory, "scaling.json")
+        with open(path, "w") as f:
+            json.dump(measurements, f)
+        # a process of its own: the GUI measures too, and Extra-P brings its own progress bars and matplotlib backend
+        command = [sys.executable, "-P", "-m", "discopop_library.discopop_optimizer.Microbench.model_loader", path]
+        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(entry for entry in sys.path if entry)}
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+    if result.returncode != 0:
+        raise CalibrationFailure("Extra-P found no formulas: " + result.stderr.strip()[-500:])
+    models = json.loads(result.stdout.splitlines()[-1])
+    return {system_store.COMPILER: measurements["compiler"], system_store.MODELS: models}
 
 
 def _apply(configuration: Dict[str, Any], host: Dict[str, Any], values: Dict[str, Any]) -> None:

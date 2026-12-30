@@ -64,10 +64,10 @@ def test_the_costs_of_a_program(program: Experiment, add_option: AddOption) -> N
     sequential = _time(program, rest + 8 * 20 + 4 * 7)
     assert _evaluate(program, [2, 3]) == pytest.approx(sequential)
     assert _evaluate(program, [first, 3]) == pytest.approx(
-        _time(program, rest + 8 * 20 / SPEEDUP + 4 * 7) + DELAY, rel=1e-9
+        _time(program, rest + 8 * 20 / 8 + 4 * 7) + DELAY, rel=1e-9  # 8 iterations: not faster than 8 threads
     )
     assert _evaluate(program, [first, second]) == pytest.approx(
-        _time(program, rest + (8 * 20 + 4 * 7) / SPEEDUP) + 2 * DELAY, rel=1e-9
+        _time(program, rest + 8 * 20 / 8 + 4 * 7 / 4) + 2 * DELAY, rel=1e-9
     )
     # evaluating a configuration does not influence the next one
     assert _evaluate(program, [2, 3]) == pytest.approx(sequential)
@@ -99,9 +99,7 @@ def test_the_sequential_part_of_a_loop_is_executed_once_per_iteration(
 
     rest = 10 + 4 * 7 + 30 + 40
     assert _evaluate(program, [2]) == pytest.approx(_time(program, rest + 8 * (1000 + 20)), rel=1e-9)
-    assert _evaluate(program, [option]) == pytest.approx(
-        _time(program, rest + 8 * (1000 + 20 / SPEEDUP)) + DELAY, rel=1e-9
-    )
+    assert _evaluate(program, [option]) == pytest.approx(_time(program, rest + 8 * (1000 + 20 / 8)) + DELAY, rel=1e-9)
 
 
 def test_a_program_needs_a_main_function(program: Experiment) -> None:
@@ -161,8 +159,11 @@ def test_the_costs_depend_on_the_iterations(program: Experiment, options: Tuple[
 
     n_2, n_3 = (evaluator.symbol_by_loop[loop] for loop in (2, 3))
     assert costs.free_symbols == {n_2, n_3}
-    assert float(costs.coeff(n_2)) == pytest.approx(_time(program, 20) / SPEEDUP)
-    assert float(costs.coeff(n_3)) == pytest.approx(_time(program, 7))
+    few, many, more = [float(costs.xreplace({n_2: Integer(count), n_3: Integer(4)})) for count in (3, 100, 200)]
+    assert more - many == pytest.approx(100 * _time(program, 20) / SPEEDUP)
+    # all of them at once
+    assert many - few == pytest.approx(100 * _time(program, 20) / SPEEDUP - _time(program, 20))
+    assert float(costs.xreplace({n_2: Integer(100), n_3: Integer(5)})) - many == pytest.approx(_time(program, 7))
 
 
 def test_a_configuration_is_evaluated_once(

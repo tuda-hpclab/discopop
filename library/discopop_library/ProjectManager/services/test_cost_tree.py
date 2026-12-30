@@ -5,22 +5,22 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-import math
 from typing import Any, Dict, List
 
 import numpy
 import pytest
 
-from discopop_library.ProjectManager.plots.cost_chart import format_time, get_break_even
+from discopop_library.ProjectManager.plots.cost_chart import format_time, get_thread_counts
 from discopop_library.ProjectManager.services.cost_tree import CostTree, read_cost_tree
 
 
-def _option(option: int, factor: float = 0.25, overhead: float = 10.0, collapsed: Any = ()) -> Dict[str, Any]:
+def _option(option: int, speedup: float = 4.0, overhead: float = 10.0, collapsed: Any = ()) -> Dict[str, Any]:
     return {
         "id": option,
         "suggestion": option + 100,
         "label": "do_all",
-        "factor": factor,
+        "type": "do_all",
+        "speedup": speedup,
         "overhead": overhead,
         "collapsed_loops": list(collapsed),
     }
@@ -55,10 +55,19 @@ def make_data() -> Dict[str, Any]:
             "s5": [],
         },
         "selection": [40],
+        "threads": 4,
+        "parallel_loop_models": {},
     }
 
 
+def make_models(max_threads: int = 8) -> Dict[str, Any]:
+    """The overhead: 0.5 us * workload * iterations + threads, with 2 us per unit of workload."""
+    terms = [[0.5, [[0, 0], [1, 0], [1, 0]]], [1.0, [[1, 0], [0, 0], [0, 0]]]]
+    return {"do_all": {"terms": terms, "time_per_workload": 2.0, "max_threads": max_threads}}
+
+
 WORK = 100 * (2 + 8)
+NO_MODELS: Dict[str, Any] = {"threads": 4, "parallel_loop_models": {}}
 
 
 @pytest.mark.parametrize(
@@ -72,6 +81,10 @@ WORK = 100 * (2 + 8)
         # the outer loop runs the iterations of both, also the changed ones
         ((41,), {}, 50 + 11 * (800 * 3 / 4 + 10)),
         ((41,), {5: 4}, 50 + 11 * (400 * 3 / 4 + 10)),
+        # not all threads get an iteration
+        ((40,), {4: 3}, 50 + 11 * (3 * 10 / 3 + 10)),
+        ((40,), {4: 1}, 50 + 11 * (10 + 10)),
+        ((41,), {4: 1, 5: 2}, 50 + 11 * (2 * (2 + 1) / 2 + 10)),
     ],
 )
 def test_the_time_of_the_program(options: Any, iterations: Dict[int, int], expected: float) -> None:
@@ -147,7 +160,7 @@ def test_a_deep_call_graph_with_shared_functions() -> None:
             for loop in (first, second):
                 nodes[str(loop)] = _loop(f"a.cpp:{loop}", 1)
                 definitions[f"p{loop}"] = [[1.0, f"p{callee}"]]
-    tree = CostTree({"main": 0, "nodes": nodes, "definitions": definitions, "selection": []})
+    tree = CostTree({"main": 0, "nodes": nodes, "definitions": definitions, "selection": []} | NO_MODELS)
     versions = [tree.evaluate((), {})]
     assert tree.get_total(versions[0]) == pytest.approx(1.0)
     assert len(tree.find(f"f{depth - 1}")[0]) == 2 * depth - 1
@@ -166,24 +179,43 @@ def test_format_time() -> None:
     assert [format_time(t) for t in (0.5, 1500, 2.5e6)] == ["0.5 µs", "1.5 ms", "2.5 s"]
 
 
-def test_break_even() -> None:
-    assert get_break_even([0, 10], [0, 20], [5, 5]) == pytest.approx(2.5)
-    assert get_break_even([0, 10], [0, 20], [30, 30]) is None
-    assert not math.isnan(get_break_even([0, 10], [0, 20], [1, 1]) or 0)
+def test_the_thread_counts_of_the_plot() -> None:
+    assert get_thread_counts(8, 4) == list(range(1, 9))
+    counts = get_thread_counts(256, 100)
+    assert len(counts) <= 33 and {1, 100, 256} <= set(counts) and counts == sorted(counts)
 
 
 def test_an_overhead_which_depends_on_the_loop() -> None:
-    """The formula: 0.5 us * workload * iterations + threads. The loop 4 takes 10 us per iteration."""
-    data = make_data()
-    option = data["nodes"]["4"]["options"][0]
-    option.update({"type": "do_all", "factor": 0.25, "overhead": None})
-    terms = [[0.5, [[0, 0], [1, 0], [1, 0]]], [1.0, [[1, 0], [0, 0], [0, 0]]]]
-    data["parallel_loop_models"] = {"do_all": {"terms": terms, "time_per_workload": 2.0, "max_threads": 8}}
-    data["threads"] = 4
-    tree = CostTree(data)
+    """The loop 4 takes 10 us per iteration."""
+    tree = CostTree({**make_data(), "parallel_loop_models": make_models()})
 
     for count in (100, 300):
         work = 10 * count
         assert tree.get_total(tree.evaluate((40,), {4: count})) == 50 + 11 * (work / 4 + 0.5 * work / 2 + 4)
     # the parallel inner loop changes the time of an iteration: 2 + 8 / 4 + 10 us, 10 of which are sequential
     assert tree.evaluate((40, 50), {})["o4"] == 0.5 * 4 / 2 * 100 + 4
+
+
+def test_many_thread_counts_at_once() -> None:
+    tree = CostTree({**make_data(), "parallel_loop_models": make_models()})
+    assert tree.max_threads == 8
+
+    threads = numpy.array([1, 2, 4, 8])
+    totals = tree.get_total(tree.evaluate((40,), {4: 4}, threads))
+    # 4 iterations keep 4 threads busy, but the others cost time too
+    assert list(totals) == [50 + 11 * (40 / used + 10 + n) for n, used in ((1, 1), (2, 2), (4, 4), (8, 4))]
+    assert totals[2] == tree.get_total(tree.evaluate((40,), {4: 4}))
+
+
+def test_models_which_do_not_describe_all_threads_or_loops() -> None:
+    tree = CostTree(make_data())
+    assert tree.max_threads is None
+    before = tree.get_total(tree.evaluate((40,), {}))
+    tree.set_models(make_models(max_threads=2))
+    assert tree.max_threads is None and tree.get_total(tree.evaluate((40,), {})) == before
+    tree.set_models(make_models())
+    assert tree.max_threads == 8 and tree.get_total(tree.evaluate((40,), {})) != before
+
+    data = make_data()
+    data["nodes"]["5"]["options"][0]["type"] = "reduction"
+    assert CostTree({**data, "parallel_loop_models": make_models()}).max_threads is None

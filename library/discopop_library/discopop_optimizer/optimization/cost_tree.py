@@ -19,8 +19,9 @@ loop only sets its factor and its overhead, which are symbols too. A definition 
   n<id>: the iterations of a loop
   m<id>, o<id>: the factor for the parallelizable costs of a loop (1: sequential) and its overhead (us)
 
-The overhead of an option is a number, or null if it depends on the loop: then it follows from the formula of its type
-in "parallel_loop_models" (Microbench/parallel_loop_model.py) for n<id>, p<id> and "threads".
+A parallel loop has the factor 1 / min(speedup, n<id>). If "parallel_loop_models" holds a formula for the type of an
+option (Microbench/parallel_loop_model.py), the number of threads replaces its speedup, and the formula for n<id>, p<id>
+and the threads replaces its overhead.
 """
 
 import json
@@ -117,17 +118,7 @@ def _get_options(evaluator: SymbolicEvaluator) -> Dict[int, List[Dict[str, Any]]
             if node.device_id != experiment.get_system().get_host_device_id():
                 continue
             kind = str(node.suggestion_type)
-            has_model = (
-                experiment.get_system().get_parallel_loop_model(
-                    experiment.get_system().get_device(node.device_id), kind
-                )
-                is not None
-            )
-            overhead = sympy.sympify(node.overhead.sequential_costs)
-            overhead = overhead.xreplace(resolve_symbols(dict(experiment.substitutions), overhead.free_symbols))
-            if overhead.free_symbols and not has_model:
-                logger.warning("The overhead of a loop is not known: " + str(option))
-                continue
+            device = experiment.get_system().get_device(node.device_id)
             level = max(node.collapse_level, getattr(node.suggestion, "collapse_level", 1))
             result[original].append(
                 {
@@ -135,8 +126,8 @@ def _get_options(evaluator: SymbolicEvaluator) -> Dict[int, List[Dict[str, Any]]
                     "suggestion": experiment.node_id_to_suggestion_dict[option],
                     "type": kind,
                     "label": kind + (f" collapse({level})" if level > 1 else ""),
-                    "factor": float(node.cost_multiplier.parallelizable_costs),
-                    "overhead": None if has_model else float(overhead),
+                    "speedup": float(device.get_measured_speedup()),
+                    "overhead": device.get_start_up_delay(kind),
                     # runs the iterations of these loops as well, which are executed once then
                     "collapsed_loops": _get_collapsed_loops(evaluator, option, original_by_node),
                 }

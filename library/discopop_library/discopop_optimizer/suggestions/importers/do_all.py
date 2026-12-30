@@ -86,7 +86,7 @@ def import_suggestion(
                 (
                     cast(Workload, node_data_copy).cost_multiplier,
                     introduced_symbols,
-                ) = get_cost_multiplier(new_node_id, environment, device_id)
+                ) = get_cost_multiplier(cast(Loop, node_data_copy), environment, device_id)
                 # add the overhead term to represent the overhead incurred by the suggestion
                 cast(Workload, node_data_copy).overhead, tmp_introduced_symbols = get_overhead_term(
                     cast(Loop, node_data_copy), environment, device_id
@@ -158,7 +158,7 @@ def import_suggestion(
     return graph
 
 
-def get_cost_multiplier(node_id: int, environment: Experiment, device_id: int) -> Tuple[CostModel, List[Symbol]]:
+def get_cost_multiplier(node_data: Loop, environment: Experiment, device_id: int) -> Tuple[CostModel, List[Symbol]]:
     """Creates and returns the multiplier to represent the effects of the given suggestion on the cost model.
     A CostModel object is used to store the information on the path selection.
     Returns the multiplier and the list of introduces symbols
@@ -166,7 +166,11 @@ def get_cost_multiplier(node_id: int, environment: Experiment, device_id: int) -
         1 / Thread_count with the formulas of the microbenchmarks, otherwise 1 / measured speedup"""
     # get device specifications
     # thread_count = environment.get_system().get_device(device_id).get_thread_count()
-    multiplier = get_cpu_factor(environment, device_id, "do_all")
+    device = environment.get_system().get_device(device_id)
+    if device.get_device_type() == DeviceTypeEnum.CPU:
+        multiplier = get_cpu_factor(node_data, environment, device_id, "do_all")
+    else:
+        multiplier = Integer(1) / device.get_measured_speedup()
 
     cm = CostModel(multiplier, Integer(1))
 

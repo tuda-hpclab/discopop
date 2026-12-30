@@ -55,8 +55,7 @@ from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plot
 from discopop_library.global_data.version.utils import get_version
 from discopop_library.result_classes.DetectionResult import DetectionResult
 from discopop_library.discopop_optimizer.classes.system.System import System
-from discopop_library.discopop_optimizer.Microbench.model_loader import load_parallel_loop_model
-from discopop_library.discopop_optimizer.Microbench.Microbench import MicrobenchType
+from discopop_library.discopop_optimizer.Microbench.model_loader import BENCH_TYPES, load_parallel_loop_model
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.utilities import progress
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
@@ -78,24 +77,23 @@ def run(arguments: OptimizerArguments) -> None:
 
 
 def _load_parallel_loop_models(system: System, arguments: OptimizerArguments) -> None:
+    """The formulas of the given files replace the ones stored with the system."""
     host = system.get_device(system.get_host_device_id())
     threads = int(host.get_thread_count())
-    for suggestion_type, path, bench_type in (
-        ("do_all", arguments.doall_microbench_file, MicrobenchType.DOALL),
-        ("reduction", arguments.reduction_microbench_file, MicrobenchType.FOR),
-    ):
-        if path == "None":
-            source = f"measured speedup ({float(host.get_measured_speedup()):g}) and start-up delay"
-        else:
-            model = load_parallel_loop_model(path, bench_type)
+    paths = {"do_all": arguments.doall_microbench_file, "reduction": arguments.reduction_microbench_file}
+    for suggestion_type, path in paths.items():
+        if path != "None":
+            model = load_parallel_loop_model(path, BENCH_TYPES[suggestion_type])
             if threads <= model.max_threads:
                 system.set_parallel_loop_model(host, suggestion_type, model)
-                source = "formula of the microbenchmarks in " + path
             else:
-                source = "measured speedup and start-up delay"
                 warnings.warn(
                     f"{path} is not used: it was measured with up to {model.max_threads} threads, not with {threads}."
                 )
+        if system.get_parallel_loop_model(host, suggestion_type) is not None:
+            source = "formula of the microbenchmarks"
+        else:
+            source = f"speedup {float(host.get_measured_speedup()):g} and start-up delay"
         print(f"Costs of parallel loops ({suggestion_type}, {threads} threads): {source}")
 
 

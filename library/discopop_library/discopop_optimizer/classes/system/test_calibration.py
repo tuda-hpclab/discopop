@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List
 
 import pytest
 
+from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import ParallelLoopModel
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.classes.system import calibration, system_store
 from discopop_library.discopop_optimizer.classes.system.System import System
@@ -46,6 +47,22 @@ class _Microbench:
         if self.error:
             raise _CalibrationError(self.error)
         return SimpleNamespace(threads=threads, compiler="clang++-19", **self.values)
+
+
+class _ScalingMicrobench(_Microbench):
+    """Version 1.1.0, which can also measure how parallel loops scale."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__()
+        self.path = path
+        self.scaling_calls: List[int] = []
+        self.scaling_error = ""
+
+    def measure_scaling(self, max_threads: int) -> Dict[str, Any]:
+        self.scaling_calls.append(max_threads)
+        if self.scaling_error:
+            raise _CalibrationError(self.scaling_error)
+        return {**json.loads(Path(self.path).read_text()), "compiler": "clang++-19"}
 
 
 @pytest.fixture
@@ -218,6 +235,70 @@ def test_a_failed_measurement_is_not_stored(microbench: _Microbench, prepare_sto
     assert _get_values(prepare_stored())[1] == 6.81
 
 
+@pytest.fixture
+def scaling_microbench(
+    microbench: _Microbench, microbench_file: str, monkeypatch: pytest.MonkeyPatch
+) -> _ScalingMicrobench:
+    result = _ScalingMicrobench(microbench_file)
+    monkeypatch.setitem(sys.modules, "discopop_microbenchmark", result)  # type: ignore[arg-type]
+    return result
+
+
+def test_the_formulas_are_measured_once(
+    scaling_microbench: _ScalingMicrobench, prepare_stored: Prepare, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For all numbers of threads, with all CPUs."""
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    [host] = [device for device in prepare_stored()["devices"] if device["device_id"] == 0]
+    model = ParallelLoopModel.from_json(host["parallel_loop_models"]["do_all"])
+    # 12 us + 0.0005 us * workload * iterations
+    assert float(model.get_overhead(4, 0.002 * 100, 1000)) == pytest.approx(62, rel=0.05)
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
+    assert "parallel_loop_models" in prepare_stored()["devices"][0]
+    assert scaling_microbench.scaling_calls == [8] and scaling_microbench.calls == [4, 8]
+    # more threads than were measured
+    monkeypatch.setenv("OMP_NUM_THREADS", "32")
+    assert "parallel_loop_models" not in prepare_stored()["devices"][0]
+
+    prepare_stored(calibrate=True)
+    assert scaling_microbench.scaling_calls == [8, 8]
+
+
+@pytest.mark.parametrize("problem", ["no OpenMP", "older than 1.1.0", "Extra-P found no formulas"])
+def test_the_measured_values_are_used_without_formulas(
+    scaling_microbench: _ScalingMicrobench,
+    prepare_stored: Prepare,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    problem: str,
+) -> None:
+    if problem == "older than 1.1.0":
+        monkeypatch.delattr(_ScalingMicrobench, "measure_scaling")
+    elif problem == "Extra-P found no formulas":
+        scaling_microbench.path = str(tmp_path / "empty.json")
+        Path(scaling_microbench.path).write_text("{}")
+    else:
+        scaling_microbench.scaling_error = problem
+
+    with pytest.warns(UserWarning, match=problem):
+        host = prepare_stored()["devices"][0]
+    assert host["speedup"] == 6.81 and "parallel_loop_models" not in host
+
+
+@pytest.mark.parametrize("reason", ["few CPUs", "not wanted", "entered by hand"])
+def test_the_formulas_are_not_measured(
+    scaling_microbench: _ScalingMicrobench, prepare_stored: Prepare, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    if reason == "few CPUs":
+        monkeypatch.setattr(calibration, "_get_cpu_count", lambda: 4)
+    elif reason == "entered by hand":
+        system_store.store_host_values("", 4, {**system_store.get_default_host_values(4), "speedup": 3})
+    prepare_stored(calibrate=False if reason == "not wanted" else None)
+    assert scaling_microbench.scaling_calls == []
+
+
 def test_the_real_benchmark(path: Path, prepare: Prepare, monkeypatch: pytest.MonkeyPatch) -> None:
     """The interface of the package. Only the plausibility of the values, which depend on the machine."""
     microbench = pytest.importorskip("discopop_microbenchmark")
@@ -231,3 +312,21 @@ def test_the_real_benchmark(path: Path, prepare: Prepare, monkeypatch: pytest.Mo
 
     delays, speedup, threads, _ = _get_values(configuration)
     assert 0 < delays["doall"] < 10000 and 0 < delays["reduction"] < 10000 and 0 < speedup < 4 and threads == 2
+
+
+def test_the_real_formulas(monkeypatch: pytest.MonkeyPatch) -> None:
+    microbench = pytest.importorskip("discopop_microbenchmark")
+    if not hasattr(microbench, "measure_scaling"):
+        pytest.skip("the package is older than 1.1.0")
+    try:
+        microbench.find_compiler()
+    except microbench.CalibrationError as error:
+        pytest.skip(str(error))
+    monkeypatch.setattr(calibration, "_get_cpu_count", lambda: 5)
+
+    models = calibration.measure_loop_models()["models"]
+
+    assert set(models) == {"do_all", "reduction"}
+    for model in map(ParallelLoopModel.from_json, models.values()):
+        assert model.max_threads == 5 and model.time_per_workload > 0
+        assert model.get_overhead(4, 1.0, 1000) >= 0

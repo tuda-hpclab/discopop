@@ -78,7 +78,10 @@ def test_the_costs_of_an_option(program: Experiment, add_option: AddOption, kind
     """The speedup of the default CPU is 9.5, starting a parallel loop takes 20 us and with a reduction 40 us."""
     option: Any = data_at(program.optimization_graph, add_option(program, "1:2", kind))
 
-    assert float(option.cost_multiplier.parallelizable_costs) == pytest.approx(1 / 9.5)
+    # a thread needs an iteration
+    for iterations, speedup in ((1, 1), (4, 4), (100, 9.5)):
+        factor = option.cost_multiplier.parallelizable_costs.xreplace({option.iterations_symbol: Integer(iterations)})
+        assert float(factor) == pytest.approx(1 / speedup)
     overhead = option.overhead.sequential_costs
     assert float(program.substitutions.get(overhead, overhead)) == delay
 
@@ -94,7 +97,8 @@ def test_a_formula_replaces_the_speedup_and_the_delay(program: Experiment, add_o
     clauses = {"shared": ["a"]} if "shared" in kind else {}
     option: Any = data_at(program.optimization_graph, add_option(program, "1:2", kind.split()[0], **clauses))
 
-    assert float(option.cost_multiplier.parallelizable_costs) == pytest.approx(1 / 16)
+    factor = option.cost_multiplier.parallelizable_costs
+    assert float(factor.xreplace({option.iterations_symbol: Integer(100)})) == pytest.approx(1 / 16)
     overhead = option.overhead.sequential_costs
     overhead = program.substitutions.get(overhead, overhead)
     # 3 us per iteration

@@ -19,8 +19,12 @@ import os
 from dataclasses import dataclass
 from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+import numpy
+
 from discopop_library.ProjectManager.plots import demangle
 from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import ParallelLoopModel
+
+np: Any = numpy  # its type stubs are incomplete
 
 Values = Dict[str, Any]  # of the symbols: floats, or arrays if an iteration count is an array
 
@@ -32,9 +36,9 @@ class LoopOption:
     id: int
     suggestion: str
     label: str  # e.g. "do_all collapse(2)"
-    factor: float
-    overhead: Optional[float]  # us; None: according to the model
-    model: Optional[ParallelLoopModel]
+    type: str  # do_all or reduction
+    speedup: float  # with the threads of the prediction
+    overhead: float  # us
     collapsed_loops: Tuple[int, ...]
 
 
@@ -62,8 +66,10 @@ class CostRow:
 class CostTree:
     def __init__(self, data: Dict[str, Any]) -> None:
         self.main = int(data["main"])
-        self.threads = int(data.get("threads", 1))
-        models = {k: ParallelLoopModel.from_json(model) for k, model in data.get("parallel_loop_models", {}).items()}
+        self.threads = int(data["threads"])
+        # by the type of the options; without a model, their speedup and overhead are only known for these threads
+        self.models: Dict[str, ParallelLoopModel] = {}
+        self.set_models(data["parallel_loop_models"])
         self.selection = frozenset(int(option) for option in data["selection"])
         self.nodes: Dict[int, CostNode] = {}
         self.loop_by_option: Dict[int, int] = {}
@@ -74,9 +80,9 @@ class CostTree:
                     int(o["id"]),
                     str(o["suggestion"]),
                     str(o["label"]),
-                    float(o["factor"]),
-                    None if o["overhead"] is None else float(o["overhead"]),
-                    models[o["type"]] if o["overhead"] is None else None,
+                    str(o["type"]),
+                    float(o["speedup"]),
+                    float(o["overhead"]),
                     tuple(int(loop) for loop in o["collapsed_loops"]),
                 )
                 for o in entry.get("options", [])
@@ -99,6 +105,19 @@ class CostTree:
                 if child is not None and child not in self._children[int(name[1:])]:
                     self._children[int(name[1:])].append(child)
 
+    def set_models(self, models: Dict[str, Any]) -> None:
+        """``models``: as in the file; those which were not measured with enough threads are ignored."""
+        loaded = {kind: ParallelLoopModel.from_json(model) for kind, model in models.items()}
+        self.models = {kind: model for kind, model in loaded.items() if self.threads <= model.max_threads}
+
+    @property
+    def max_threads(self) -> Optional[int]:
+        """The costs can be evaluated for up to this number of threads, None: only for the ones of the prediction."""
+        types = {option.type for option in self._options.values()}
+        if not types or not types <= set(self.models):
+            return None
+        return min(self.models[kind].max_threads for kind in types)
+
     def _sort_definitions(self) -> List[str]:
         """Every definition after those it refers to. The overhead of a loop can depend on the costs inside of it."""
         order: Dict[str, None] = {}
@@ -114,9 +133,11 @@ class CostTree:
                 stack += [(f, False) for f in references[name] if f in references and f not in order]
         return list(order)
 
-    def evaluate(self, options: Collection[int], iterations: Mapping[int, Any]) -> Values:
-        """``options``: the parallel loops; ``iterations``: the changed iteration counts. With an array as a count,
-        :meth:`get_total` returns the costs for each of its values."""
+    def evaluate(self, options: Collection[int], iterations: Mapping[int, Any], threads: Any = None) -> Values:
+        """``options``: the parallel loops; ``iterations``: the changed iteration counts; ``threads``: by default those
+        of the prediction. With an array as a count or as the threads, :meth:`get_total` returns the costs for each of
+        its values."""
+        threads = self.threads if threads is None else threads
         values: Values = {}
         for node in self.nodes.values():
             if node.is_loop:
@@ -125,20 +146,21 @@ class CostTree:
         models: Dict[str, ParallelLoopModel] = {}
         for option_id in options:
             option, loop = self._options[option_id], self.loop_by_option[option_id]
-            values[f"m{loop}"] = option.factor
-            if option.model is not None:
-                models[f"o{loop}"] = option.model
+            if option.type in self.models:
+                models[f"o{loop}"] = self.models[option.type]
             else:
                 values[f"o{loop}"] = option.overhead
             for collapsed in option.collapsed_loops:
                 values[f"n{loop}"] = values[f"n{loop}"] * values[f"n{collapsed}"]
                 values[f"n{collapsed}"] = 1
+            speedup = threads if option.type in self.models else option.speedup
+            values[f"m{loop}"] = 1 / np.maximum(1, np.minimum(speedup, values[f"n{loop}"]))
         for name in self._order:
             if name in self._definitions:
                 values[name] = sum((_multiply(term, values) for term in self._definitions[name]), 0.0)
             elif name in models:
                 time, count = values.get("p" + name[1:], 0.0), values["n" + name[1:]]
-                values[name] = models[name].get_overhead(self.threads, time, count)
+                values[name] = models[name].get_overhead(threads, time, count)
         return values
 
     def has_children(self, node: int) -> bool:

@@ -106,6 +106,8 @@ class System(object):
             compute_init_delays=device_configuration["compute_init_delays[us]"],
         )
         self.add_device(cpu, device_configuration["device_id"])
+        for suggestion_type, model in device_configuration.get("parallel_loop_models", {}).items():
+            self.set_parallel_loop_model(cpu, suggestion_type, ParallelLoopModel.from_json(model))
 
     def __build_GPU(self, device_configuration: Dict[str, Any]) -> None:
         gpu = GPU(

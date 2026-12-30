@@ -94,12 +94,18 @@ def test_the_entries_decide_for_the_same_time(
     assert _get_selection(optimize(explored_program, optimization_level=1)) == expected
 
 
-@pytest.mark.parametrize("inner_entries, expected", [(1, {("1:7", 1)}), (10000, {("1:6", 1)})])
+@pytest.mark.parametrize(
+    "entries, inner_entries, expected",
+    [
+        (5000, 1, {("1:7", 1)}),
+        (1000, 16000, {("1:6", 1)}),  # it is not collapsed, as the measurements do not tell a difference
+        (1000, 3000, {("1:6", 2)}),  # 3 iterations are not enough for all threads
+    ],
+)
 def test_the_better_loop_of_a_nest_is_selected(
-    explored_program: Path, optimize: Optimize, inner_entries: int, expected: Set[Tuple[str, int]]
+    explored_program: Path, optimize: Optimize, entries: int, inner_entries: int, expected: Set[Tuple[str, int]]
 ) -> None:
-    """The outer loop is entered often. It is not collapsed, as the measurements do not tell a difference."""
-    _write_hotspots(explored_program, [10.0], {6: [(9.0, 1000)], 7: [(8.9, inner_entries)]})
+    _write_hotspots(explored_program, [10.0], {6: [(9.0, entries)], 7: [(8.9, inner_entries)]})
 
     assert _get_selection(optimize(explored_program, optimization_level=1)) == expected
 
@@ -141,7 +147,7 @@ def test_data_of_an_older_version_holds_no_entries_at_all(
 
 def test_the_rated_loops_are_written_to_a_file(explored_program: Path, optimize: Optimize) -> None:
     """The loop in line 6 excludes the one in line 7, the reduction does not pay off."""
-    _write_hotspots(explored_program, [10.0], {6: [(6.0, 1)], 7: [(3.0, 8)], 13: [(0.1, 1000000)], 19: [(2.0, 1)]})
+    _write_hotspots(explored_program, [10.0], {6: [(6.0, 1)], 7: [(3.0, 16)], 13: [(0.1, 1000000)], 19: [(2.0, 1)]})
 
     experiment = optimize(explored_program, optimization_level=1)
 
@@ -215,7 +221,8 @@ def test_the_slowdown_of_the_system_configuration(experiment: Experiment, value:
 
 
 def test_the_formulas_rate_the_loops(explored_program: Path, optimize: Optimize, microbench_file: str) -> None:
-    """The overhead of the formula contains a fourth of the time of a do-all loop, and half the one of a reduction."""
+    """The overhead of the formula contains a fourth of the time of a do-all loop, and half the one of a reduction.
+    The 8 iterations keep 8 of the 16 threads busy."""
     _write_hotspots(explored_program, [100.0], {19: [(48.0, 1)], 13: [(48.0, 1)]})
     optimize(
         explored_program,
@@ -225,5 +232,5 @@ def test_the_formulas_rate_the_loops(explored_program: Path, optimize: Optimize,
     )
     loops = json.loads((explored_program / "optimizer" / "selection.json").read_text())["loops"]
     shares = {loop["loop"]: loop["saved_share"] for loop in loops}
-    assert shares["code.cpp:19 do_all"] == pytest.approx(0.48 * (1 - 1 / 16 - 1 / 4), rel=0.05)
-    assert shares["code.cpp:13 reduction"] == pytest.approx(0.48 * (1 - 1 / 16 - 1 / 2), rel=0.05)
+    assert shares["code.cpp:19 do_all"] == pytest.approx(0.48 * (1 - 1 / 8 - 1 / 4), rel=0.05)
+    assert shares["code.cpp:13 reduction"] == pytest.approx(0.48 * (1 - 1 / 8 - 1 / 2), rel=0.05)

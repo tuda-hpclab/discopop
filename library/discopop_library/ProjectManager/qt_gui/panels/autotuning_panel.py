@@ -270,6 +270,8 @@ class AutotuningPanel(Panel):
             self.apply_search,
             self.measure_selection,
             self.stop,
+            lambda: self.running,
+            self._refresh_suggestions_display,
         )
         self.prerequisites_banner = widgets.WarningBanner()
         self.goto_profiling_button = widgets.primary_button(

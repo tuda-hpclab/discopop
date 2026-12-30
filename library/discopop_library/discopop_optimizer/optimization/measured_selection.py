@@ -23,12 +23,14 @@ from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, cast
 
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
+from discopop_explorer.pattern_detectors.loop_collapse_analysis import get_cleanly_nested_child_loop
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
 from discopop_library.HostpotLoader.detailed_hotspot_loader import (
     HotspotRegionInfo,
     is_loop_with_entries,
     load_detailed_hotspots,
 )
+from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
@@ -121,8 +123,7 @@ def _get_candidates(
         pet_node = cast(
             LoopNode, experiment.detection_result.pet.node_at(cast(NodeID, data_at(graph, loop).original_cu_id))
         )
-        # the file id of a node is the one of its translation unit, if the loop is part of a header
-        position = (pet_node.source_file_id or pet_node.file_id, pet_node.start_line)
+        position = _get_position(pet_node)
         path = experiment.file_mapping.get(position[0])
         name = (path.name if path is not None else str(position[0])) + ":" + str(position[1])
         if position not in measurements.loops:
@@ -139,30 +140,45 @@ def _get_candidates(
                 continue
             device = experiment.get_system().get_device(node.device_id)
             model = experiment.get_system().get_parallel_loop_model(device, str(node.suggestion_type))
-            saved_share = 1 - 1 / float(device.get_measured_speedup() if model is None else device.get_thread_count())
+            speedup = float(device.get_measured_speedup() if model is None else device.get_thread_count())
             delay = device.get_start_up_delay(str(node.suggestion_type))
+            level = max(node.collapse_level, getattr(node.suggestion, "collapse_level", 1))
             savings = {}
             for run, (time, entries) in measurements.loops[position].items():
+                counted = _count_iterations(experiment, measurements, pet_node, run)
+                # those of a collapsed loop are the ones of the whole nest
+                iterations = max(node.iterations, counted) if level > 1 else counted or node.iterations
                 overhead = delay
                 if model is not None and entries > 0:
-                    # The hotspot detection does not count the iterations. Those of the dependence profiling only split
-                    # the measured time: the overhead depends on the time of the loop much more than on this
-                    overhead = float(
-                        model.get_overhead(
-                            int(device.get_thread_count()),
-                            time / slowdown / entries / node.iterations * 1e6,
-                            node.iterations,
-                        )
-                    )
+                    # The iterations only split the measured time: the overhead depends on the time of the loop much
+                    # more than on them
+                    time_per_iteration = time / slowdown / entries / iterations * 1e6
+                    overhead = float(model.get_overhead(int(device.get_thread_count()), time_per_iteration, iterations))
+                saved_share = 1 - 1 / max(1, min(speedup, iterations))
                 savings[run] = time / slowdown * saved_share - entries * overhead / 1e6
-            level = max(node.collapse_level, getattr(node.suggestion, "collapse_level", 1))
             label = name + " " + str(node.suggestion_type) + (f" collapse({level})" if level > 1 else "")
             candidates.append(Candidate(option, position, label, level > 1, savings))
     return candidates, unrated
 
 
+def _get_position(loop: LoopNode) -> Tuple[int, int]:
+    """The file id of a node is the one of its translation unit, if the loop is part of a header."""
+    return loop.source_file_id or loop.file_id, loop.start_line
+
+
+def _count_iterations(experiment: Experiment, measurements: Measurements, loop: LoopNode, run: int) -> float:
+    """The iterations per entry in a run, 0 if they are not known. The hotspot detection does not count them, but the
+    only loop directly inside of a loop is entered once per iteration. The dependence profiling can have a smaller
+    input, whose iterations would limit the speedup too much."""
+    inner = get_cleanly_nested_child_loop(experiment.detection_result.pet, loop.id)
+    entries = measurements.loops[_get_position(loop)][run][1]
+    if inner is None or entries == 0:
+        return 0
+    return measurements.loops.get(_get_position(inner), {}).get(run, (0, 0))[1] / entries
+
+
 def _get_rank(candidate: Candidate) -> Tuple[int, int]:
-    """The savings do not tell the collapsed version of a loop from the other one, which is preferred then: its gain is
+    """If the savings do not tell the collapsed version of a loop from the other one, that one is preferred: the gain is
     not known, and it needs fewer changes. Nanoseconds, as sums of floats depend on the order."""
     return round(candidate.total * 1e9), -1 if candidate.is_collapsed else 0
 

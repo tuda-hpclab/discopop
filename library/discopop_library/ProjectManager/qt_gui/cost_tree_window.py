@@ -12,8 +12,9 @@ Opened from the Autotuning stage. The evaluation is done by ``services/cost_tree
 """
 
 import math
-from typing import Any, Collection, Dict, List, Mapping, Optional, Set, cast
+from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Set, cast
 
+import numpy
 from PySide6.QtCore import QLocale, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
@@ -37,17 +38,28 @@ from PySide6.QtWidgets import (
 
 from discopop_library.ProjectManager.plots import cost_chart
 from discopop_library.ProjectManager.plots.cost_chart import format_time
-from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
+from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, widgets
+from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
 from discopop_library.ProjectManager.services.cost_tree import CostRow, CostTree, Values
+from discopop_library.ProjectManager.services.jobs import WorkContext, WorkEvent, WorkFinished
 
 EXPLANATION = (
     "Estimated from the instructions of the profiled run. Change the iterations or the suggestion of a loop to see the "
     "influence on the program. The prediction itself rates the loops by their times in the Hotspots stage, so its "
     "savings differ."
 )
-USE_AS_AXIS = "Plot over This Loop"
-IS_AXIS = "Shown in the Plot"
-AXIS_TIP = "Uses the iterations of this loop as the axis of the plot"
+SCALING_NOTE = (
+    "Assumes loops which only compute, as those of the measurement do: loops limited by the memory scale worse. "
+    "The selection is the one for {threads} threads."
+)
+NO_SCALING = "This computer was only measured for {threads} threads, so it is not known how the program scales."
+VALUES_ENTERED = (
+    "The values of this computer for {threads} threads were entered by hand (Set Up System), so it is not known how "
+    "the program scales."
+)
+MEASURE = "Measure This Computer"
+MEASURING = "Measuring…"
+MEASURE_TIP = "Takes about 10 seconds, once for all projects. Other programs should not run meanwhile."
 SEQUENTIAL = "Sequential"
 PARALLEL = "With suggestions"
 OTHER_CODE = "other code"
@@ -76,7 +88,17 @@ def _get_share_color(share: float) -> QColor:
 class CostTreeWindow(QDialog):
     """Non-modal, deleted when closed. Nothing is saved."""
 
-    def __init__(self, tree: CostTree, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        tree: CostTree,
+        measure: Optional[Callable[[], Dict[str, Any]]] = None,
+        is_busy: Callable[[], bool] = lambda: False,
+        on_measured: Callable[[], object] = lambda: None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        """``measure`` measures how parallel loops scale on this computer, stores and returns the models of the loops;
+        it runs in another thread. None: the values were entered by hand and shall be kept. ``is_busy``: whether
+        something runs whose measurements this would disturb."""
         super().__init__(parent)
         self.setWindowTitle("Cost Functions")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -88,9 +110,9 @@ class CostTreeWindow(QDialog):
         self.options: Set[int] = set(tree.selection)
         # the loop which is shown below; a selected function does not replace it
         self.loop = tree.get_most_important_loop(tree.selection)
-        # whose iterations are the axis of the plot, independent of the selection
-        self.axis_loop = self.loop
-        self.is_axis_linked = False  # the loops with the same iterations vary with it
+        self._measure = measure
+        self._is_busy = is_busy
+        self._on_measured = on_measured
         self._versions: List[Values] = []
 
         explanation = widgets.caption_label(EXPLANATION)
@@ -134,7 +156,7 @@ class CostTreeWindow(QDialog):
         self.canvas_widget.setMinimumSize(320, 200)
         splitter = QSplitter()
         splitter.addWidget(self._build_tree_side())
-        splitter.addWidget(self.canvas_widget)
+        splitter.addWidget(self._build_plot_side())
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
         splitter.setChildrenCollapsible(False)
@@ -144,7 +166,7 @@ class CostTreeWindow(QDialog):
         self.banner = widgets.WarningBanner()
         for button in [
             *splitter.findChildren(QPushButton),
-            self.axis_button,
+            self.measure_button,
             self.reset_options_button,
             self.reset_button,
         ]:
@@ -168,10 +190,19 @@ class CostTreeWindow(QDialog):
         side.setLayout(layout)
         return side
 
+    def _build_plot_side(self) -> QWidget:
+        self.plot_side = QWidget()
+        self.scaling_label = widgets.caption_label("")
+        self.scaling_label.setWordWrap(True)
+        self.measure_button = widgets.create_button(MEASURE, self._start_measurement, tooltip=MEASURE_TIP)
+        layout = widgets.vbox(self.canvas_widget, self.scaling_label, widgets.hbox(self.measure_button, None))
+        layout.setStretch(0, 1)
+        self.plot_side.setLayout(layout)
+        return self.plot_side
+
     def _build_loop_card(self) -> None:
         """The selected loop: what can be changed on the left, its cost function on the right."""
         self.loop_label = widgets.heading_label("")
-        self.axis_button = widgets.create_button(USE_AS_AXIS, self._use_as_axis, tooltip=AXIS_TIP)
         self.iterations_slider = QSlider(Qt.Orientation.Horizontal)
         self.iterations_slider.setRange(0, _SLIDER_STEPS)
         self.iterations_slider.setPageStep(_SLIDER_STEPS // 20)
@@ -191,7 +222,6 @@ class CostTreeWindow(QDialog):
         self.profiled_label = widgets.caption_label("")
         self.linked_check = QCheckBox()
         self.linked_check.setToolTip("Loops with equal counts often depend on the same size of the input.")
-        self.linked_check.toggled.connect(self._toggle_linked)
         self.option_combo = QComboBox()
         self.option_combo.setMinimumWidth(220)
         self.option_combo.currentIndexChanged.connect(self._change_option)
@@ -215,7 +245,7 @@ class CostTreeWindow(QDialog):
         columns.setStretch(1, 2)
         self.loop_card: widgets.FormSection = widgets.FormSection()
         self.loop_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        self.loop_card.add_widget(widgets.hbox(self.loop_label, self.axis_button, None, spacing=12))
+        self.loop_card.add_widget(self.loop_label)
         self.loop_card.add_widget(columns)
 
     def reset(self) -> None:
@@ -415,7 +445,7 @@ class CostTreeWindow(QDialog):
             self._change_iterations(self.iterations_spin.value())
         self.loop = row.node
         with QSignalBlocker(self.linked_check):
-            self.linked_check.setChecked(self.is_axis_linked and self.loop == self.axis_loop)
+            self.linked_check.setChecked(False)
         self._show_loop()
 
     def _get_linked(self, loop: int) -> List[int]:
@@ -432,9 +462,6 @@ class CostTreeWindow(QDialog):
             return
         node = self.cost_tree.nodes[self.loop]
         self.loop_label.setText("Loop " + node.name)
-        is_axis = self.loop == self.axis_loop
-        self.axis_button.setEnabled(not is_axis)
-        self.axis_button.setText(IS_AXIS if is_axis else USE_AS_AXIS)
         with QSignalBlocker(self.iterations_spin):
             self.iterations_spin.setValue(self._get_iterations(node.id))
         if not self.iterations_slider.isSliderDown():  # several positions can stand for the same number
@@ -465,9 +492,12 @@ class CostTreeWindow(QDialog):
             factor, overhead = values[f"m{loop}"], values[f"o{loop}"]
             text = f"{count:,} iterations · {format_time(body)}"
             active = self._active_option(loop)
-            has_model = active is not None and self.cost_tree.get_option(active).model is not None
+            has_model = active is not None and self.cost_tree.get_option(active).type in self.cost_tree.models
             if factor != 1:
-                text += f" / {1 / factor:.3g} ({'threads' if has_model else 'speedup'})"
+                source = "threads" if has_model else "speedup"
+                if active is not None and round(1 / factor) == count < self._get_speedup(active):
+                    source = "one iteration per thread"
+                text += f" / {1 / factor:.3g} ({source})"
             if overhead:
                 text += f" + {format_time(overhead)} ({'overhead' if has_model else 'start-up'})"
             if inner:
@@ -478,6 +508,11 @@ class CostTreeWindow(QDialog):
 
     def _active_option(self, loop: int) -> Optional[int]:
         return next((o.id for o in self.cost_tree.nodes[loop].options if o.id in self.options), None)
+
+    def _get_speedup(self, option_id: int) -> float:
+        """Of a loop with enough iterations for all threads."""
+        option = self.cost_tree.get_option(option_id)
+        return self.cost_tree.threads if option.type in self.cost_tree.models else option.speedup
 
     def _describe_option(self, option_id: int) -> str:
         option = self.cost_tree.get_option(option_id)
@@ -514,11 +549,6 @@ class CostTreeWindow(QDialog):
                 self.iterations[loop] = value
         self._refresh()
 
-    def _toggle_linked(self, linked: bool) -> None:
-        if self.loop is not None and self.loop == self.axis_loop:
-            self.is_axis_linked = linked
-            self._draw_chart()
-
     def _change_option(self, _index: int) -> None:
         if self.loop is None:
             return
@@ -528,41 +558,63 @@ class CostTreeWindow(QDialog):
             self.options.add(int(option))
         self._refresh()
 
-    def _use_as_axis(self) -> None:
-        self.axis_loop, self.is_axis_linked = self.loop, self.linked_check.isChecked()
-        self._show_loop()
-        self._draw_chart()
+    # --- the plot -----------------------------------------------------------------------------------------------------
 
     def _draw_chart(self) -> None:
-        self.canvas_widget.setVisible(self.axis_loop is not None)
-        if self.axis_loop is None:
+        tree = self.cost_tree
+        self.plot_side.setVisible(bool(tree.loop_by_option))
+        if not tree.loop_by_option:
             return
-        node = self.cost_tree.nodes[self.axis_loop]
-        current = self._get_iterations(node.id)
-        x_values = cost_chart.get_samples(current, node.iterations)
-        # a loop which was set to another number does not follow, the current state has to be on the curves
-        linked = [loop for loop in self._get_linked(node.id) if self._get_iterations(loop) == current]
-        varied = {loop: x_values for loop in [node.id] + (linked if self.is_axis_linked else [])}
+        maximum = tree.max_threads
+        counts = [tree.threads] if maximum is None else cost_chart.get_thread_counts(maximum, tree.threads)
+        threads = numpy.array(counts)
 
         def get_curves(options: Collection[int], iterations: Mapping[int, int]) -> List[Any]:
-            tree = self.cost_tree
-            return [tree.get_total(tree.evaluate(active, {**iterations, **varied})) for active in ((), options)]
+            return [tree.get_total(tree.evaluate(active, iterations, threads)) for active in ((), options)]
 
-        is_changed = self.options != self.cost_tree.selection or any(loop not in varied for loop in self.iterations)
-        axis = node.name
-        if len(varied) > 1:
-            axis += f" and {len(varied) - 1} other loop{'' if len(varied) == 2 else 's'}"
-        cost_chart.render_costs(
+        is_changed = bool(self.iterations) or self.options != tree.selection
+        cost_chart.render_scaling(
             self.figure,
-            axis,
-            x_values,
+            counts,
             list(zip((SEQUENTIAL, PARALLEL), get_curves(self.options, self.iterations))),
-            get_curves(self.cost_tree.selection, {}) if is_changed else [],
-            current,
-            [self.cost_tree.get_total(version) for version in self._versions],
-            node.iterations,
+            get_curves(tree.selection, {}) if is_changed else [],
+            tree.threads,
         )
         chart_embedding.redraw(self.canvas)
+        text = SCALING_NOTE if maximum else VALUES_ENTERED if self._measure is None else NO_SCALING
+        self.scaling_label.setText(text.format(threads=tree.threads))
+        self.measure_button.setVisible(maximum is None and self._measure is not None)
+
+    def _start_measurement(self) -> None:
+        measure = self._measure
+        if measure is None:
+            return
+        if self._is_busy():
+            dialogs.show_error(self, MEASURE, "Wait until the running prediction, measurement or search has ended.")
+            return
+        self.measure_button.setEnabled(False)
+        self.measure_button.setText(MEASURING)
+
+        def show(event: WorkEvent) -> None:
+            if not isinstance(event, WorkFinished):
+                return
+            self.measure_button.setEnabled(True)
+            self.measure_button.setText(MEASURE)
+            if event.error is not None:
+                dialogs.show_error(self, MEASURE, "This computer could not be measured: " + event.error)
+                return
+            self.cost_tree.set_models(event.result)
+            self._refresh()
+            self._on_measured()
+            if self.cost_tree.max_threads is None:
+                dialogs.show_error(
+                    self, MEASURE, f"The prediction uses {self.cost_tree.threads} threads, more than there are CPUs."
+                )
+
+        def work(_context: WorkContext) -> Dict[str, Any]:
+            return measure()
+
+        start_work(self, work, show)
 
     # --- the search ---------------------------------------------------------------------------------------------------
 

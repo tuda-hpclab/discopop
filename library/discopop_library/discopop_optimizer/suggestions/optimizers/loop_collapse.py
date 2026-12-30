@@ -275,15 +275,13 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                     node_data_copy.iterations_symbol,
                     value_suggestion=Integer(node_data_copy.iterations),
                 )
-                # the overhead can depend on the iterations, which are those of all collapsed loops now
-                get_overhead_term = (
-                    reduction.get_overhead_term
-                    if node_data_copy.suggestion_type == "reduction"
-                    else do_all.get_overhead_term
+                # the costs depend on the iterations, which are those of all collapsed loops now
+                importer = reduction if node_data_copy.suggestion_type == "reduction" else do_all
+                device_id = cast(int, node_data_copy.device_id)
+                node_data_copy.cost_multiplier, _ = importer.get_cost_multiplier(
+                    node_data_copy, global_experiment, device_id
                 )
-                node_data_copy.overhead, _ = get_overhead_term(
-                    node_data_copy, global_experiment, cast(int, node_data_copy.device_id)
-                )
+                node_data_copy.overhead, _ = importer.get_overhead_term(node_data_copy, global_experiment, device_id)
 
                 # create a new requirements edge to the single-iteration sequential version of the inner loop
                 global_graph.add_edge(copy_seq_loop_option_id, new_node_id, data=RequirementEdge())

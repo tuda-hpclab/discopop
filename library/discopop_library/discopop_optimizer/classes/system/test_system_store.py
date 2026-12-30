@@ -71,6 +71,23 @@ def test_only_relevant_changes_count(tmp_path: Path, key: str) -> None:
     assert store.is_current(dot_dp, used) == (key != "values")
 
 
+def test_the_formulas_are_used_unless_values_were_entered(tmp_path: Path) -> None:
+    def is_used(threads: int) -> bool:
+        return "parallel_loop_models" in store.resolve(dot_dp, threads)["devices"][0]
+
+    dot_dp = str(tmp_path)
+    measured = {**store.get_default_host_values(4), "compiler": "clang++-19"}
+    store.store_host_values(dot_dp, 4, measured)
+    used = store.resolve(dot_dp, 4)
+    model = {"terms": [[1.0, [[1, 0], [0, 0], [0, 0]]]], "time_per_workload": 0.002, "max_threads": 8}
+    store.store_loop_models(dot_dp, {"compiler": "clang++-19", "models": {"do_all": model}})
+    assert [is_used(threads) for threads in (2, 4, 8, 9)] == [True, True, True, False]
+    assert not store.is_current(dot_dp, used) and store.is_current(dot_dp, store.resolve(dot_dp, 4))
+
+    store.store_host_values(dot_dp, 4, store.get_default_host_values(4))
+    assert [is_used(threads) for threads in (2, 4)] == [True, False]
+
+
 _BROKEN: List[str] = ["", "[]", "{}", '{"scope": "project"}', '{"scope": "other"}']
 
 
