@@ -140,6 +140,31 @@ def test_the_plot_shows_the_scaling(qtbot: QtBot) -> None:
     assert _get_plot(window) == plot
 
 
+def test_the_threads_can_be_changed(qtbot: QtBot) -> None:
+    window = CostTreeWindow(CostTree({**make_data(), "parallel_loop_models": make_models()}))
+    qtbot.addWidget(window)
+    plot, slider = _get_plot(window), window.threads_slider
+    assert "on 4 threads" in window.summary.text() and not window.reset_button.isEnabled()
+
+    window.threads_spin.setValue(2)
+    # 50 us + 11 * (1000 us / 2 + 250 us + 2 us)
+    assert "8.32 ms" in window.summary.text() and "on 2 threads" in window.summary.text()
+    assert "/ 2 (threads)" in window.formula_label.text() and _find(window, "main").text(5) == "8.32 ms"
+    assert _get_plot(window) == plot and "measured with up to" not in window.scaling_label.text()
+
+    # beyond the measured threads, the plot grows
+    slider.setValue(slider.maximum())
+    qtbot.waitUntil(lambda: window.threads == 128)
+    counts = _get_plot(window)[PARALLEL][0]
+    assert counts[:4] == [1, 2, 3, 4] and counts[-1] == 128 and "up to 8 threads" in window.scaling_label.text()
+    assert "extrapolated" in window.figure.axes[0].get_legend_handles_labels()[1]
+    window.threads_spin.setValue(1000)  # beyond the slider
+    assert window.threads == 1000 and slider.value() == slider.maximum()
+
+    window.reset_button.click()
+    assert window.threads == 4 and _get_plot(window) == plot and window.threads_spin.value() == 4
+
+
 def test_the_computer_can_be_measured(qtbot: QtBot, dialog_answers: DialogRecorder) -> None:
     """Without the formulas, only the threads of the prediction are known."""
     results: List[Any] = [RuntimeError("no OpenMP"), make_models(2), make_models()]
@@ -154,7 +179,11 @@ def test_the_computer_can_be_measured(qtbot: QtBot, dialog_answers: DialogRecord
     window = CostTreeWindow(CostTree(make_data()), measure, lambda: busy[0], lambda: measured.append(True))
     qtbot.addWidget(window)
     assert _get_plot(window)[PARALLEL][0] in ([4], [])
-    assert "only measured for 4 threads" in window.scaling_label.text() and not window.measure_button.isHidden()
+    assert (
+        window.threads_row.isHidden()
+        and "only measured for 4 threads" in window.scaling_label.text()
+        and not window.measure_button.isHidden()
+    )
 
     window.measure_button.click()
     assert len(results) == 3 and "Wait until" in dialog_answers.messages("show_error")[-1]

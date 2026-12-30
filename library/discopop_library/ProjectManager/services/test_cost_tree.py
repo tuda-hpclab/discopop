@@ -182,7 +182,7 @@ def test_format_time() -> None:
 def test_the_thread_counts_of_the_plot() -> None:
     assert get_thread_counts(8, 4) == list(range(1, 9))
     counts = get_thread_counts(256, 100)
-    assert len(counts) <= 33 and {1, 100, 256} <= set(counts) and counts == sorted(counts)
+    assert len(counts) <= 41 and {1, 100, 256} <= set(counts) and counts == sorted(counts)
 
 
 def test_an_overhead_which_depends_on_the_loop() -> None:

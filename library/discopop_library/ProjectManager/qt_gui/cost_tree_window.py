@@ -52,6 +52,7 @@ SCALING_NOTE = (
     "Assumes loops which only compute, as those of the measurement do: loops limited by the memory scale worse. "
     "The selection is the one for {threads} threads."
 )
+EXTRAPOLATED = " This computer was measured with up to {measured} threads."
 NO_SCALING = "This computer was only measured for {threads} threads, so it is not known how the program scales."
 VALUES_ENTERED = (
     "The values of this computer for {threads} threads were entered by hand (Set Up System), so it is not known how "
@@ -75,6 +76,7 @@ _SMALL_SHARE = 0.001
 _MIN_NAME_PX = 260
 _MAX_ITERATIONS = 2_000_000_000
 _SLIDER_STEPS = 1000
+_MAX_THREADS = 4096
 _SLIDER_DELAY_MS = 30
 
 
@@ -108,6 +110,7 @@ class CostTreeWindow(QDialog):
         self.cost_tree = tree
         self.iterations: Dict[int, int] = {}  # the changed ones
         self.options: Set[int] = set(tree.selection)
+        self.threads = tree.threads  # for which the costs in the tree are evaluated
         # the loop which is shown below; a selected function does not replace it
         self.loop = tree.get_most_important_loop(tree.selection)
         self._measure = measure
@@ -124,7 +127,7 @@ class CostTreeWindow(QDialog):
             tooltip="Back to the predicted selection; the changed iterations are kept",
         )
         self.reset_button = widgets.create_button(
-            "Reset", self.reset, tooltip="Back to the profiled iterations and the predicted selection"
+            "Reset", self.reset, tooltip="Back to the profiled iterations, the predicted selection and its threads"
         )
         self.find_edit = QLineEdit()
         self.find_edit.setPlaceholderText("Find a function or loop, e.g. lulesh.cc:1495")
@@ -195,7 +198,30 @@ class CostTreeWindow(QDialog):
         self.scaling_label = widgets.caption_label("")
         self.scaling_label.setWordWrap(True)
         self.measure_button = widgets.create_button(MEASURE, self._start_measurement, tooltip=MEASURE_TIP)
-        layout = widgets.vbox(self.canvas_widget, self.scaling_label, widgets.hbox(self.measure_button, None))
+        self.threads_slider = QSlider(Qt.Orientation.Horizontal)
+        self.threads_slider.setRange(0, _SLIDER_STEPS)
+        self.threads_slider.setPageStep(_SLIDER_STEPS // 20)
+        self.threads_slider.valueChanged.connect(self._move_threads_slider)
+        self._threads_timer = QTimer(self)
+        self._threads_timer.setSingleShot(True)
+        self._threads_timer.setInterval(_SLIDER_DELAY_MS)
+        self._threads_timer.timeout.connect(lambda: self._change_threads(self.threads_spin.value()))
+        self.threads_spin: QSpinBox = QSpinBox()
+        self.threads_spin.setRange(1, _MAX_THREADS)
+        self.threads_spin.setKeyboardTracking(False)
+        self.threads_spin.setMinimumWidth(80)
+        self.threads_spin.valueChanged.connect(self._change_threads)
+        self.predicted_label = widgets.caption_label(f"predicted: {self.cost_tree.threads}")
+        threads_row = widgets.hbox(
+            QLabel("Threads:"), self.threads_slider, self.threads_spin, self.predicted_label, spacing=10
+        )
+        threads_row.setStretch(1, 1)
+        self.threads_row = QWidget()
+        self.threads_row.setToolTip("Of the times in the tree and the marked point of the plot")
+        self.threads_row.setLayout(threads_row)
+        layout = widgets.vbox(
+            self.canvas_widget, self.threads_row, self.scaling_label, widgets.hbox(self.measure_button, None)
+        )
         layout.setStretch(0, 1)
         self.plot_side.setLayout(layout)
         return self.plot_side
@@ -249,7 +275,9 @@ class CostTreeWindow(QDialog):
         self.loop_card.add_widget(columns)
 
     def reset(self) -> None:
-        """Back to the iterations of the profiled run and the predicted selection."""
+        """Back to the iterations of the profiled run, the predicted selection and its threads."""
+        self._threads_timer.stop()
+        self.threads = self.cost_tree.threads
         self.iterations = {}
         self.options = set(self.cost_tree.selection)
         self._evaluate()
@@ -274,8 +302,8 @@ class CostTreeWindow(QDialog):
 
     def _evaluate(self) -> None:
         self._versions = [
-            self.cost_tree.evaluate((), self.iterations),
-            self.cost_tree.evaluate(self.options, self.iterations),
+            self.cost_tree.evaluate((), self.iterations, self.threads),
+            self.cost_tree.evaluate(self.options, self.iterations, self.threads),
         ]
 
     # --- the tree -----------------------------------------------------------------------------------------------------
@@ -366,7 +394,7 @@ class CostTreeWindow(QDialog):
         hidden = 0
         for child in self._node_items(item):
             child_costs = self._row(child).costs
-            child.setHidden(max(child_costs) < minimum and not self._holds_current(child))
+            child.setHidden(bool(max(child_costs) < minimum) and not self._holds_current(child))
             if child.isHidden():
                 hidden += 1
                 costs = [cost + child_cost for cost, child_cost in zip(costs, child_costs)]
@@ -375,7 +403,7 @@ class CostTreeWindow(QDialog):
         other.setText(_NAME, OTHER_CODE + (f" and {hidden} small part{'' if hidden == 1 else 's'}" if hidden else ""))
         self._show_costs(other, costs)
         # less is due to rounding
-        other.setHidden(max(costs) <= 1e-9 * max(self._row(item).costs))
+        other.setHidden(bool(max(costs) <= 1e-9 * max(self._row(item).costs)))
 
     def _holds_current(self, item: QTreeWidgetItem) -> bool:
         current = self.tree.currentItem()
@@ -417,11 +445,14 @@ class CostTreeWindow(QDialog):
         speedup = f" ({sequential / parallel:.2f}x)" if parallel else ""
         self.summary.setText(
             f"Estimated time: sequential {format_time(sequential)} → with {len(self.options)} "
-            f"suggestion{'' if len(self.options) == 1 else 's'} {format_time(parallel)}{speedup}"
+            f"suggestion{'' if len(self.options) == 1 else 's'} {format_time(parallel)}{speedup} "
+            f"on {self.threads} thread{'' if self.threads == 1 else 's'}"
         )
         has_other_options = self.options != self.cost_tree.selection
         self.reset_options_button.setEnabled(has_other_options)
-        self.reset_button.setEnabled(bool(self.iterations) or has_other_options)
+        self.reset_button.setEnabled(
+            bool(self.iterations) or has_other_options or self.threads != self.cost_tree.threads
+        )
         nested = self.cost_tree.get_nested(self.options)
         self.banner.setVisible(bool(nested))
         if nested:
@@ -512,7 +543,7 @@ class CostTreeWindow(QDialog):
     def _get_speedup(self, option_id: int) -> float:
         """Of a loop with enough iterations for all threads."""
         option = self.cost_tree.get_option(option_id)
-        return self.cost_tree.threads if option.type in self.cost_tree.models else option.speedup
+        return self.threads if option.type in self.cost_tree.models else option.speedup
 
     def _describe_option(self, option_id: int) -> str:
         option = self.cost_tree.get_option(option_id)
@@ -566,7 +597,13 @@ class CostTreeWindow(QDialog):
         if not tree.loop_by_option:
             return
         maximum = tree.max_threads
-        counts = [tree.threads] if maximum is None else cost_chart.get_thread_counts(maximum, tree.threads)
+        self._show_threads(maximum)
+        # the plot grows with the threads beyond the measured ones
+        counts = (
+            [tree.threads]
+            if maximum is None
+            else cost_chart.get_thread_counts(max(maximum, self.threads), self.threads)
+        )
         threads = numpy.array(counts)
 
         def get_curves(options: Collection[int], iterations: Mapping[int, int]) -> List[Any]:
@@ -578,12 +615,40 @@ class CostTreeWindow(QDialog):
             counts,
             list(zip((SEQUENTIAL, PARALLEL), get_curves(self.options, self.iterations))),
             get_curves(tree.selection, {}) if is_changed else [],
-            tree.threads,
+            self.threads,
+            maximum or tree.threads,
         )
         chart_embedding.redraw(self.canvas)
         text = SCALING_NOTE if maximum else VALUES_ENTERED if self._measure is None else NO_SCALING
-        self.scaling_label.setText(text.format(threads=tree.threads))
+        if maximum is not None and self.threads > maximum:
+            text += EXTRAPOLATED
+        self.scaling_label.setText(text.format(threads=tree.threads, measured=maximum))
         self.measure_button.setVisible(maximum is None and self._measure is not None)
+
+    def _show_threads(self, measured: Optional[int]) -> None:
+        """Without formulas, only the threads of the prediction are known."""
+        self.threads_row.setVisible(measured is not None)
+        with QSignalBlocker(self.threads_spin):
+            self.threads_spin.setValue(self.threads)
+        if not self.threads_slider.isSliderDown():  # several positions can stand for the same number
+            with QSignalBlocker(self.threads_slider):
+                self.threads_slider.setValue(
+                    round(_SLIDER_STEPS * math.log(self.threads) / math.log(self._threads_slider_maximum()))
+                )
+
+    def _threads_slider_maximum(self) -> int:
+        return min(_MAX_THREADS, max(128, 4 * (self.cost_tree.max_threads or 1)))
+
+    def _move_threads_slider(self, position: int) -> None:
+        with QSignalBlocker(self.threads_spin):
+            self.threads_spin.setValue(round(self._threads_slider_maximum() ** (position / _SLIDER_STEPS)))
+        if not self._threads_timer.isActive():
+            self._threads_timer.start()
+
+    def _change_threads(self, threads: int) -> None:
+        if threads != self.threads:
+            self.threads = threads
+            self._refresh()
 
     def _start_measurement(self) -> None:
         measure = self._measure

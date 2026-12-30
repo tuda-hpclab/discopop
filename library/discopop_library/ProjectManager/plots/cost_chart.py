@@ -30,10 +30,10 @@ def format_time(microseconds: float) -> str:
 
 
 def get_thread_counts(maximum: int, current: int) -> List[int]:
-    """All numbers of threads, or evenly spread ones if these are too many."""
+    """All numbers of threads, or evenly spread ones if these are too many, and those at the steep start of a curve."""
     if maximum <= MAX_POINTS:
         return list(range(1, maximum + 1))
-    return sorted({round(n) for n in np.linspace(1, maximum, MAX_POINTS)} | {current})
+    return sorted({round(n) for n in np.linspace(1, maximum, MAX_POINTS)} | {1, 2, 3, 4, 6, 8, 12, 16, current})
 
 
 def render_scaling(
@@ -42,12 +42,13 @@ def render_scaling(
     curves: Sequence[Tuple[str, Any]],
     reference_curves: Sequence[Any],
     current: int,
+    measured: int,
 ) -> None:
     """Draw the time of the program (us) for the numbers of threads into ``figure`` (cleared first): of the sequential
     version and of the parallel one. Caller redraws the canvas.
 
-    ``current``: the threads of the prediction; ``reference_curves``: without the changes of the user, to compare with;
-    empty if they are the same."""
+    ``current``: the threads to be marked; ``measured``: the formulas are extrapolated beyond this number of threads;
+    ``reference_curves``: without the changes of the user, to compare with; empty if they are the same."""
     figure.clear()
     ax = figure.add_subplot(111)
     x_values = np.asarray(threads)
@@ -75,6 +76,8 @@ def render_scaling(
         label = "without your changes" if index == 0 else "_nolegend_"
         ax.plot(x_values, costs / scale, color=color, linewidth=1.2, linestyle=":", label=label)
 
+    if threads[-1] > measured:
+        ax.axvspan(measured, threads[-1] + 1, color=SEQUENTIAL_COLOR, alpha=0.12, linewidth=0, label="extrapolated")
     ax.axvline(current, color=PARALLEL_COLOR, linewidth=1, linestyle="--", zorder=0)
     best = int(np.argmin(parallel))
     if len(threads) > 1 and threads[best] != current and parallel[best] < sequential[best]:
@@ -88,7 +91,7 @@ def render_scaling(
             color=ANNOTATION_COLOR,
         )
     ax.set_ylim(0, 1.08 * highest / scale)
-    ax.set_xlim(0.5, max(threads[-1], current) + 0.5)
+    ax.set_xlim(1 - 0.01 * threads[-1] - 0.4, threads[-1] + 0.01 * threads[-1] + 0.4)
     ax.xaxis.set_major_locator(MaxNLocator(integer=True, steps=[1, 2, 4, 5, 10]))
     mode_style.style_axes(ax)
     ax.set_xlabel("threads", fontsize=mode_style.TICK_LABEL_SIZE)
