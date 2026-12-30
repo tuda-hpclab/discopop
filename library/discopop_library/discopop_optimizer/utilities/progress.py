@@ -8,36 +8,46 @@
 """Tells a program that reads the output (the GUI), what the optimizer is doing (option ``--progress-events``)."""
 
 import json
-from typing import Any
+import os
+import time
+from typing import Dict
 
 PROGRESS_PREFIX = "@@OPT_PROGRESS "
 
 # in the order of the execution
-LOADING, GRAPH, SELECTION, SAVING = "loading", "graph", "selection", "saving"
+LOADING, GRAPH, SELECTION, COSTS = "loading", "graph", "selection", "costs"
+TRANSFERS, SAVING = "transfers", "saving"
 PHASES = {
     LOADING: "Load the data",
     GRAPH: "Build the optimization graph",
     SELECTION: "Select the loops",
+    COSTS: "Store the cost functions",
+    TRANSFERS: "Calculate the data transfers",
     SAVING: "Save the results",
 }
+# the seconds every phase took, for the progress of the next run
+PHASE_TIMES_FILE = "phase_times.json"
 
 _is_enabled = False
+_starts: Dict[str, float] = {}
 
 
 def enable(is_enabled: bool) -> None:
     global _is_enabled
     _is_enabled = is_enabled
+    _starts.clear()
 
 
 def report_phase(phase: str) -> None:
-    _emit(event="phase", phase=phase)
-
-
-def report_step(change: str, share: float) -> None:
-    """share: predicted time of the best solution, relative to the sequential program"""
-    _emit(event="step", change=change, share=share)
-
-
-def _emit(**event: Any) -> None:
+    _starts[phase] = time.monotonic()
     if _is_enabled:
-        print(PROGRESS_PREFIX + json.dumps(event), flush=True)
+        print(PROGRESS_PREFIX + json.dumps({"event": "phase", "phase": phase}), flush=True)
+
+
+def save_times(optimizer_dir: str) -> None:
+    """At the end of the last phase."""
+    if _is_enabled:
+        ends = [*_starts.values(), time.monotonic()][1:]
+        times = {phase: round(end - start, 2) for (phase, start), end in zip(_starts.items(), ends)}
+        with open(os.path.join(optimizer_dir, PHASE_TIMES_FILE), "w") as f:
+            json.dump(times, f)

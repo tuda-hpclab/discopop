@@ -292,8 +292,9 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
 
         print("BEST CONFIGURATION: ", best_configuration)
 
-    progress.report_phase(progress.SAVING)
+    progress.report_phase(progress.COSTS)
     write_cost_tree(evaluator, best_configuration.decisions if best_configuration is not None else [], optimizer_dir)
+    progress.report_phase(progress.TRANSFERS)
     if best_configuration is not None:
         # calculate updates for best_configuration
         updates = new_calculate_data_transfers(experiment.optimization_graph, best_configuration.decisions, experiment)
@@ -315,6 +316,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
             stats.print_stats()
         del experiment.profile  # type: ignore
 
+    progress.report_phase(progress.SAVING)
     # save full experiment to disk
     export_to_json(experiment, optimizer_dir)
     # save updated patterns.json to disk
@@ -324,3 +326,4 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
 
     # show the predicted execution times. The results are saved already, so this can be interrupted
     plotter.print_summary(best_configuration.decisions if best_configuration is not None else [])
+    progress.save_times(optimizer_dir)

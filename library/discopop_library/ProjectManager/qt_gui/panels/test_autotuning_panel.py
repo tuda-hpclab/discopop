@@ -1101,18 +1101,20 @@ def test_the_progress_is_shown_while_the_optimizer_runs(fixture: Fixture, qtbot:
     optimizer = program(
         "import os, time\n"
         'print(\'@@OPT_PROGRESS {"event": "phase", "phase": "saving"}\', flush=True)\n'
-        'print(\'@@OPT_PROGRESS {"event": "step", "change": "a.cpp:1 do_all", "share": 0.6}\', flush=True)\n'
         f"while not os.path.exists({str(go_on)!r}): time.sleep(0.02)\n"
         "os.makedirs('optimizer', exist_ok=True)\n"
         f"open('optimizer/selection.json', 'w').write({selection!r})"
     )
     with mock.patch.object(autotuning_panel, "optimizer_command", lambda: optimizer):
         panel.find_selection()
-        assert "<b>▸ Load the data…</b>" in page.phases.text() and page.stack.currentIndex() == 0
-        qtbot.waitUntil(lambda: page.steps == [("a.cpp:1 do_all", 0.6)], timeout=20000)
+        assert "<b>▸ Load the data…</b>" in page.phases.text() and page.bar.value() < 100
+        qtbot.waitUntil(lambda: "<b>▸ Save the results…</b>" in page.phases.text(), timeout=20000)
+        value = page.bar.value()
+        assert 500 < value < 1000 and "second prediction" in page.remaining_label.text()
+        qtbot.waitUntil(lambda: page.bar.value() > value, timeout=20000)
         section.refresh("tiny")  # e.g. another configuration is selected meanwhile
-        assert section.chart.currentWidget() is page and page.stack.currentWidget() is page.chart
-        assert "✓ Select the loops" in page.phases.text() and "<b>▸ Save the results…</b>" in page.phases.text()
+        assert section.chart.currentWidget() is page
+        assert "✓ Select the loops" in page.phases.text()
         go_on.touch()
         qtbot.waitUntil(lambda: not panel.running, timeout=20000)
     assert section.chart.currentIndex() == 1 and "@@OPT" not in panel.console.toPlainText()

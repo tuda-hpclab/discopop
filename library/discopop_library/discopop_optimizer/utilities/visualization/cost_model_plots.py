@@ -19,7 +19,6 @@ from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
-from discopop_library.discopop_optimizer.utilities import progress
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     apply_options,
     get_requirements,
@@ -47,7 +46,6 @@ class SolutionHistory(object):
                 print(self.__format("sequential program", self.baseline))
             print(self.__format(f"step {len(self.values)}: {change}", value))
         self.values.append(value)
-        progress.report_step(change, value / self.baseline if self.baseline > 0 else 1.0)
 
     def print_plot(self) -> None:
         if self.values[-1] >= self.baseline:

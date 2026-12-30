@@ -8,7 +8,6 @@
 
 from typing import Any, List
 
-import pytest
 from matplotlib.figure import Figure
 
 from discopop_library.ProjectManager.plots import selection_chart
@@ -29,16 +28,6 @@ def test_the_selected_loops_come_first_and_the_rest_is_cut() -> None:
     assert "(60 of 80 loops)" in axes.get_title(loc="left")
     few = Selection(tuple(loops[:2]), (), ())
     assert selection_chart.needed_height(few, []) < selection_chart.needed_height(Selection(tuple(loops), (), ()), [])
-
-
-@pytest.mark.parametrize("count", [2, 15])
-def test_the_history_starts_with_the_sequential_program(count: int) -> None:
-    figure: Any = Figure()
-    selection_chart.render_history(figure, [(f"a.cpp:{i} do_all", 1 - i / 20) for i in range(1, count + 1)])
-    [axes] = figure.axes
-    assert _texts(axes)[:3] == ["100%", "95%", "90%"]
-    names = [label.get_text() for label in axes.get_xticklabels()]
-    assert (names[:2] == ["sequential", "+ a.cpp:1"]) == (count == 2)
 
 
 def test_the_selected_loops_are_shown_together_as_well() -> None:

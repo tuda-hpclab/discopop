@@ -16,7 +16,7 @@ import os
 from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QProgressBar,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -40,6 +41,7 @@ from discopop_library.ProjectManager.services.autotuner_results import SearchRes
 from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
 from discopop_library.ProjectManager.services.cost_tree import cost_tree_path, read_cost_tree
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
+from discopop_library.ProjectManager.services.prediction_progress import PredictionProgress
 from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.discopop_optimizer.utilities.progress import PHASES
 
@@ -54,10 +56,10 @@ MEASUREMENTS_LEGEND = f'<span style="color:{selection_chart.SELECTED_COLOR}">■
 # narrower, the titles are cut
 _LOOPS_WIDTH_PX = 560
 _MEASUREMENTS_WIDTH_PX = 280
-_HISTORY_HEIGHT_PX = 240
 NOT_PREDICTED = "Not run yet: the optimizer predicts the most beneficial loops from the hotspot data."
 NOT_MEASURED = "Not measured yet: the speedup of the selection"
-WAITING = "The solution is shown here as soon as the loops are selected."
+_BAR_WIDTH_PX = 420
+_BAR_STEPS = 1000
 NO_CHART = "Predict a selection to see which loops pay off."
 OUTDATED = "Out of date: the suggestions, the hotspot data, the sources or the system setup changed since."
 NOTHING_SELECTED = "The optimizer expects none of the rated loops to pay off."
@@ -111,41 +113,57 @@ class _ChartCard(QFrame):
 
 
 class _WaitingPage(QWidget):
-    """Shows what the optimizer is doing and how its solution develops."""
+    """Shows how far the optimizer is and what it is doing."""
 
-    def __init__(self) -> None:
+    def __init__(self, dot_dp: str) -> None:
         super().__init__()
+        self._dot_dp = dot_dp
+        self._progress = PredictionProgress(dot_dp)
+        self.bar = QProgressBar()
+        self.bar.setFixedWidth(_BAR_WIDTH_PX)
+        self.remaining_label = widgets.caption_label("")
         self.phases = QLabel()
-        self.phases.setContentsMargins(8, 6, 8, 4)
-        self.chart = _ChartCard("Every step adds a loop to the selection.")
-        self.stack = QStackedWidget()
-        self.stack.addWidget(widgets.empty_state_label(WAITING))
-        self.stack.addWidget(self.chart)
-        layout = widgets.vbox(self.phases, self.stack, margins=4)
-        layout.setStretchFactor(self.stack, 1)
-        self.setLayout(layout)
-        self.steps: List[Tuple[str, float]] = []
+        column = widgets.vbox(None, self.bar, self.remaining_label, self.phases, None, spacing=10)
+        self.setLayout(widgets.hbox(None, column, None, margins=24))
+        self._timer = QTimer(self)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._refresh)
 
     def start(self) -> None:
-        self.steps = []
-        self.stack.setCurrentIndex(0)
-        self._show_phase(next(iter(PHASES)))
+        self._progress = PredictionProgress(self._dot_dp)
+        self.bar.setRange(0, _BAR_STEPS)
+        self._show_phase()
+        self._timer.start()
+
+    def stop(self) -> None:
+        self._timer.stop()
 
     def ingest(self, event: Dict[str, Any]) -> None:
         if event.get("event") == "phase" and event.get("phase") in PHASES:
-            self._show_phase(str(event["phase"]))
-        elif event.get("event") == "step":
-            self.steps.append((str(event["change"]), float(event["share"])))
-            selection_chart.render_history(self.chart.figure, self.steps)
-            self.chart.redraw(_LOOPS_WIDTH_PX, _HISTORY_HEIGHT_PX)
-            self.stack.setCurrentIndex(1)
+            self._progress.enter(str(event["phase"]))
+            self._show_phase()
 
     def show_measurement(self) -> None:
-        self.phases.setText("<b>▸ Measure this computer…</b> (once, about 10 seconds)")
+        """Before the prediction starts."""
+        self.stop()
+        self.bar.setRange(0, 0)  # it is unknown how long the user needs for the decision
+        self.remaining_label.setText("Once for all projects, takes about 10 seconds")
+        self.phases.setText("<b>▸ Measure this computer…</b>")
 
-    def _show_phase(self, current: str) -> None:
+    def _refresh(self) -> None:
+        self.bar.setValue(int(self._progress.get_share() * _BAR_STEPS))
+        remaining = self._progress.get_remaining_time()
+        if remaining is None:
+            self.remaining_label.setText("The remaining time is known from the second prediction on")
+        elif remaining < 1:
+            self.remaining_label.setText("Almost done")
+        else:
+            text = f"{remaining:.0f} s" if remaining < 90 else f"{remaining / 60:.0f} min"
+            self.remaining_label.setText(f"About {text} left")
+
+    def _show_phase(self) -> None:
         texts = []
-        reached = list(PHASES).index(current)
+        reached = list(PHASES).index(self._progress.phase)
         for index, title in enumerate(PHASES.values()):
             if index < reached:
                 texts.append(f'<span style="color:{widgets.STATUS_OK}">✓ {title}</span>')
@@ -153,7 +171,8 @@ class _WaitingPage(QWidget):
                 texts.append(f"<b>▸ {title}…</b>")
             else:
                 texts.append(f'<span style="color:{widgets.STATUS_IDLE}">○ {title}</span>')
-        self.phases.setText("&nbsp;&nbsp;&nbsp;&nbsp;".join(texts))
+        self.phases.setText("<br>".join(texts))
+        self._refresh()
 
 
 class OptimizerSection(QWidget):
@@ -262,7 +281,7 @@ class OptimizerSection(QWidget):
         page_layout.setStretch(1, 1)
         chart_page.setLayout(page_layout)
         self.chart.addWidget(chart_page)
-        self.waiting_page = _WaitingPage()
+        self.waiting_page = _WaitingPage(dot_dp)
         self.chart.addWidget(self.waiting_page)
         self._is_waiting = False
 
@@ -368,6 +387,7 @@ class OptimizerSection(QWidget):
     def end_waiting(self) -> None:
         """Call :meth:`refresh` afterwards."""
         self._is_waiting = False
+        self.waiting_page.stop()
 
     def refresh(self, configuration: Optional[str], error: str = "", error_title: str = "Prediction failed") -> None:
         """Show what is on the disk; ``error``: why the last step ended early."""
