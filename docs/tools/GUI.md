@@ -283,7 +283,7 @@ The first prediction starts with a measurement of how parallel loops scale on th
 - **Decline, Use Simple Values** uses the speedup and the start-up delays of the measurement. The formulas are not measured again by themselves.
 - **Keep Previous Formulas** or **Keep Entered Values** changes nothing. It is offered if there are any.
 
-If the window is closed without a decision, nothing is stored and a waiting prediction does not start. Without formulas (fewer than 5 CPUs, or an older version of `discopop-microbenchmark`), the simple values are used without asking. On the command line, `discopop_optimizer` uses the formulas without asking.
+If the window is closed without a decision, nothing is stored and a waiting prediction does not start. The *Output* pane shows the progress, the measured values, the formulas and the messages of failures, until the next prediction or search starts. Without formulas (fewer than 5 CPUs, or an older version of `discopop-microbenchmark`), the simple values are used without asking. On the command line, `discopop_optimizer` uses the formulas without asking.
 
 ### Searching with the autotuner
 **Run Autotuning** starts [`discopop_auto_tuner`](Autotuner.md), which searches for the fastest combination by measuring many of them.

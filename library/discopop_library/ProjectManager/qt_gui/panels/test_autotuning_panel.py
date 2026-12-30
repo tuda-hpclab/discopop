@@ -11,7 +11,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Tuple, Type, TypeVar
+from typing import Any, Callable, Dict, List, Tuple, Type, TypeVar
 from unittest import mock
 
 import pytest
@@ -1150,8 +1150,9 @@ def test_the_first_prediction_measures_this_computer(
     panel, section, dot_dp = fixture.panel, fixture.panel.optimizer_section, str(fixture.dot_dp)
     go_on = threading.Event()
 
-    def measure(threads: int) -> computer_measurement.ComputerMeasurement:
+    def measure(threads: int, log: Callable[[str], object]) -> computer_measurement.ComputerMeasurement:
         go_on.wait(10)
+        log("a measured value")
         if answer == "failure":
             raise RuntimeError("no compiler")
         return make_measurement(threads)
@@ -1182,6 +1183,7 @@ def test_the_first_prediction_measures_this_computer(
         assert system is not None and bool(system["parallel_loop_models"]["models"]) == (answer == "accept")
     else:
         assert system is None
+    assert "a measured value" in panel.console.toPlainText()
     assert ("no compiler" in panel.console.toPlainText()) == (answer == "failure")
 
 

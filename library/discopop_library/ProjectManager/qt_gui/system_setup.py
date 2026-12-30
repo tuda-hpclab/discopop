@@ -68,13 +68,20 @@ class SystemSetupDialog(QDialog):
     """A non-modal window, deleted when it is closed."""
 
     def __init__(
-        self, setup: SystemSetup, on_saved: Callable[[], object], is_busy: Callable[[], bool], parent: QWidget
+        self,
+        setup: SystemSetup,
+        on_saved: Callable[[], object],
+        is_busy: Callable[[], bool],
+        log: Callable[[str], object],
+        parent: QWidget,
     ) -> None:
-        """``is_busy``: whether something runs whose measurements this one would disturb, and vice versa."""
+        """``is_busy``: whether something runs whose measurements this one would disturb, and vice versa; ``log``: gets
+        the text for the console."""
         super().__init__(parent)
         self.setup = setup
         self._on_saved = on_saved
         self._is_busy = is_busy
+        self._log = log
         self.device = setup.draft.host_id  # the selected one
         self._measuring = False
         self._no_models = ""  # why the last measurement found no formulas
@@ -273,7 +280,7 @@ class SystemSetupDialog(QDialog):
             if error:
                 dialogs.show_error(self, _TITLE, "This computer could not be measured: " + error)
 
-        measure_and_review(self, draft.threads, draft.system, end)
+        measure_and_review(self, draft.threads, draft.system, self._log, end)
 
     def _save(self) -> None:
         try:
@@ -298,6 +305,7 @@ def open_system_setup(
     threads: int,
     on_saved: Callable[[], object],
     is_busy: Callable[[], bool],
+    log: Callable[[str], object],
     window: Optional[SystemSetupDialog],
 ) -> Optional[SystemSetupDialog]:
     """``window``, the one opened before, is used again; changes which are not saved yet are kept."""
@@ -309,7 +317,7 @@ def open_system_setup(
             dialogs.show_error(parent, _TITLE, str(error))
             return window if is_open else None
         if window is None or not is_open:
-            window = SystemSetupDialog(setup, on_saved, is_busy, parent)
+            window = SystemSetupDialog(setup, on_saved, is_busy, log, parent)
             window.show()
             return window
         window.show_setup(setup)

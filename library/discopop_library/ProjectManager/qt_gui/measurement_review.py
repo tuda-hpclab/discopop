@@ -7,6 +7,7 @@
 # directory for details.
 """Measuring this computer: the user sees the formulas and the measured values, and accepts or declines them."""
 
+import traceback
 from typing import Callable, Optional
 
 from PySide6.QtCore import Qt
@@ -18,7 +19,7 @@ from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
 from discopop_library.ProjectManager.qt_gui.job_adapter import start_work
 from discopop_library.ProjectManager.services import computer_measurement as service
 from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
-from discopop_library.ProjectManager.services.jobs import WorkEvent, WorkFinished, WorkRunner
+from discopop_library.ProjectManager.services.jobs import WorkContext, WorkEvent, WorkFinished, WorkOutput, WorkRunner
 from discopop_library.discopop_optimizer.classes.system import system_store
 
 MEASURE = "Measure This Computer"
@@ -41,6 +42,12 @@ _TITLES = {"do_all": "Do-all", "reduction": "Reduction"}
 _BAD_DEVIATION = 0.2
 
 
+# for the console
+ACCEPTED = "The measured formulas were accepted."
+DECLINED = "The measured formulas were declined, the simple values are used."
+KEPT = "The previous values were kept."
+
+
 class MeasurementReview(QDialog):
     """``decision`` is None if the window was closed without one."""
 
@@ -55,6 +62,7 @@ class MeasurementReview(QDialog):
         self.setMinimumSize(760, 560)
         self.measurement = measurement
         self.decision: Optional[Decision] = None
+        self.summary = "The measured formulas were neither accepted nor declined, nothing has changed."
         threads = measurement.threads
         is_entered = system is not None and system_store.is_entered(system, threads)
         has_formulas = system is not None and bool(system.get(system_store.LOOP_MODELS, {}).get(system_store.MODELS))
@@ -107,12 +115,14 @@ class MeasurementReview(QDialog):
         self.values_label = widgets.caption_label(text)
         self.values_label.setWordWrap(True)
 
-        self.accept_button = widgets.primary_button(ACCEPT, lambda: self._decide(service.accept(measurement)))
+        self.accept_button = widgets.primary_button(ACCEPT, lambda: self._decide(service.accept(measurement), ACCEPTED))
         self.keep_button = widgets.create_button(
-            KEEP_ENTERED if is_entered else KEEP_FORMULAS, lambda: self._decide(service.keep())
+            KEEP_ENTERED if is_entered else KEEP_FORMULAS, lambda: self._decide(service.keep(), KEPT)
         )
         self.keep_button.setVisible(is_entered or has_formulas)
-        self.decline_button = widgets.create_button(DECLINE, lambda: self._decide(service.decline(measurement)))
+        self.decline_button = widgets.create_button(
+            DECLINE, lambda: self._decide(service.decline(measurement), DECLINED)
+        )
         self.decline_button.setVisible(not is_entered)
         self.accept_button.setDefault(True)
 
@@ -135,7 +145,8 @@ class MeasurementReview(QDialog):
         overhead_chart.render_models(self.figure, loops, workload, quantity)
         chart_embedding.redraw(self.canvas)
 
-    def _decide(self, decision: Decision) -> None:
+    def _decide(self, decision: Decision, summary: str) -> None:
+        self.summary = summary
         self.decision = decision
         self.accept()
 
@@ -144,25 +155,39 @@ def measure_and_review(
     parent: QWidget,
     threads: int,
     system: Optional[system_store.System],
+    log: Callable[[str], object],
     on_end: Callable[[Optional[ComputerMeasurement], Optional[Decision], str], None],
 ) -> WorkRunner:
     """Measures in the background and lets the user decide. ``on_end`` gets the measurement, the decision and the error:
     without formulas, there is nothing to decide, and the measurement says why. All are empty if the measurement was
-    cancelled; the decision is None if the window was closed."""
+    cancelled; the decision is None if the window was closed. ``log`` gets the text for the console."""
+
+    def measure(context: WorkContext) -> ComputerMeasurement:
+        try:
+            return service.measure(threads, lambda line: context.output(line + "\n"))
+        except Exception:
+            context.output(traceback.format_exc())
+            raise
+
+    def end(measurement: Optional[ComputerMeasurement], decision: Optional[Decision], error: str, text: str) -> None:
+        log(text + "\n")
+        on_end(measurement, decision, error)
 
     def show(event: WorkEvent) -> None:
+        if isinstance(event, WorkOutput):
+            log(event.text)
         if not isinstance(event, WorkFinished):
             return
         if runner.cancel_requested:
-            on_end(None, None, "")
+            end(None, None, "", "The measurement of this computer was stopped.")
         elif event.error is not None:
-            on_end(None, None, event.error)
+            end(None, None, event.error, f"This computer could not be measured: {event.error}")
         elif event.result.loop_models is None:
-            on_end(event.result, None, "")
+            end(event.result, None, "", f"No formulas for the overhead of parallel loops: {event.result.problem}")
         else:
             review = MeasurementReview(event.result, system, parent)
-            review.finished.connect(lambda _code: on_end(event.result, review.decision, ""))
+            review.finished.connect(lambda _code: end(event.result, review.decision, "", review.summary))
             review.open()
 
-    runner = start_work(parent, lambda _context: service.measure(threads), show)
+    runner = start_work(parent, measure, show)
     return runner

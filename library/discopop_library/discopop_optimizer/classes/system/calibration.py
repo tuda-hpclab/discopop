@@ -18,7 +18,8 @@ import subprocess
 import sys
 import tempfile
 import warnings
-from typing import Any, Dict, List, Optional, Tuple, cast
+from functools import partial
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import LoopPoint
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
@@ -28,6 +29,11 @@ from discopop_library.discopop_optimizer.classes.system.system_utils import gene
 
 _MIN_CPUS = 5  # Extra-P needs this many numbers of threads
 _TESTS = {"do_all": "DOALL", "reduction": "FOR"}  # of the microbenchmarks
+
+
+# gets the messages line by line
+Log = Callable[[str], object]
+_print: Log = partial(print, flush=True)
 
 
 class CalibrationFailure(Exception):
@@ -133,18 +139,18 @@ def _update_configuration(path: str) -> None:
     print("Updated " + path + "\n  old: " + old + "\n  new: " + json.dumps(_get_values(host)))
 
 
-def measure(threads: int) -> Dict[str, Any]:
+def measure(threads: int, log: Log = _print) -> Dict[str, Any]:
     """The values for the given number of threads. Raises CalibrationFailure."""
     try:
         import discopop_microbenchmark as microbench  # type: ignore
     except ImportError as error:
         raise CalibrationFailure("the package discopop-microbenchmark is not installed") from error
-    print(f"Measuring the start-up delays of parallel loops with {threads} thread(s)...")
+    log(f"Measuring the start-up delays of parallel loops with {threads} thread(s)...")
     try:
         result = microbench.calibrate(threads=threads)
     except microbench.CalibrationError as error:
         raise CalibrationFailure(str(error)) from error
-    print(
+    log(
         f"  do-all: {result.doall_delay_us:.1f} us, reduction: {result.reduction_delay_us:.1f} us, "
         f"speedup: {result.speedup:.2f} ({result.compiler})"
     )
@@ -159,9 +165,13 @@ def measure(threads: int) -> Dict[str, Any]:
     return {"delays": delays, "speedup": round(result.speedup, 2), "compiler": result.compiler}
 
 
-def measure_loop_models() -> Tuple[Dict[str, Any], Dict[str, List[LoopPoint]]]:
+def measure_loop_models(
+    log: Log = _print, details: Log = lambda _line: None
+) -> Tuple[Dict[str, Any], Dict[str, List[LoopPoint]]]:
     """The formulas for the overhead of parallel loops with up to as many threads as there are CPUs, as they are stored
-    in a system, and the medians of the measured values by the type of the loops. Raises CalibrationFailure."""
+    in a system, and the medians of the measured values by the type of the loops.
+    ``details`` gets what is only needed to find the cause of a problem: the measured values and the output of Extra-P.
+    Raises CalibrationFailure."""
     try:
         import discopop_microbenchmark as microbench
     except ImportError as error:
@@ -169,11 +179,15 @@ def measure_loop_models() -> Tuple[Dict[str, Any], Dict[str, List[LoopPoint]]]:
     if not hasattr(microbench, "measure_scaling"):
         raise CalibrationFailure("the package discopop-microbenchmark is older than 1.1.0")
     threads = _get_cpu_count()
-    print(f"Measuring how parallel loops scale with up to {threads} threads, once for this computer...", flush=True)
+    log(f"Measuring how parallel loops scale with up to {threads} threads, once for this computer...")
     try:
         measurements = microbench.measure_scaling(threads)
     except microbench.CalibrationError as error:
         raise CalibrationFailure(str(error)) from error
+    for name, metrics in measurements.get("measurements", {}).items():
+        details(f"Measured {name} loops ({measurements['compiler']}), sequential time / overhead in us:")
+        for line in _describe_points(_get_points(metrics)):
+            details("  " + line)
     with tempfile.TemporaryDirectory(prefix="discopop_scaling_") as directory:
         path = os.path.join(directory, "scaling.json")
         with open(path, "w") as f:
@@ -182,11 +196,27 @@ def measure_loop_models() -> Tuple[Dict[str, Any], Dict[str, List[LoopPoint]]]:
         command = [sys.executable, "-P", "-m", "discopop_library.discopop_optimizer.Microbench.model_loader", path]
         environment = {**os.environ, "PYTHONPATH": os.pathsep.join(entry for entry in sys.path if entry)}
         result = subprocess.run(command, capture_output=True, text=True, env=environment)
+    details(f"Extra-P ended with exit code {result.returncode}")
+    for line in result.stderr.splitlines():
+        details("  " + line)
     if result.returncode != 0:
         raise CalibrationFailure("Extra-P found no formulas: " + result.stderr.strip()[-500:])
     models = json.loads(result.stdout.splitlines()[-1])
     points = {kind: _get_points(measurements["measurements"][name]) for kind, name in _TESTS.items()}
     return {system_store.COMPILER: measurements["compiler"], system_store.MODELS: models}, points
+
+
+def _describe_points(points: List[LoopPoint]) -> List[str]:
+    """One line for each number of threads and workload."""
+    rows: Dict[Tuple[int, int], List[str]] = {}
+    for point in sorted(points, key=lambda p: (p.threads, p.workload, p.iterations)):
+        rows.setdefault((point.threads, point.workload), []).append(
+            f"{point.iterations}: {point.sequential:.4g} / {point.overhead:.4g}"
+        )
+    return [
+        f"{threads} threads, workload {workload}, iterations " + ", ".join(row)
+        for (threads, workload), row in rows.items()
+    ]
 
 
 def _get_points(metrics: Dict[str, Any]) -> List[LoopPoint]:

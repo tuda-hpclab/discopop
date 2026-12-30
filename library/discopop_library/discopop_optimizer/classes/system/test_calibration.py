@@ -324,8 +324,12 @@ def test_the_real_formulas(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.skip(str(error))
     monkeypatch.setattr(calibration, "_get_cpu_count", lambda: 5)
 
-    result, points = calibration.measure_loop_models()
+    log: List[str] = []
+    details: List[str] = []
+    result, points = calibration.measure_loop_models(log.append, details.append)
 
+    assert len(log) == 1 and "Extra-P ended with exit code 0" in details
+    assert any(line.startswith("  5 threads, workload 2, iterations ") for line in details)
     models = result["models"]
     assert {kind: max(point.threads for point in values) for kind, values in points.items()} == dict.fromkeys(models, 5)
     assert set(models) == {"do_all", "reduction"}

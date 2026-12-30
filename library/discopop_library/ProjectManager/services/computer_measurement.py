@@ -7,10 +7,11 @@
 # directory for details.
 """Measures how parallel loops behave on this computer, and applies what the user decides about the result."""
 
+import json
 import statistics
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import LoopPoint, ParallelLoopModel
 from discopop_library.discopop_optimizer.classes.system import system_store
@@ -75,17 +76,22 @@ def is_needed(dot_dp: str, threads: int) -> bool:
         return False  # reported by the prediction
 
 
-def measure(threads: int) -> ComputerMeasurement:
-    """Takes about 10 seconds. Raises CalibrationFailure if there are not even the simple values."""
+def measure(threads: int, log: Callable[[str], object]) -> ComputerMeasurement:
+    """Takes about 10 seconds. ``log`` gets the details line by line.
+    Raises CalibrationFailure if there are not even the simple values."""
     from discopop_library.discopop_optimizer.classes.system import calibration
 
     with _LOCK:
-        values = calibration.get_host_values(calibration.measure(threads))
+        values = calibration.get_host_values(calibration.measure(threads, log))
         try:
-            loop_models, points = calibration.measure_loop_models()
+            loop_models, points = calibration.measure_loop_models(log, log)
         except calibration.CalibrationFailure as failure:
             return ComputerMeasurement(threads, values, problem=str(failure))
-    return ComputerMeasurement(threads, values, loop_models, points)
+    measurement = ComputerMeasurement(threads, values, loop_models, points)
+    for kind, model in measurement.models.items():
+        log(f"Formula for {kind} loops, typical deviation {get_deviation(model, points[kind]):.0%}:")
+        log("  " + json.dumps(model.to_json()))
+    return measurement
 
 
 def get_deviation(model: ParallelLoopModel, points: List[LoopPoint]) -> float:

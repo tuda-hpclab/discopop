@@ -277,6 +277,7 @@ class AutotuningPanel(Panel):
             self.stop,
             lambda: self.running,
             self._refresh_suggestions_display,
+            self.console.append_text,
         )
         self.prerequisites_banner = widgets.WarningBanner()
         self.goto_profiling_button = widgets.primary_button(
@@ -428,6 +429,7 @@ class AutotuningPanel(Panel):
             self._prediction_threads(),
             self._refresh_suggestions_display,
             lambda: self.running,
+            self.console.append_text,
             self._system_window,
         )
 
@@ -1075,21 +1077,19 @@ class AutotuningPanel(Panel):
                 try:
                     decision.store(self.arguments.dot_dp, threads)
                 except (SystemStoreError, OSError) as store_error:
-                    error = str(store_error)
+                    self.console.append_text(f"The decision could not be stored: {store_error}\n")
             elif not error and (measurement is None or measurement.loop_models is not None):
                 # stopped, or closed without a decision: the next prediction asks again
                 self.console.append_text("The prediction was not started, as the measurement was not accepted.\n")
                 self._end_prediction(None, True)
                 return
-            problem = error or (measurement.problem if measurement is not None else "")
-            if problem:  # the optimizer copes with it
-                self.console.append_text(f"No formulas for the overhead of parallel loops: {problem}\n")
+            # the optimizer copes with missing formulas
             self.optimizer_section.waiting_page.start()
             then()
 
-        self.console.append_text("Measuring how parallel loops scale on this computer, once for all projects...\n")
         self.optimizer_section.waiting_page.show_measurement()
-        self._measurement = measure_and_review(self, threads, self.optimizer_section.load_system(), end)
+        system = self.optimizer_section.load_system()
+        self._measurement = measure_and_review(self, threads, system, self.console.append_text, end)
 
     def _end_prediction(self, returncode: Optional[int], cancelled: bool) -> None:
         """``returncode``: None if the optimizer could not be started."""

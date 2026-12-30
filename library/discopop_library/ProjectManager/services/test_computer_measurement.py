@@ -81,12 +81,12 @@ def test_the_formulas_can_not_be_measured(tmp_path: Path, monkeypatch: pytest.Mo
 def test_the_simple_values_remain_without_formulas(monkeypatch: pytest.MonkeyPatch) -> None:
     measured = {"speedup": 3.0, "delays": {"doall": 9.0, "reduction": 8.0}, "compiler": "g++"}
 
-    def fail() -> Any:
+    def fail(_log: Any, _details: Any) -> Any:
         raise calibration.CalibrationFailure("too few CPUs")
 
-    monkeypatch.setattr(calibration, "measure", lambda _threads: measured)
+    monkeypatch.setattr(calibration, "measure", lambda _threads, _log: measured)
     monkeypatch.setattr(calibration, "measure_loop_models", fail)
-    result = service.measure(4)
+    result = service.measure(4, print)
     assert result.values["speedup"] == 3.0 and result.models == {} and result.problem == "too few CPUs"
 
 

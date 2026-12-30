@@ -9,7 +9,7 @@
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import pytest
 from PySide6.QtCore import Qt
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QLineEdit, QWidget
 from pytestqt.qtbot import QtBot
 
 from discopop_library.discopop_optimizer.classes.system import system_store as store
-from discopop_library.ProjectManager.qt_gui.measurement_review import MeasurementReview
+from discopop_library.ProjectManager.qt_gui.measurement_review import ACCEPTED, MeasurementReview
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.system_setup import SystemSetupDialog, open_system_setup
 from discopop_library.ProjectManager.services import computer_measurement
@@ -35,11 +35,18 @@ class Windows:
     def __init__(self, parent: QWidget, dot_dp: str) -> None:
         self.parent, self.dot_dp = parent, dot_dp
         self.saved: List[bool] = []
+        self.log: List[str] = []
         self.busy = False
 
     def open(self, window: Optional[SystemSetupDialog] = None, threads: int = 4) -> SystemSetupDialog:
         result = open_system_setup(
-            self.parent, self.dot_dp, threads, lambda: self.saved.append(True), lambda: self.busy, window
+            self.parent,
+            self.dot_dp,
+            threads,
+            lambda: self.saved.append(True),
+            lambda: self.busy,
+            self.log.append,
+            window,
         )
         assert result is not None
         return result
@@ -136,8 +143,9 @@ def test_this_computer_can_be_measured(
 ) -> None:
     calls: List[int] = []
 
-    def measure(threads: int) -> ComputerMeasurement:
+    def measure(threads: int, log: Callable[[str], object]) -> ComputerMeasurement:
         calls.append(threads)
+        log(f"run {len(calls)}")
         if len(calls) > 2:
             raise RuntimeError("no OpenMP")
         values = {**MEASURED, "speedup": 7.0}
@@ -175,11 +183,13 @@ def test_this_computer_can_be_measured(
 
     window.measure_button.click()
     qtbot.waitUntil(window.measure_button.isEnabled)
+    log = "".join(windows.log)
+    assert [text in log for text in ("run 1\n", "too few CPUs", "run 2\n", ACCEPTED, "Traceback")] == [True] * 5
     assert "no OpenMP" in dialog_answers.messages("show_error")[-1] and window.edits[SPEEDUP].text() == "7"
 
 
 def test_a_window_closed_while_measuring(windows: Windows, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(computer_measurement, "measure", make_measurement)
+    monkeypatch.setattr(computer_measurement, "measure", lambda threads, _log: make_measurement(threads))
     window = windows.open(threads=8)
     window.measure_button.click()
     window.close_button.click()
@@ -203,4 +213,4 @@ def test_problems_with_the_files_are_shown(windows: Windows, dialog_answers: Dia
     window.save_button.click()
     assert dialog_answers.titles("show_error") == ["Set Up System"] and windows.saved == []
     window.close_button.click()
-    assert open_system_setup(windows.parent, windows.dot_dp, 4, lambda: None, lambda: False, None) is None
+    assert open_system_setup(windows.parent, windows.dot_dp, 4, lambda: None, lambda: False, print, None) is None

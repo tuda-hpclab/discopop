@@ -5,7 +5,7 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import pytest
 from PySide6.QtWidgets import QWidget
@@ -79,9 +79,11 @@ def test_the_measurement_ends_with_a_decision(
 ) -> None:
     measurement = make_measurement()
     ends: List[Any] = []
+    texts: List[str] = []
 
-    def measure(threads: int) -> ComputerMeasurement:
+    def measure(threads: int, log: Callable[[str], object]) -> ComputerMeasurement:
         assert threads == 4
+        log("a measured value")
         if answer == "error":
             raise RuntimeError("no compiler")
         return ComputerMeasurement(4, measurement.values, problem="old") if answer == "no formulas" else measurement
@@ -91,7 +93,7 @@ def test_the_measurement_ends_with_a_decision(
     def end(result: Optional[ComputerMeasurement], decision: Optional[Decision], error: str) -> None:
         ends.append((result, decision, error))
 
-    runner = measure_and_review(parent, 4, None, end)
+    runner = measure_and_review(parent, 4, None, texts.append, end)
     if answer == "cancel":
         runner.cancel()
     if answer in ("accept", "decline", "close"):
@@ -105,3 +107,13 @@ def test_the_measurement_ends_with_a_decision(
     assert (result is None) == (answer in ("error", "cancel"))
     expected = {"accept": service.accept(measurement), "decline": service.decline(measurement)}
     assert decision == expected.get(answer)
+    summary = {
+        "accept": "were accepted",
+        "decline": "were declined",
+        "close": "neither accepted nor declined",
+        "error": "could not be measured: no compiler",
+        "no formulas": "No formulas for the overhead of parallel loops: old",
+        "cancel": "was stopped",
+    }
+    assert texts[0] == "a measured value\n" and summary[answer] in texts[-1]
+    assert any("Traceback" in text for text in texts) == (answer == "error")

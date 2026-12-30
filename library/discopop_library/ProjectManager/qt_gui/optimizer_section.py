@@ -171,14 +171,16 @@ class OptimizerSection(QWidget):
         stop: Callable[[], None],
         is_busy: Callable[[], bool],
         on_measured: Callable[[], object],
+        log: Callable[[str], object],
         parent: Optional[QWidget] = None,
     ) -> None:
         """``is_busy``: whether something runs whose measurements would be disturbed; ``on_measured``: called when the
-        values of this computer have changed."""
+        values of this computer have changed; ``log``: gets the text of its measurement for the console."""
         super().__init__(parent)
         self._dot_dp = dot_dp
         self._is_busy = is_busy
         self._on_measured = on_measured
+        self._log = log
         self.selection: Optional[Selection] = None
         self.measurements: List[SelectionMeasurement] = []
         self.search = SearchResult()
@@ -358,7 +360,7 @@ class OptimizerSection(QWidget):
             on_end(system_store.get_loop_models(system, threads) if system is not None else None, "")
             self._on_measured()
 
-        measure_and_review(parent, threads, self.load_system(), end)
+        measure_and_review(parent, threads, self.load_system(), self._log, end)
 
     def _forget_cost_window(self) -> None:
         self._cost_window = None
