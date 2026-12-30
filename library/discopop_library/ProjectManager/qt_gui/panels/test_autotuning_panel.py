@@ -893,6 +893,13 @@ def test_every_step_has_a_row_and_a_tab(fixture: Fixture) -> None:
         for label in (section.predict_label, section.measure_label, section.search_label):
             assert label.height() >= label.heightForWidth(label.width())  # not cut off
         panel.settings_buttons[PREDICTION].click()
+    # in one row again once there is room, the settings right after the prediction
+    panel.settings_buttons[PREDICTION].click()
+    panel.resize(1400, 700)
+    QApplication.processEvents()
+    row = (section.find_button, panel.settings_buttons[PREDICTION], section.measure_button, section.apply_button)
+    assert [button.x() for button in row] == sorted(button.x() for button in row)
+    assert all(section.prediction_actions.indexOf(button) >= 0 for button in row)
 
 
 def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qtbot: QtBot) -> None:

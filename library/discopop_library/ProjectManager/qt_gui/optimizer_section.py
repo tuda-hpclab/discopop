@@ -15,9 +15,12 @@ the jobs and places the charts and the table.
 import os
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
+    QGridLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -69,6 +72,7 @@ EXPLORE_TIP = "Shows the estimated costs of the functions and loops, and how the
 NO_COSTS = "Predict the selection again: this prediction was made without storing the cost functions."
 
 # the steps
+_CARD_MARGINS = 32
 PREDICTION = "prediction"
 SEARCH = "search"
 
@@ -184,6 +188,7 @@ class OptimizerSection(QWidget):
         self.banner = widgets.WarningBanner()
         self.suggestions = SelectedSuggestions(dot_dp)
         self.find_button = find_button
+        self._prediction_buttons: List[QWidget] = [find_button]
         self.run_button = run_button
         self.measure_button = widgets.RunStopButton(MEASURE, measure, stop)
         self.measure_button.setToolTip(MEASURE_TIP)
@@ -194,23 +199,37 @@ class OptimizerSection(QWidget):
         self.run_label = widgets.caption_label("")
 
         card = widgets.FormSection()
-        rows = QVBoxLayout()
-        rows.setSpacing(4)  # low enough for the wrapped texts in small windows
-        # beside the titles: the buttons and the texts need the entire width in narrow windows
-        self._title_rows = {
-            step: widgets.hbox(widgets.heading_label(title), self.best_labels[step], None, spacing=12)
-            for step, title in ((PREDICTION, PREDICTION_TITLE), (SEARCH, SEARCH_TITLE))
-        }
-        rows.addLayout(self._title_rows[PREDICTION])
-        rows.addWidget(self.predict_label)
-        rows.addWidget(self.measure_label)
-        rows.addLayout(widgets.hbox(find_button, self.measure_button, self.apply_button, None))
-        rows.addWidget(self.run_label)
-        rows.addWidget(self.all_inputs_check)
-        rows.addSpacing(8)
-        rows.addLayout(self._title_rows[SEARCH])
-        rows.addWidget(self.search_label)
-        rows.addLayout(widgets.hbox(run_button, self.apply_search_button, None))
+        # a grid: the rows of a form are too low for wrapped labels
+        rows = QGridLayout()
+        rows.setColumnStretch(1, 1)
+        rows.setHorizontalSpacing(16)
+        self.search_actions = widgets.hbox(run_button, self.apply_search_button, None)
+        self.prediction_actions = widgets.hbox(find_button, self.measure_button, self.apply_button, None)
+        self._second_actions = widgets.hbox(None)  # used in narrow windows, see _arrange_actions
+        prediction = (
+            self.predict_label,
+            self.measure_label,
+            widgets.vbox(self.prediction_actions, self._second_actions, spacing=6),
+            self.run_label,
+            self.all_inputs_check,
+        )
+        row = 0
+        for step, title, lines in (
+            (PREDICTION, PREDICTION_TITLE, prediction),
+            (SEARCH, SEARCH_TITLE, (self.search_label, self.search_actions)),
+        ):
+            if row:
+                rows.setRowMinimumHeight(row, 8)
+                row += 1
+            rows.addWidget(widgets.heading_label(title), row, 0, Qt.AlignmentFlag.AlignTop)
+            rows.addWidget(self.best_labels[step], row, 2, Qt.AlignmentFlag.AlignTop)
+            for line in lines:
+                if isinstance(line, QWidget):
+                    # beside the mark of the better step, or below it
+                    rows.addWidget(line, row, 1, 1, 1 if line is lines[0] else 2)
+                else:
+                    rows.addLayout(line, row, 0, 1, 3)  # the buttons need the room in narrow windows
+                row += 1
         cast(QVBoxLayout, card.layout()).addLayout(rows)
 
         self.chart = QStackedWidget()
@@ -242,9 +261,24 @@ class OptimizerSection(QWidget):
         self.banner.hide()
 
     def add_settings_buttons(self, buttons: Mapping[str, QWidget]) -> None:
-        """Each step (PREDICTION, SEARCH) has a button for its settings."""
-        for step, button in buttons.items():
-            self._title_rows[step].addWidget(button)
+        """Each step (PREDICTION, SEARCH) has a button for its settings, after the one which runs it."""
+        self.prediction_actions.insertWidget(1, buttons[PREDICTION])
+        self.search_actions.insertWidget(1, buttons[SEARCH])
+        self._prediction_buttons = [self.find_button, buttons[PREDICTION], self.measure_button, self.apply_button]
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._arrange_actions()
+
+    def _arrange_actions(self) -> None:
+        """The buttons of the prediction in two rows if one is too narrow for them."""
+        spacing = self.prediction_actions.spacing()
+        needed = sum(button.sizeHint().width() + spacing for button in self._prediction_buttons) - spacing
+        is_narrow = needed > self.width() - _CARD_MARGINS
+        if is_narrow != (self._second_actions.indexOf(self.apply_button) >= 0):
+            target, index = (self._second_actions, 0) if is_narrow else (self.prediction_actions, 2)
+            target.insertWidget(index, self.measure_button)
+            target.insertWidget(index + 1, self.apply_button)
 
     def other_configurations(self, configuration: Optional[str]) -> List[str]:
         """The other configurations to be measured: those with hotspot data, if the user wants it."""
