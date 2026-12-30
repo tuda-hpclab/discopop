@@ -26,6 +26,9 @@ CHART_LABEL = "#3c4048"
 CHART_TICK = "#5f6368"
 TOOLBAR_ICON_PX = 18
 _MIN_VISIBLE_PX = 120  # of a scrollable chart
+# a chart stretched over an ultrawide monitor is hard to read
+_MAX_CHART_WIDTH_PX = 1200
+_MAX_CHART_HEIGHT_PX = 700
 
 
 def create_canvas(
@@ -61,7 +64,10 @@ def create_canvas(
 
 
 class ScrollableChart(QScrollArea):
-    """Shows a chart in full size if there is room for it, otherwise a part of it with scroll bars."""
+    """Shows a chart in full size if there is room for it, otherwise a part of it with scroll bars.
+
+    The chart grows with the room only up to a maximum size; the rest stays empty.
+    """
 
     def __init__(self, chart: QWidget, canvas: Any) -> None:
         super().__init__()
@@ -73,10 +79,16 @@ class ScrollableChart(QScrollArea):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.setMinimumHeight(_MIN_VISIBLE_PX)
         self.setWidget(chart)
+        # the room beside the chart looks like the page around it
+        self.viewport().setAutoFillBackground(False)
+        chart.setAutoFillBackground(False)
         canvas.installEventFilter(self)
 
-    def set_needed_size(self, width: int, height: int) -> None:
+    def set_needed_size(
+        self, width: int, height: int, max_width: int = _MAX_CHART_WIDTH_PX, max_height: int = _MAX_CHART_HEIGHT_PX
+    ) -> None:
         self._chart.setMinimumSize(width, height)
+        self._chart.setMaximumSize(max(width, max_width), max(height, max_height))
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched is self._canvas and event.type() == QEvent.Type.Wheel:

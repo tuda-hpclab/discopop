@@ -204,7 +204,9 @@ class OptimizerSection(QWidget):
         selection_chart.render(self.figure, self.selection, self.measurements)
         # two charts next to each other once it was measured
         width = _CHART_WIDTH_PX * (5 if self.measurements else 3) // 3
-        self.chart_area.set_needed_size(width, selection_chart.needed_height(self.selection, self.measurements))
+        height = selection_chart.needed_height(self.selection, self.measurements)
+        # more height would only make the bars thicker
+        self.chart_area.set_needed_size(width, height, max_width=width * 3 // 2, max_height=height * 3 // 2)
         chart_embedding.redraw(self.canvas)
         self.chart.setCurrentIndex(1)
 
