@@ -61,6 +61,8 @@ def parse_args() -> OptimizerArguments:
     "system. Prevent offloading of entire functions.")
     parser.add_argument("--plot-loops", action="store_true", help="Also plot the performance models of the options "
     "of every loop over the iterations of the loop.")
+    parser.add_argument("--progress-events", action="store_true", help="Print the progress as JSON for programs which "
+    "read the output (used by the GUI).")
     parser.add_argument("--log", type=str, default="WARNING", help="Specify log level: DEBUG, INFO, WARNING, ERROR, "
     "CRITICAL")
     parser.add_argument("--write-log", action="store_true", help="Create Logfile.")
@@ -89,6 +91,7 @@ def parse_args() -> OptimizerArguments:
     return OptimizerArguments(
         verbose=arguments.verbose,
         plot_loops=arguments.plot_loops,
+        progress_events=arguments.progress_events,
         interactive=arguments.interactive,
         interactive_export=arguments.interactive_export,
         doall_microbench_file=arguments.doall_microbench_file,

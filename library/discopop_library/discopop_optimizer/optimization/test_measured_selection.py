@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import pytest
 
+from discopop_library.discopop_optimizer.utilities.progress import PHASES, PROGRESS_PREFIX
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.system.System import System
 from discopop_library.discopop_optimizer.classes.system.system_utils import DEFAULT_HOTSPOT_SLOWDOWN
@@ -71,9 +72,14 @@ def test_the_runs_are_weighted_by_their_time(
         {19: [(0.1, 1000), (0.1, 1000), (50.0, 1000)], 13: [(0.1, 1000), (0.1, 1000), (1.0, 1000)]},
     )
 
-    assert _get_selection(optimize(explored_program, optimization_level=1)) == {("1:19", 1)}
+    result = optimize(explored_program, optimization_level=1, progress_events=True)
+    assert _get_selection(result) == {("1:19", 1)}
 
     output = capsys.readouterr().out
+    events = [json.loads(line[len(PROGRESS_PREFIX) :]) for line in output.splitlines() if PROGRESS_PREFIX in line]
+    assert [event["phase"] for event in events if event["event"] == "phase"] == list(PHASES)
+    [step] = [event for event in events if event["event"] == "step"]
+    assert step["change"] == "code.cpp:19 do_all" and 0 < step["share"] < 1
     assert "* code.cpp:19 do_all" in output and "  code.cpp:13 reduction" in output
     assert "step 1: code.cpp:19 do_all" in output and "sequential program: 100.00 %" in output
     assert "Not considered, as the hotspot data holds no time or entries: code.cpp:6, code.cpp:7" in output

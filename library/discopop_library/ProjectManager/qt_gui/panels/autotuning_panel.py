@@ -36,7 +36,9 @@ from discopop_library.ProjectManager.configurations.repetitions import (
     DEFAULT_TUNING_REPETITIONS,
     validate_repetitions,
 )
+from discopop_library.EmpiricalAutotuning.output.progress import PROGRESS_PREFIX
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
+from discopop_library.discopop_optimizer.utilities.progress import PROGRESS_PREFIX as OPTIMIZER_PREFIX
 from discopop_library.ProjectManager.plots import autotuning_chart, mode_style
 from discopop_library.ProjectManager.plots.autotuning_chart import ProgressModel
 from discopop_library.ProjectManager.plots.data import parse_progress_jsonl, split_progress_events
@@ -933,7 +935,7 @@ class AutotuningPanel(Panel):
         if obstacle is not None:
             return
         self._predicting = True
-        self.optimizer_section.show_step(1, "The optimizer rates the loops…")
+        self.optimizer_section.start_waiting()
         # predicted for the threads of the measurement; the nodes of a cluster are not known here
         remote = self.execution_section.selected
         threads = optimizer_selection.get_local_threads("auto" if remote else self.threads.value())
@@ -949,6 +951,7 @@ class AutotuningPanel(Panel):
     def _end_prediction(self, returncode: Optional[int], cancelled: bool) -> None:
         """``returncode``: None if the optimizer could not be started."""
         self._predicting = False
+        self.optimizer_section.end_waiting()
         self._end_run(self.find_button)
         if cancelled:
             self.status.set("Stopped", widgets.STATUS_IDLE, reset_ms=3000)
@@ -1112,9 +1115,13 @@ class AutotuningPanel(Panel):
             # Structured progress events drive the live plot and are kept out of the console; everything else is
             # echoed to the console. Events are extracted from anywhere in the line: stdout and stderr share one
             # stream, so a progress bar redraw can leave its bar text in front of an event.
-            progress_events, residual = split_progress_events(event.line + "\n")
+            if self._predicting:
+                prefix, ingest = OPTIMIZER_PREFIX, self.optimizer_section.waiting_page.ingest
+            else:
+                prefix, ingest = PROGRESS_PREFIX, self._on_progress
+            progress_events, residual = split_progress_events(event.line + "\n", prefix)
             for progress_event in progress_events:
-                self._on_progress(progress_event)
+                ingest(progress_event)
             cleaned = clean_ansi_output(residual.rstrip("\n"))
             if cleaned:
                 self.console.append_text(cleaned + "\n")

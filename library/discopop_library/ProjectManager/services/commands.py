@@ -48,7 +48,7 @@ def explorer_command(request: ExplorerRequest, python: Optional[str] = None) -> 
 def optimizer_command(system_configuration: str, python: Optional[str] = None) -> List[str]:
     """Predicts the most beneficial combination of the suggestions; runs in the .discopop directory.
     ``system_configuration`` is created if it does not exist."""
-    command = [python or sys.executable, "-m", "discopop_library.discopop_optimizer", "-o", "1"]
+    command = [python or sys.executable, "-m", "discopop_library.discopop_optimizer", "-o", "1", "--progress-events"]
     return command + ["--system-configuration", system_configuration]
 
 

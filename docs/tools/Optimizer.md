@@ -73,6 +73,7 @@ discopop_patch_generator -a optimizer/patterns.json
 | `--pin-function-calls-to-host` | off | Force function calls on the host; prevents offloading of entire functions. |
 | `--profiling` | off | Profile the optimizer (writes `optimizer_profile.txt`). |
 | `--plot-loops` | off | Also plot the performance models of the options of every loop over the iterations of the loop. |
+| `--progress-events` | off | Print the progress as JSON for programs which read the output (used by the GUI). |
 | `--log` | `WARNING` | Log level. |
 | `--write-log` | off | Write a log file. |
 

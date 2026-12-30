@@ -239,7 +239,7 @@ The right side shows *Results* (one row per suggestion) and *Patch*, the patch o
 ## Autotuning
 The stage finds a fast combination of suggestions for the selected configuration.
 
-**Predict Selection** lets the [optimizer](Optimizer.md) select the most beneficial do-all and reduction loops from the hotspot data; nothing is executed. The tab *Results* shows the predicted time saving per loop compared to sequential execution, which ranks the loops, and *Rated Loops* lists all of them with the reason why a loop was not selected. The prediction needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
+**Predict Selection** lets the [optimizer](Optimizer.md) select the most beneficial do-all and reduction loops from the hotspot data; nothing is executed. While it runs, the tab *Results* shows what the optimizer is doing and, as soon as the loops are selected, how each of them reduces the predicted time of the program. Then it shows the predicted time saving per loop compared to sequential execution, which ranks the loops, and *Rated Loops* lists all of them with the reason why a loop was not selected. The prediction needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
 
 Then there are three ways to go on; the recommended one is highlighted:
 

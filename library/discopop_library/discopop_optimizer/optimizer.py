@@ -59,6 +59,7 @@ from discopop_library.discopop_optimizer.Microbench.ExtrapInterpolatedMicrobench
 )
 from discopop_library.discopop_optimizer.Microbench.Microbench import MicrobenchType
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
+from discopop_library.discopop_optimizer.utilities import progress
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_available_decisions_for_functions,
     show,
@@ -78,6 +79,8 @@ def run(arguments: OptimizerArguments) -> None:
 
 
 def run_passive_optimizer(arguments: OptimizerArguments) -> None:
+    progress.enable(arguments.progress_events)
+    progress.report_phase(progress.LOADING)
 
     # check prerequisites and setup folder structure
     if arguments.verbose:
@@ -204,6 +207,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         experiment.profile.enable()  # type: ignore
 
     # build optimization graph
+    progress.report_phase(progress.GRAPH)
     if arguments.verbose:
         print("Creating optimization graph...")
     create_optimization_graph(experiment, arguments)
@@ -254,6 +258,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     plotter = CostModelPlotter(evaluator)
 
     # apply optimization steps if requested
+    progress.report_phase(progress.SELECTION)
     best_configuration = None
     if arguments.optimization_level != 0:
         # calculate options for easy access
@@ -293,6 +298,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
 
         print("BEST CONFIGURATION: ", best_configuration)
 
+    progress.report_phase(progress.SAVING)
     if best_configuration is not None:
         # calculate updates for best_configuration
         updates = new_calculate_data_transfers(experiment.optimization_graph, best_configuration.decisions, experiment)

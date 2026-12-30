@@ -8,7 +8,7 @@
 
 """The charts of the predicted selection: the saving per loop and, once it was measured, its speedups."""
 
-from typing import Any, List, Sequence
+from typing import Any, List, Sequence, Tuple
 
 from discopop_library.ProjectManager.plots import interaction, mode_style
 from discopop_library.ProjectManager.services.optimizer_selection import RatedLoop, Selection, SelectionMeasurement
@@ -18,6 +18,7 @@ OTHER_COLOR = mode_style.REFERENCE_COLOR
 # drawing more takes too long; the table lists all
 MAX_LOOPS = 60
 _BAR_HEIGHT = 0.55
+_MAX_NAMED_STEPS = 10  # of the history; the names of more would overlap
 _MIN_ROWS = 7  # a few bars do not fill the height
 _ROW_PX = 22
 _FRAME_PX = 90  # title and axis
@@ -83,6 +84,41 @@ def render_measurements(figure: Any, measurements: Sequence[SelectionMeasurement
         fontsize=mode_style.ANNOTATION_SIZE,
         color="#5f6368",
     )
+    interaction.setup_interaction(figure, str)
+
+
+def render_history(figure: Any, steps: Sequence[Tuple[str, float]]) -> None:
+    """Draw the best solution after every step of the prediction (the added loop and the time relative to the sequential
+    program) into ``figure`` (cleared first). Caller redraws the canvas."""
+    figure.clear()
+    ax = figure.add_subplot(111)
+    shares = [100.0] + [share * 100 for _, share in steps]
+    numbers = list(range(len(shares)))
+    ax.axhline(100, color=OTHER_COLOR, linewidth=1.5, linestyle="--")
+    # a loop takes effect at its step, the last value is held a bit
+    ax.step(numbers + [len(steps) + 0.5], shares + shares[-1:], where="post", color=SELECTED_COLOR, linewidth=2)
+    for number, share in zip(numbers, shares):
+        [point] = ax.plot(number, share, "o", color=SELECTED_COLOR, markersize=6)
+        name = steps[number - 1][0] if number else "sequential program"
+        interaction.attach(point, f"{name}\n{share:.1f}% of the time of the sequential program")
+        ax.annotate(
+            f"{share:.0f}%",
+            (number, share),
+            xytext=(4, 5),
+            textcoords="offset points",
+            fontsize=mode_style.ANNOTATION_SIZE,
+            color="#3c4048",
+        )
+    if len(steps) <= _MAX_NAMED_STEPS:
+        ax.set_xticks(numbers, ["sequential"] + [f"+ {name.split(' ')[0]}" for name, _ in steps])
+    else:
+        ax.xaxis.get_major_locator().set_params(integer=True)
+        ax.set_xlabel("number of loops")
+    ax.set_xlim(-0.2, len(steps) + 0.5)
+    ax.set_ylim(0, 112)
+    ax.set_ylabel("predicted time [%]")
+    ax.set_title("Best solution compared to the sequential program", loc="left", fontsize=mode_style.AXIS_LABEL_SIZE)
+    mode_style.style_axes(ax)
     interaction.setup_interaction(figure, str)
 
 
