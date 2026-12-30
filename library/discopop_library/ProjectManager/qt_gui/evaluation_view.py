@@ -25,9 +25,6 @@ NOTHING_TO_SHOW = (
     "Measure the speedup, or evaluate the prediction for several configurations, to compare the predicted speedups "
     "with the measured ones."
 )
-LEGEND = f'<span style="color:{evaluation_chart.PREDICTED_COLOR}">- -</span> predicted&nbsp;&nbsp; ' + (
-    f'<span style="color:{evaluation_chart.MEASURED_COLOR}">●</span> measured'
-)
 NO_OWN_PREDICTION = (
     "* There is no hotspot data of this configuration: compared with the prediction for all measured inputs together. "
     "Measure the configuration in the Hotspots stage and predict again to get a prediction of its own."
@@ -47,9 +44,11 @@ class EvaluationView(QStackedWidget):
         self.area = chart_embedding.ScrollableChart(canvas_widget, self.canvas)
         self.summary_label = QLabel()
         self.summary_label.setWordWrap(True)
+        self.legend_label = widgets.caption_label("")
+        self.legend_label.setTextFormat(Qt.TextFormat.RichText)
         self.note_label = widgets.caption_label("")
         page = QWidget()
-        layout = widgets.vbox(self.summary_label, widgets.caption_label(LEGEND), self.area, self.note_label, margins=4)
+        layout = widgets.vbox(self.summary_label, self.legend_label, self.area, self.note_label, margins=4)
         layout.setStretchFactor(self.area, 1)
         page.setLayout(layout)
         self.addWidget(page)
@@ -77,8 +76,9 @@ class EvaluationView(QStackedWidget):
             notes.append(f"Predicted for up to {max(predictions.overall)} threads, as many as the formulas cover.")
         self.note_label.setText("\n".join(notes))
         self.note_label.setVisible(bool(notes))
+        self.legend_label.setText(evaluation_chart.describe_lines(evaluations))
         evaluation_chart.render_evaluations(self.figure, evaluations)
-        self.area.set_needed_size(*evaluation_chart.get_needed_size(evaluations))
+        self.area.set_needed_size(*evaluation_chart.NEEDED_SIZE)
         chart_embedding.redraw(self.canvas)
 
 

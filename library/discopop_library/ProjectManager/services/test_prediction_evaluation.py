@@ -12,7 +12,12 @@ from typing import Any, Dict, List
 import pytest
 from matplotlib.figure import Figure
 
-from discopop_library.ProjectManager.plots.evaluation_chart import describe_failures, render_evaluations
+from discopop_library.ProjectManager.plots.evaluation_chart import (
+    OVERALL_COLOR,
+    describe_failures,
+    describe_lines,
+    render_evaluations,
+)
 from discopop_library.ProjectManager.plots.hotspot_data import sidecar_path
 from discopop_library.ProjectManager.services import prediction_evaluation as service
 from discopop_library.ProjectManager.services.optimizer_selection import ScalingPoint, SelectionMeasurement
@@ -126,8 +131,24 @@ def test_the_measurements_are_compared_with_the_predictions() -> None:
 
     figure: Any = Figure()
     render_evaluations(figure, evaluations)
-    titles = [ax.get_title(loc="left") for ax in figure.axes]
-    assert titles == ["large: 30% off", "other *: 0% off", "cluster *", "unmeasured: not measured"]
+    [ax] = figure.axes
+    lines = [line for line in ax.lines if len(line.get_xdata()) > 2 or line.get_linestyle() == "--"]
+    colors = [line.get_color() for line in lines if line.get_linestyle() == "--"]
+    # the prediction for all inputs only once, and the ones of the configurations in the color of the measurement
+    assert colors[0] == OVERALL_COLOR and len(set(colors)) == 3
+    assert [line.get_color() for line in lines if line.get_linestyle() == "-"] == [colors[1]]
+    assert not ax.texts  # they would cover each other
+    legend = describe_lines(evaluations)
+    for text in (
+        "large (30% off)",
+        "other * (0% off)",
+        "cluster *&",
+        "unmeasured (not measured)",
+        "all inputs together",
+    ):
+        assert text in legend
+
+    render_evaluations(figure, evaluations[:1])
     texts: List[str] = [text.get_text() for text in figure.axes[0].texts]
     assert texts == ["1.20x\n-40%", "2.00x\n-20%", "2.50x"]
-    assert len({(ax.get_xlim(), ax.get_ylim()) for ax in figure.axes}) == 1
+    assert "all inputs" not in describe_lines(evaluations[:1])

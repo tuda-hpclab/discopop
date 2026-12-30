@@ -1128,8 +1128,7 @@ def test_the_prediction_is_evaluated_for_the_chosen_configurations(
     assert "(2 measurements of 2 configurations)" in view.summary_label.text()
     assert "no hotspot data" in view.note_label.text() and "small, 8 threads: does not" in view.note_label.text()
     assert "only predicted for" not in view.note_label.text() and "for up to 4 threads" in view.note_label.text()
-    titles = [axes.get_title(loc="left") for axes in view.figure.axes]
-    assert titles[0].startswith("tiny: ") and sorted(title[:5] for title in titles[1:]) == ["other", "small"]
+    assert len(view.figure.axes) == 1 and all(name in view.legend_label.text() for name in ("tiny", "other *", "small"))
 
     section.savings_radio.setChecked(True)
     assert section.results.currentWidget() is section.loops_chart
