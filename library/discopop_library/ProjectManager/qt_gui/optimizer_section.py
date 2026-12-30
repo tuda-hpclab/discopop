@@ -63,7 +63,7 @@ OPEN = "open"  # nothing predicted or measured yet, or outdated
 def _caption(text: str) -> QLabel:
     """A caption at the top of a tab, apart from the frame of the tab."""
     label = widgets.caption_label(text)
-    label.setContentsMargins(12, 8, 12, 4)
+    label.setContentsMargins(8, 4, 8, 4)
     return label
 
 
