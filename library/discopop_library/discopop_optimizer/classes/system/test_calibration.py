@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List
 import pytest
 
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
-from discopop_library.discopop_optimizer.classes.system import calibration
+from discopop_library.discopop_optimizer.classes.system import calibration, system_store
 from discopop_library.discopop_optimizer.classes.system.System import System
 from discopop_library.discopop_optimizer.classes.system.calibration import (
     CalibrationFailure,
@@ -53,6 +53,7 @@ def microbench(monkeypatch: pytest.MonkeyPatch) -> _Microbench:
     result = _Microbench()
     monkeypatch.setitem(sys.modules, "discopop_microbenchmark", result)  # type: ignore[arg-type]
     monkeypatch.setattr(calibration, "_get_cpu_count", lambda: 8)
+    monkeypatch.setattr(system_store, "get_cpu_count", lambda: 8)
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     return result
 
@@ -178,6 +179,43 @@ def test_a_low_speedup_causes_a_warning(microbench: _Microbench, prepare: Prepar
         configuration = prepare()
 
     assert _get_values(configuration)[1] == 3.7
+
+
+@pytest.fixture
+def prepare_stored(
+    tmp_path: Path, make_arguments: Callable[..., OptimizerArguments], monkeypatch: pytest.MonkeyPatch
+) -> Prepare:
+    """As prepare, without the name of a file: the system of the user or the project is used."""
+    monkeypatch.chdir(tmp_path)
+
+    def run(calibrate: Any = None) -> Dict[str, Any]:
+        path = system_store.USED_CONFIGURATION
+        prepare_system_configuration(make_arguments(system_configuration_path=path, calibrate=calibrate))
+        result: Dict[str, Any] = json.loads(Path(path).read_text())
+        return result
+
+    return run
+
+
+def test_every_number_of_threads_is_measured_once(
+    microbench: _Microbench, prepare_stored: Prepare, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for threads in ("4", "4", "8"):
+        monkeypatch.setenv("OMP_NUM_THREADS", threads)
+        assert _get_values(prepare_stored())[2] == int(threads)
+    assert microbench.calls == [4, 8]
+    prepare_stored(calibrate=True)
+    assert microbench.calls == [4, 8, 8]
+
+
+def test_a_failed_measurement_is_not_stored(microbench: _Microbench, prepare_stored: Prepare) -> None:
+    microbench.error = "no OpenMP"
+    with pytest.warns(UserWarning, match="no OpenMP"):
+        configuration = prepare_stored()
+    assert _get_values(configuration) == [DEFAULT_DELAYS, 8, 8, system_store.get_cpu_count()]
+    assert not Path(system_store.user_path()).exists()
+    microbench.error = ""
+    assert _get_values(prepare_stored())[1] == 6.81
 
 
 def test_the_real_benchmark(path: Path, prepare: Prepare, monkeypatch: pytest.MonkeyPatch) -> None:

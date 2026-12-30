@@ -247,7 +247,13 @@ The stage finds a fast combination of suggestions for the selected configuration
 
 A change of the sources, the suggestions, the hotspot data or the system setup afterwards marks the selection as out of date.
 
-**Show Settings** opens the settings of the prediction and its measurement: the system, and the cards *Execution* and *Measurement*, which it shares with the autotuning. **Set Up System…** opens a window with the computer the prediction assumes. It shows the CPU and the GPUs of the [system configuration file](Optimizer.md#optional-input); only the CPU is used at the moment. Selecting the CPU shows its speedup, the start-up delays of a do-all and of a reduction, and the slowdown of the hotspot instrumentation (`hotspot_slowdown`), which can be changed and saved. The window says whether the values were measured; changing the speedup or a delay by hand removes that mark. The number of threads follows the `Threads` setting, and every other number has a file of its own. The button is available once the first prediction has measured this computer and created the file.
+**Show Settings** opens the settings of the prediction and its measurement: the system, and the cards *Execution* and *Measurement*, which it shares with the autotuning. **Set Up System…** opens a window with the [system](Optimizer.md#optional-input) the prediction assumes, as a drawing of the CPU and the devices connected to it. A click on a device or its connection shows its values at the right, where they can be changed:
+
+- *CPU*: speedup and start-up delays for the number of threads of the `Threads` setting. The first prediction for a number of threads measures them, **Measure This Computer** does it again.
+- *GPUs*: **Add GPU**, **Duplicate** and **Remove**, and *Use this device* to switch one on or off without losing its values. Speedup, delays and the speed of the connection have to be entered by hand. The prediction selects suggestions for the CPU only at the moment.
+- *Hotspot slowdown*: how much longer a run with the hotspot instrumentation takes. It depends on the program and always belongs to the project.
+
+*My settings (all projects)* stores the system for all projects on this computer, *This project only* gives the project a system of its own, which starts as a copy. **Save** also decides which of the two the project uses. A change of the used values marks the prediction as out of date.
 
 **2 Autotuning**
 

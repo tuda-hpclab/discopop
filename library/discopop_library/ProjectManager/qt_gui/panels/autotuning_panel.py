@@ -181,7 +181,6 @@ WAITING_PLOT_TEXT = "Waiting for the first measurement…"
 _MAX_CHIP_IDS = 6
 
 SYSTEM_TOOLTIP = "The values of this computer the prediction assumes."
-NO_SYSTEM_TOOLTIP = "The first prediction measures this computer and creates the description of the system."
 
 RESUME = "Resume"
 DISCARD_AND_START = "Discard and Start New"
@@ -357,9 +356,11 @@ class AutotuningPanel(Panel):
         options_layout.addWidget(self.settings_title)
         options_layout.addWidget(widgets.caption_label(SHARED_SETTINGS))
         self.system_button = widgets.create_button("Set Up System…", self._open_system_setup)
+        self.system_button.setToolTip(SYSTEM_TOOLTIP)
         self.system_card = widgets.FormSection("System")
         self.system_card.add_widget(
-            widgets.hbox(self.system_button, None), "The speedup and the start-up delays the prediction assumes."
+            widgets.hbox(self.system_button, None),
+            "The devices the prediction assumes, with their speedups and delays.",
         )
         options_layout.addWidget(self.system_card)
         self._add_run_settings(options_layout)
@@ -406,7 +407,6 @@ class AutotuningPanel(Panel):
             f"Measured on {place}, {count}, {runs} runs per program; the output is not checked"
         )
         self.optimizer_section.run_label.setVisible(not self.splitter.settings_visible())  # they say the same
-        self._update_system_button()
 
     def _prediction_threads(self) -> int:
         """Predicted for the threads of the measurement; the nodes of a cluster are not known here."""
@@ -414,19 +414,14 @@ class AutotuningPanel(Panel):
             "auto" if self.execution_section.selected else self.threads.value()
         )
 
-    def _system_configuration_path(self) -> str:
-        dot_dp = self.arguments.dot_dp
-        return os.path.join(dot_dp, optimizer_selection.get_system_configuration(dot_dp, self._prediction_threads()))
-
-    def _update_system_button(self) -> None:
-        # never created here: the optimizer does not measure an existing file again
-        exists = os.path.exists(self._system_configuration_path())
-        self.system_button.setEnabled(exists)
-        self.system_button.setToolTip(SYSTEM_TOOLTIP if exists else NO_SYSTEM_TOOLTIP)
-
     def _open_system_setup(self) -> None:
         self._system_window = open_system_setup(
-            self, self._system_configuration_path(), self._refresh_suggestions_display, self._system_window
+            self,
+            self.arguments.dot_dp,
+            self._prediction_threads(),
+            self._refresh_suggestions_display,
+            lambda: self.running,
+            self._system_window,
         )
 
     def _build_settings(self) -> QWidget:
@@ -723,7 +718,6 @@ class AutotuningPanel(Panel):
             button.setEnabled(missing is None and not self.running and not self._preparing)
             button.setToolTip("" if missing is None else PREREQUISITE_TEXTS[missing][0])
         self._tabs.set_tab_enabled(TAB_AUTOTUNING, True, "")
-        self._update_system_button()
 
     def _refresh_suggestions_display(self) -> None:
         """Re-read the suggestions and the autotuner's results into the selectors and the overview."""
@@ -1052,7 +1046,7 @@ class AutotuningPanel(Panel):
         self.optimizer_section.start_waiting()
         remote = self.execution_section.selected
         threads = self._prediction_threads()
-        command = optimizer_command(optimizer_selection.get_system_configuration(dot_dp, threads))
+        command = optimizer_command()
         env = {**os.environ, "OMP_NUM_THREADS": str(threads)}
         self._begin(self.find_button, "Predicting the best selection...", "Predicting…")
         self.console.set_text("")
@@ -1066,7 +1060,6 @@ class AutotuningPanel(Panel):
         self._predicting = False
         self.optimizer_section.end_waiting()
         self._end_run(self.find_button)
-        self._update_system_button()  # the first prediction creates the file
         if cancelled:
             self.status.set("Stopped", widgets.STATUS_IDLE, reset_ms=3000)
         elif returncode != 0 or self.optimizer_section.selection is None:

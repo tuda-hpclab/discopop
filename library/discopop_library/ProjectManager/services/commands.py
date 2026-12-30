@@ -45,11 +45,10 @@ def explorer_command(request: ExplorerRequest, python: Optional[str] = None) -> 
     return command
 
 
-def optimizer_command(system_configuration: str, python: Optional[str] = None) -> List[str]:
-    """Predicts the most beneficial combination of the suggestions; runs in the .discopop directory.
-    ``system_configuration`` is created if it does not exist."""
-    command = [python or sys.executable, "-m", "discopop_library.discopop_optimizer", "-o", "1", "--progress-events"]
-    return command + ["--system-configuration", system_configuration]
+def optimizer_command(python: Optional[str] = None) -> List[str]:
+    """Predicts the most beneficial combination of the suggestions; runs in the .discopop directory, for
+    OMP_NUM_THREADS threads."""
+    return [python or sys.executable, "-m", "discopop_library.discopop_optimizer", "-o", "1", "--progress-events"]
 
 
 def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optional[str] = None) -> List[str]:

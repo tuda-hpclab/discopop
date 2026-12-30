@@ -18,6 +18,7 @@ import os
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.HostpotLoader.detailed_hotspot_loader import has_loop_entries, hotspots_json_path
 from discopop_library.ProjectManager.plots.autotuning_chart import ProgressModel
 from discopop_library.ProjectManager.plots.hotspot_data import deserialize_log, load_json_file, sidecar_path
@@ -127,20 +128,6 @@ def get_local_threads(threads: str) -> int:
     return int(threads) if threads.isdecimal() and int(threads) > 0 else max(1, (os.cpu_count() or 2) // 2)
 
 
-def get_system_configuration(dot_dp: str, threads: int) -> str:
-    """The description of this computer for a number of threads, relative to ``dot_dp``. The optimizer measures and
-    creates a missing file, but never changes an existing one: another number of threads gets a file of its own."""
-    default = os.path.join("optimizer", "system_configuration.json")
-    try:
-        with open(os.path.join(dot_dp, default), "r") as f:
-            configuration = json.load(f)
-        host = configuration["host_device"]
-        stored = [device["threads"] for device in configuration["devices"] if device["device_id"] == host]
-    except (OSError, ValueError, KeyError, TypeError):
-        return default  # to be created, or the optimizer reports what is wrong with it
-    return default if stored == [threads] else os.path.join("optimizer", f"system_configuration_{threads}_threads.json")
-
-
 def discard_selection(dot_dp: str) -> None:
     if os.path.exists(_selection_path(dot_dp)):
         os.remove(_selection_path(dot_dp))
@@ -197,8 +184,13 @@ def is_outdated(dot_dp: str) -> bool:
         return False
     inputs = [os.path.join(dot_dp, "explorer", "patterns.json"), hotspots_json_path(dot_dp)]
     system = _used_system_configuration(dot_dp)
-    if system is not None:
-        inputs.append(system)
+    if system == os.path.join(dot_dp, system_store.USED_CONFIGURATION):
+        # by content: the system of the user is shared by all projects and holds every number of threads
+        used = load_json_file(system)
+        if used is None or not system_store.is_current(dot_dp, used):
+            return True
+    elif system is not None:
+        inputs += [system, system_store.project_path(dot_dp)]
     for path in inputs:
         if os.path.exists(path) and os.path.getmtime(path) > predicted_at:
             return True

@@ -13,10 +13,11 @@ worth being parallelized, and they depend on the machine, the number of threads 
 import json
 import os
 import warnings
-from typing import Any, Dict, cast
+from typing import Any, Dict, Optional, cast
 
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
+from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.discopop_optimizer.classes.system.system_utils import generate_default_system_configuration
 
 
@@ -28,15 +29,18 @@ def prepare_system_configuration(arguments: OptimizerArguments) -> None:
     """Creates the configuration file if there is none, with measured values unless arguments.calibrate is False. If
     they can not be measured, the defaults are used. An existing file is only changed if arguments.calibrate is True."""
     path = arguments.system_configuration_path
+    if path == system_store.USED_CONFIGURATION:
+        _prepare_stored_system(path, arguments.calibrate)
+        return
     if os.path.exists(path):
         if arguments.calibrate:
             _update_configuration(path)
         return
-    threads = _get_default_threads()
+    threads = _get_default_threads(_get_cpu_count())
     values: Dict[str, Any] = dict()
     if arguments.calibrate is not False:
         try:
-            values = _measure(threads)
+            values = measure(threads)
         except CalibrationFailure as failure:
             if arguments.calibrate:
                 raise
@@ -55,19 +59,49 @@ def prepare_system_configuration(arguments: OptimizerArguments) -> None:
     _save(configuration, path)
 
 
+def _prepare_stored_system(path: str, calibrate: Optional[bool]) -> None:
+    """Writes the configuration of the system set up for the user or the project (``system_store.py``), whose host is
+    measured first if there are no values for the number of threads. The defaults are used if that fails, but not
+    stored: the next prediction tries it again."""
+    dot_dp = os.curdir
+    system = system_store.load_system(dot_dp)
+    default = _get_cpu_count() if system is None else int(system_store.get_host(system)["threads"])
+    threads = _get_default_threads(default)
+    is_known = system is not None and str(threads) in system[system_store.HOST_VALUES]
+    if calibrate or (calibrate is None and not is_known):
+        try:
+            system_store.store_host_values(dot_dp, threads, get_host_values(measure(threads)))
+        except CalibrationFailure as failure:
+            if calibrate:
+                raise
+            warnings.warn(f"The default start-up delays are used, as this machine could not be measured: {failure}")
+    scope = system_store.load_project_settings(dot_dp).scope
+    print(f"System: settings of the {scope} for {threads} thread(s)")
+    system_store.write_used_configuration(path, system_store.resolve(dot_dp, threads))
+
+
+def get_host_values(measured: Dict[str, Any]) -> Dict[str, Any]:
+    """The result of :func:`measure` as it is stored in a system."""
+    return {
+        system_store.SPEEDUP: measured["speedup"],
+        system_store.DELAYS: dict(measured["delays"]),
+        system_store.COMPILER: measured["compiler"],
+    }
+
+
 def _update_configuration(path: str) -> None:
     """Replaces the measured values of the host for its number of threads and keeps everything else."""
     configuration = _load(path)
     host = _get_host_cpu(configuration, path)
     old = json.dumps(_get_values(host))
-    values = _measure(int(host["threads"]))
+    values = measure(int(host["threads"]))
     host["processors"] = _get_cpu_count()
     _apply(configuration, host, values)
     _save(configuration, path)
     print("Updated " + path + "\n  old: " + old + "\n  new: " + json.dumps(_get_values(host)))
 
 
-def _measure(threads: int) -> Dict[str, Any]:
+def measure(threads: int) -> Dict[str, Any]:
     """The values for the given number of threads. Raises CalibrationFailure."""
     try:
         import discopop_microbenchmark as microbench  # type: ignore
@@ -113,17 +147,14 @@ def _get_host_cpu(configuration: Dict[str, Any], path: str) -> Dict[str, Any]:
     raise ValueError("The host device is no CPU or missing in: " + path)
 
 
-def _get_default_threads() -> int:
-    """OMP_NUM_THREADS (the first value of a list for nested regions) or all CPUs."""
+def _get_default_threads(default: int) -> int:
+    """OMP_NUM_THREADS (the first value of a list for nested regions) or ``default``."""
     value = os.environ.get("OMP_NUM_THREADS", "").split(",")[0].strip()
-    return int(value) if value.isdecimal() and int(value) > 0 else _get_cpu_count()
+    return int(value) if value.isdecimal() and int(value) > 0 else default
 
 
 def _get_cpu_count() -> int:
-    """The CPUs this process may use. macOS does not know the affinity."""
-    if hasattr(os, "sched_getaffinity"):
-        return len(os.sched_getaffinity(0))
-    return os.cpu_count() or 1
+    return system_store.get_cpu_count()
 
 
 def _load(path: str) -> Dict[str, Any]:

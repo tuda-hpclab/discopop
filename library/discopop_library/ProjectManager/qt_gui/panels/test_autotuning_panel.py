@@ -16,11 +16,12 @@ from unittest import mock
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 from pytestqt.qtbot import QtBot
 
 from discopop_library.Cluster.settings import Cluster, save_cluster
-from discopop_library.discopop_optimizer.classes.system.system_utils import generate_default_system_configuration
+from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
 from discopop_library.ProjectManager.plots.hotspot_data import sidecar_path
 from discopop_library.ProjectManager.qt_gui import widgets
@@ -841,7 +842,7 @@ def find(
     )
     with (
         mock.patch.object(autotuning_panel, "autotuner_command", tuner),
-        mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: optimizer),
+        mock.patch.object(autotuning_panel, "optimizer_command", lambda: optimizer),
     ):
         fixture.panel.find_button.click()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
@@ -1102,7 +1103,7 @@ def test_the_progress_is_shown_while_the_optimizer_runs(fixture: Fixture, qtbot:
         "os.makedirs('optimizer', exist_ok=True)\n"
         f"open('optimizer/selection.json', 'w').write({selection!r})"
     )
-    with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: optimizer):
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: optimizer):
         panel.find_selection()
         assert "<b>▸ Load the data…</b>" in page.phases.text() and page.stack.currentIndex() == 0
         qtbot.waitUntil(lambda: page.steps == [("a.cpp:1 do_all", 0.6)], timeout=20000)
@@ -1141,13 +1142,13 @@ def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
     fixture.panel.output_requested.connect(lambda: opened.append(True))
     add_patches(fixture, "3")
     add_hotspots(fixture, "tiny")
-    with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: program("import sys; sys.exit(2)")):
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: program("import sys; sys.exit(2)")):
         fixture.panel.find_selection()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     assert "The optimizer failed" in fixture.panel.optimizer_section.banner.text()
     assert fixture.panel.header.chip.text() == "Prediction failed"
     assert opened == [True]  # the reason is in the output
-    with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: ["/nonexistent/optimizer"]):
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: ["/nonexistent/optimizer"]):
         fixture.panel.find_selection()
         qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     assert "The optimizer failed" in fixture.panel.optimizer_section.banner.text()
@@ -1156,9 +1157,7 @@ def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:
 def test_the_steps_can_be_stopped(fixture: Fixture, qtbot: QtBot, dialog_answers: DialogRecorder) -> None:
     add_hotspots(fixture, "tiny")
     panel = fixture.panel
-    with mock.patch.object(
-        autotuning_panel, "optimizer_command", lambda _system: program("import time; time.sleep(60)")
-    ):
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda: program("import time; time.sleep(60)")):
         panel.find_selection()
         assert panel.find_button.is_running() and not panel.run_button.is_running()
         # nothing to be resumed, so closing the window does not ask
@@ -1251,14 +1250,9 @@ def test_the_result_of_an_earlier_search_is_kept(fixture: Fixture, qtbot: QtBot)
 
 def test_the_optimizer_predicts_for_the_threads_of_the_measurement(fixture: Fixture, qtbot: QtBot) -> None:
     add_hotspots(fixture, "tiny")
-    systems: List[str] = []
-
-    def optimizer(system: str) -> List[str]:
-        systems.append(system)
-        return program("import os; print('threads', os.environ['OMP_NUM_THREADS'])")
-
+    optimizer = program("import os; print('threads', os.environ['OMP_NUM_THREADS'])")
     with (
-        mock.patch.object(autotuning_panel, "optimizer_command", optimizer),
+        mock.patch.object(autotuning_panel, "optimizer_command", lambda: optimizer),
         mock.patch("os.cpu_count", return_value=12),
     ):
         for threads in ("auto", "4"):
@@ -1266,10 +1260,6 @@ def test_the_optimizer_predicts_for_the_threads_of_the_measurement(fixture: Fixt
             fixture.panel.find_selection()
             qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
             assert "threads " + {"auto": "6", "4": "4"}[threads] in fixture.panel.console.text()
-            stored = {"host_device": 0, "devices": [{"device_id": 0, "threads": 6}]}
-            (fixture.dot_dp / "optimizer").mkdir(exist_ok=True)
-            (fixture.dot_dp / "optimizer" / "system_configuration.json").write_text(json.dumps(stored))
-    assert systems == ["optimizer/system_configuration.json", "optimizer/system_configuration_4_threads.json"]
 
 
 def test_a_measurement_that_could_not_run_keeps_the_selection(fixture: Fixture, qtbot: QtBot) -> None:
@@ -1284,17 +1274,6 @@ def test_a_measurement_that_could_not_run_keeps_the_selection(fixture: Fixture, 
     assert section.measure_button.isEnabled() and section.selection is not None and section.measurements == []
     # more measurements would fail as well
     assert section.run_button.objectName() != widgets.VARIANT_PRIMARY
-
-
-def write_system(fixture: Fixture, name: str, threads: int) -> Path:
-    path = fixture.dot_dp / "optimizer" / name
-    path.parent.mkdir(exist_ok=True)
-    path.unlink(missing_ok=True)
-    generate_default_system_configuration(str(path))
-    document = json.loads(path.read_text())
-    document["devices"][0]["threads"] = threads
-    path.write_text(json.dumps(document))
-    return path
 
 
 def test_each_step_has_settings_of_its_own(fixture: Fixture) -> None:
@@ -1322,30 +1301,15 @@ def test_each_step_has_settings_of_its_own(fixture: Fixture) -> None:
     assert panel.settings_step == PREDICTION and panel.splitter.settings_visible()
 
 
-def test_the_system_is_set_up_once_the_prediction_created_it(fixture: Fixture, qtbot: QtBot) -> None:
-    add_hotspots(fixture, "tiny")
+def test_the_system_is_set_up_for_the_selected_threads(fixture: Fixture) -> None:
     panel = fixture.panel
     panel.threads.setCurrentText("4")
-    assert not panel.system_button.isEnabled() and "first prediction" in panel.system_button.toolTip()
-
-    path = fixture.dot_dp / "optimizer" / "system_configuration.json"
-    content = json.dumps({"host_device": 0, "devices": [{"device_id": 0, "threads": 4}]})
-    code = f"import os; os.makedirs('optimizer', exist_ok=True); open({str(path)!r}, 'w').write({content!r})"
-    with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: program(code)):
-        panel.find_selection()
-        qtbot.waitUntil(lambda: not panel.running, timeout=20000)
-    assert panel.system_button.isEnabled()
-    # another number of threads has a file of its own
-    panel.threads.setCurrentText("8")
-    assert not panel.system_button.isEnabled()
-    write_system(fixture, "system_configuration_8_threads.json", 8)
-    panel.threads.setCurrentText("4")
-    panel.threads.setCurrentText("8")
-    panel.system_button.click()
+    panel.system_button.click()  # also before the first prediction
     [window] = panel.findChildren(SystemSetupDialog)
-    assert window.setup.threads == 8
+    assert window.setup.threads == 4
+    panel.threads.setCurrentText("8")
     panel.system_button.click()
-    assert panel.findChildren(SystemSetupDialog) == [window]
+    assert panel.findChildren(SystemSetupDialog) == [window] and window.setup.threads == 8
 
 
 def test_saving_the_system_makes_the_selection_outdated(fixture: Fixture, qtbot: QtBot) -> None:
@@ -1353,20 +1317,18 @@ def test_saving_the_system_makes_the_selection_outdated(fixture: Fixture, qtbot:
     add_hotspots(fixture, "tiny")
     panel, section = fixture.panel, fixture.panel.optimizer_section
     panel.threads.setCurrentText("4")
-    system = write_system(fixture, "system_configuration.json", 4)
     find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
+    dot_dp = str(fixture.dot_dp)
+    used = system_store.USED_CONFIGURATION
+    system_store.write_used_configuration(os.path.join(dot_dp, used), system_store.resolve(dot_dp, 4))
     selection = fixture.dot_dp / "optimizer" / "selection.json"
-    stored = json.loads(selection.read_text())
-    stored["system_configuration"] = "optimizer/system_configuration.json"
-    selection.write_text(json.dumps(stored))
-    earlier = selection.stat().st_mtime - 100
-    os.utime(system, (earlier, earlier))
+    selection.write_text(json.dumps({**json.loads(selection.read_text()), "system_configuration": used}))
     panel.project_state.publish(PatternsChanged())
     assert "Out of date" not in section.predict_label.text()
 
     panel.system_button.click()
     [window] = panel.findChildren(SystemSetupDialog)
-    window.edits["hotspot_slowdown"].setText("30")
-    os.utime(selection, (earlier + 1, earlier + 1))  # predicted before the save
+    window.slowdown_edit.clear()
+    QTest.keyClicks(window.slowdown_edit, "30")
     window.save_button.click()
     assert "Out of date" in section.predict_label.text() and not section.apply_button.isEnabled()

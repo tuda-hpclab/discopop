@@ -9,12 +9,18 @@
 import json
 import os
 from pathlib import Path
+from typing import Any, Dict
 
 import pytest
 
+from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.ProjectManager.services import optimizer_selection as service
 from discopop_library.ProjectManager.services.autotuner_results import PreviousResults
 from discopop_library.ProjectManager.services.optimizer_selection import SelectionMeasurement
+
+
+def host_values(speedup: float) -> Dict[str, Any]:
+    return {"speedup": speedup, "compute_init_delays[us]": {"doall": 9.0, "reduction": 8.0}, "compiler": "clang++"}
 
 
 def measured(name: str, sequential: float, parallel: float, status: str = "valid") -> SelectionMeasurement:
@@ -90,6 +96,26 @@ def test_a_change_of_the_used_system_makes_the_selection_outdated(tmp_path: Path
     assert not service.is_outdated(str(tmp_path))
     os.utime(system, (300, 300))
     assert service.is_outdated(str(tmp_path)) == named
+
+
+def test_a_prediction_is_outdated_if_its_system_has_other_values(tmp_path: Path) -> None:
+    """The system of the user is shared: only the used values count, not the file."""
+    projects = [str(tmp_path / name) for name in ("a", "b")]
+    for dot_dp in projects:
+        system_store.store_host_values(dot_dp, 4, host_values(3.5))
+        system_store.write_used_configuration(
+            os.path.join(dot_dp, system_store.USED_CONFIGURATION), system_store.resolve(dot_dp, 4)
+        )
+        selection = {"loops": [], "system_configuration": system_store.USED_CONFIGURATION}
+        (Path(dot_dp) / "optimizer" / "selection.json").write_text(json.dumps(selection))
+    system_store.store_host_values(projects[0], 8, host_values(6.0))
+    assert [service.is_outdated(dot_dp) for dot_dp in projects] == [False, False]
+    settings = system_store.load_project_settings(projects[1])
+    settings.hotspot_slowdown = 40
+    system_store.save_project_settings(projects[1], settings)
+    assert [service.is_outdated(dot_dp) for dot_dp in projects] == [False, True]
+    system_store.store_host_values(projects[1], 4, host_values(3.0))
+    assert service.is_outdated(projects[0])
 
 
 @pytest.mark.parametrize("previous", [None, {"speedup": 2.0}])

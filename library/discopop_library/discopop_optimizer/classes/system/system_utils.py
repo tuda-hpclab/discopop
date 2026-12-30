@@ -24,10 +24,15 @@ DEFAULT_START_UP_DELAYS: Dict[str, float] = {"doall": 20, "reduction": 40}
 
 
 def generate_default_system_configuration(file_path: str) -> None:
-    """Generates a system configuration file using the default values if none exists so far.
-    The GPUs are examples and disabled: set "enabled" to true to consider them."""
+    """Generates a system configuration file using the default values if none exists so far."""
     if os.path.exists(file_path):
         return
+    with open(file_path, "w") as f:
+        json.dump(get_default_system_configuration(), f, indent=4)
+
+
+def get_default_system_configuration() -> Dict[str, Any]:
+    """The GPUs are examples and disabled: set "enabled" to true to consider them."""
     # build default system configuration
     system_configuration: Dict[str, Any] = dict()
     devices: List[Dict[str, Union[float, int, Dict[str, float]]]] = []
@@ -85,7 +90,4 @@ def generate_default_system_configuration(file_path: str) -> None:
     system_configuration["devices"] = devices
     system_configuration["host_device"] = host_device["device_id"]
     system_configuration["hotspot_slowdown"] = DEFAULT_HOTSPOT_SLOWDOWN
-
-    # output to file
-    with open(file_path, "w") as f:
-        json.dump(system_configuration, f, indent=4)
+    return system_configuration

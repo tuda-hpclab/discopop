@@ -223,3 +223,13 @@ def program(experiment: Experiment) -> Experiment:
     for source, target in ((1, 2), (2, 3), (3, 4)):
         add_successor_edge(graph, source, target)
     return experiment
+
+
+@pytest.fixture(autouse=True)
+def user_system_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The system of the user is stored in a temporary file, never in the home directory."""
+    from discopop_library.discopop_optimizer.classes.system import system_store
+
+    path = tmp_path / "home" / "system.json"
+    monkeypatch.setattr(system_store, "user_path", lambda: str(path))
+    return path

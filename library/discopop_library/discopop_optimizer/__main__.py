@@ -8,6 +8,7 @@
 from argparse import ArgumentParser, BooleanOptionalAction
 from discopop_library.GlobalLogger.setup import setup_logger
 
+from discopop_library.discopop_optimizer.classes.system.system_store import USED_CONFIGURATION
 from discopop_library.discopop_optimizer.optimizer import run
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 
@@ -48,13 +49,15 @@ def parse_args() -> OptimizerArguments:
         help="Reduction microbenchmark results"
     )
     parser.add_argument(
-        "--system-configuration", type=str, default="optimizer/system_configuration.json",
-        help="System configuration file"
+        "--system-configuration", type=str, default=USED_CONFIGURATION,
+        help="System configuration file, created if it does not exist. By default, the system set up in the project "
+        "manager is used, for OMP_NUM_THREADS threads, and measured first if necessary: the one of the user, or the "
+        "one of the project if it has its own."
     )
     parser.add_argument("--calibrate", action=BooleanOptionalAction, default=None,
         help="Measure the start-up delays and the speedup of this machine (requires discopop-microbenchmark). By "
-        "default, only if the system configuration file does not exist. --calibrate also updates an existing file, "
-        "--no-calibrate uses the default values.")
+        "default, only if the system was not measured for the number of threads. --calibrate also updates existing "
+        "values, --no-calibrate uses the default values.")
     parser.add_argument("--profiling", action="store_true",
         help="Enable profiling.")
     parser.add_argument("--pin-function-calls-to-host", action="store_true", help="Force functions calls on the host "

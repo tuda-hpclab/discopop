@@ -26,16 +26,23 @@ Run the tool from inside the `.discopop` directory.
 
 ## Optional input
 - Overhead measurements of the target system obtained with the OpenMP microbenchmark suite ([OpenMP-Microbench](https://github.com/discopop-project/OpenMP-Microbench)), passed with `--doall-microbench-file` and `--reduction-microbench-file`. <!-- UNVERIFIED: the link was not checked -->
-- A system configuration file (`optimizer/system_configuration.json` by default). The optimizer creates one if the file does not exist, with values measured on this machine if possible (see [below](#calibration)). Only devices with `"enabled": true` (or without this property) are considered; the default file contains two GPUs as disabled examples. An existing file is only changed by `--calibrate`, or edited in the [GUI](GUI.md#autotuning) (**Set Up System…** in the settings of the prediction).
+- The system the optimizer assumes: the CPU and optional GPUs with their speedups, start-up delays and connections. It is set up in the [GUI](GUI.md#autotuning) (**Set Up System…** in the settings of the prediction) and stored
+
+    - for you, in `~/.discopop_config/systems/<host name>.json`, used by all projects on this computer, or
+    - for one project, in `.discopop/project/system.json`. This file also says which of the two the project uses, and holds the slowdown of the hotspot detection (`hotspot_slowdown`), which depends on the program.
+
+    Speedup and delays of the CPU are stored per number of threads, and measured before the first prediction for a number of threads (see [below](#calibration)). The optimizer writes the configuration it used to `optimizer/used_system_configuration.json`. Projects with files of older versions (`optimizer/system_configuration*.json`) use these as a system of their own; the files are not changed.
+
+    With `--system-configuration <file>`, the optimizer uses this file instead, and creates it if it does not exist. Only devices with `"enabled": true` (or without this property) are considered; two GPUs are included as disabled examples. If there is hotspot data, suggestions are selected for the CPU only.
   - `compute_init_delays[us]`: time to start a parallel loop (`doall`) and one with a reduction (`reduction`, the value of `doall` if missing). It decides which small loops are worth being parallelized, so it should fit the target system.
   - `hotspot_slowdown` (default: 20): how much longer a run with the instrumentation of the hotspot detection takes than a run of the optimized program. It relates the measured times to the start-up delays and does not have to be exact (measured: 43-50 for LULESH, 7-13 for miniFE).
 - [Hotspot detection](Hotspot_detection.md) results. Only the loops of hot functions (`YES`) and of the functions calling them are considered then, and `-o 1` selects the loops by their measured behavior (see below).
 
 ## Calibration
-When the optimizer creates the system configuration file, it measures the CPU of the machine with the package `discopop-microbenchmark` (about 2 seconds): the start-up delays of parallel loops (`compute_init_delays[us]`) and the `speedup` of a compute-bound loop, for `OMP_NUM_THREADS` threads or, if it is not set, all CPUs. The entry `calibration` of the file names the compiler and the number of threads.
+If there are no values for the number of threads yet, the optimizer measures the CPU of the machine with the package `discopop-microbenchmark` (about 2 seconds): the start-up delays of parallel loops (`compute_init_delays[us]`) and the `speedup` of a compute-bound loop, for `OMP_NUM_THREADS` threads or, if it is not set, all CPUs (of an own system of the project: its `threads`). The compiler of the measurement is stored with the values.
 
-- Without the package or a usable compiler, the default delays are used and a warning tells the reason. `--no-calibrate` skips the measurement.
-- `--calibrate` repeats the measurement for the `threads` in an existing file. It replaces `compute_init_delays[us]`, `speedup` and `processors` of the host and keeps everything else. If the measurement fails, the optimizer stops and the file is not changed.
+- Without the package or a usable compiler, the default delays are used and a warning tells the reason; they are not stored, so the next prediction tries it again. `--no-calibrate` skips the measurement.
+- `--calibrate` repeats the measurement and replaces the values for the number of threads (with `--system-configuration`: for the `threads` in the file), everything else is kept. If the measurement fails, the optimizer stops and nothing is changed. **Measure This Computer** in the GUI does the same.
 - The delays depend on the OpenMP runtime, so measure with the compiler of the parallelized program: `$CXX` (unless it is a wrapper of DiscoPoP), otherwise `clang++` or the newest `clang++-<N>`.
 - Run it on the machine which executes the parallelized program, e.g. a compute node instead of a login node, and without other programs, as they lower the speedup considerably.
 
@@ -70,8 +77,8 @@ discopop_patch_generator -a optimizer/patterns.json
 | `-s`, `--single-suggestions` | off | Generate individual suggestions for device mappings. |
 | `--doall-microbench-file` | none | Do-all microbenchmark results. |
 | `--reduction-microbench-file` | none | Reduction microbenchmark results. |
-| `--system-configuration` | `optimizer/system_configuration.json` | System configuration file. |
-| `--calibrate`, `--no-calibrate` | only for a new file | Measure the start-up delays and the speedup of this machine (see [below](#calibration)). |
+| `--system-configuration` | the system of the user or the project | System configuration file to use instead. |
+| `--calibrate`, `--no-calibrate` | only if not measured yet | Measure the start-up delays and the speedup of this machine (see [above](#calibration)). |
 | `--pin-function-calls-to-host` | off | Force function calls on the host; prevents offloading of entire functions. |
 | `--profiling` | off | Profile the optimizer (writes `optimizer_profile.txt`). |
 | `--plot-loops` | off | Also plot the performance models of the options of every loop over the iterations of the loop. |
