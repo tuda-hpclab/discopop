@@ -13,7 +13,11 @@ from pytestqt.qtbot import QtBot
 
 from discopop_library.discopop_optimizer.classes.system import system_store as store
 from discopop_library.ProjectManager.plots.overhead_chart import SPEEDUP
-from discopop_library.ProjectManager.qt_gui.measurement_review import MeasurementReview, measure_and_review
+from discopop_library.ProjectManager.qt_gui.measurement_review import (
+    FormulasWindow,
+    MeasurementReview,
+    measure_and_review,
+)
 from discopop_library.ProjectManager.services import computer_measurement as service
 from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
 from discopop_library.ProjectManager.services.test_computer_measurement import make_measurement
@@ -55,22 +59,32 @@ def test_the_offered_decisions(parent: QWidget, system: Optional[store.System], 
 
 
 def test_the_surfaces(parent: QWidget) -> None:
-    review = MeasurementReview(make_measurement(), None, parent)
-    axes = review.figure.axes
-    assert [text.get_text() for text in review.figure.texts] == ["Do-all: overhead", "Reduction: overhead"]
-    assert review.workload_label.text() == "256 ns" and "Do-all 0%" in review.deviation_label.text()
+    view = MeasurementReview(make_measurement(), None, parent).view
+    axes = view.figure.axes
+    assert [text.get_text() for text in view.figure.texts] == ["Do-all: overhead", "Reduction: overhead"]
+    assert view.workload_label.text() == "256 ns" and "Do-all 0%" in view.deviation_label.text()
 
     axes[0].view_init(50, 10)  # rotated by the user
-    review.workload_slider.setValue(2)
-    review.quantity_radios[SPEEDUP].click()
-    axes = review.figure.axes
-    assert (axes[0].elev, axes[0].azim) == (50, 10) and review.figure.texts[1].get_text() == "Reduction: speedup"
-    assert review.workload_label.text() == "4.1 µs"
+    view.workload_slider.setValue(2)
+    view.quantity_radios[SPEEDUP].click()
+    axes = view.figure.axes
+    assert (axes[0].elev, axes[0].azim) == (50, 10) and view.figure.texts[1].get_text() == "Reduction: speedup"
+    assert view.workload_label.text() == "4.1 µs"
 
 
 def test_a_disturbed_measurement_is_pointed_out(parent: QWidget) -> None:
-    review = MeasurementReview(make_measurement(noise=100.0), None, parent)
-    assert "consider measuring again" in review.deviation_label.text()
+    view = MeasurementReview(make_measurement(noise=100.0), None, parent).view
+    assert "consider measuring again" in view.deviation_label.text()
+
+
+def test_formulas_without_the_measured_values(parent: QWidget) -> None:
+    """Stored by an older version."""
+    loop_models = make_measurement().loop_models
+    assert loop_models is not None
+    view = FormulasWindow({key: value for key, value in loop_models.items() if key != "points"}, parent).view
+    view.workload_slider.setValue(5)
+    assert "were not stored" in view.deviation_label.text() and len(view.figure.axes) == 2
+    assert [text.get_text() for text in view.figure.legends[0].get_texts()] == ["formula"]
 
 
 @pytest.mark.parametrize("answer", ["accept", "decline", "close", "error", "no formulas", "cancel"])

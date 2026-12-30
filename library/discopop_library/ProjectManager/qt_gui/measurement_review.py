@@ -8,7 +8,7 @@
 """Measuring this computer: the user sees the formulas and the measured values, and accepts or declines them."""
 
 import traceback
-from typing import Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QButtonGroup, QDialog, QLabel, QRadioButton, QSlider, QVBoxLayout, QWidget
@@ -48,39 +48,23 @@ DECLINED = "The measured formulas were declined, the simple values are used."
 KEPT = "The previous values were kept."
 
 
-class MeasurementReview(QDialog):
-    """``decision`` is None if the window was closed without one."""
+class FormulasView(QWidget):
+    """The formulas as surfaces, together with the measured points."""
 
-    def __init__(
-        self, measurement: ComputerMeasurement, system: Optional[system_store.System], parent: QWidget
-    ) -> None:
-        """``system``: the one used so far."""
-        super().__init__(parent)
-        self.setWindowTitle(MEASURE)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.resize(1100, 780)
-        self.setMinimumSize(760, 560)
-        self.measurement = measurement
-        self.decision: Optional[Decision] = None
-        self.summary = "The measured formulas were neither accepted nor declined, nothing has changed."
-        threads = measurement.threads
-        is_entered = system is not None and system_store.is_entered(system, threads)
-        has_formulas = system is not None and bool(system.get(system_store.LOOP_MODELS, {}).get(system_store.MODELS))
-
+    def __init__(self, loop_models: Dict[str, Any]) -> None:
+        """``loop_models``: as in "parallel_loop_models" of a system, with at least one formula."""
+        super().__init__()
         explanation = QLabel(_EXPLANATION)
         explanation.setWordWrap(True)
-        self._models = measurement.models
-        deviations = {kind: service.get_deviation(m, measurement.points[kind]) for kind, m in self._models.items()}
-        self.deviation_label = QLabel(
-            f"<b>Typical deviation from the measured times</b> (loops of at least {service.RELEVANT_TIME} µs): "
-            + ", ".join(f"{_TITLES[kind]} {deviation:.0%}" for kind, deviation in deviations.items())
-        )
-        if max(deviations.values()) > _BAD_DEVIATION:
-            self.deviation_label.setText(self.deviation_label.text() + ". This is much, consider measuring again.")
-            widgets.set_label_color(self.deviation_label, widgets.STATUS_FAIL)
+        self._models = service.read_models(loop_models)
+        self._points = service.read_points(loop_models)
+        self.deviation_label = QLabel()
+        self.deviation_label.setWordWrap(True)
+        self._show_deviations()
 
         self.canvas_widget, self.figure, self.canvas, _toolbar = chart_embedding.create_canvas(toolbar=False)
-        self.workloads = sorted({point.workload for points in measurement.points.values() for point in points})
+        measured = {point.workload for points in self._points.values() for point in points}
+        self.workloads = sorted(measured or overhead_chart.WORKLOADS)
         self.workload_slider = QSlider(Qt.Orientation.Horizontal)
         self.workload_slider.setRange(0, len(self.workloads) - 1)
         self.workload_slider.setPageStep(1)
@@ -103,7 +87,74 @@ class MeasurementReview(QDialog):
             spacing=12,
         )
         controls.setStretch(4, 1)
+        layout = widgets.vbox(explanation, self.deviation_label, self.canvas_widget, controls, spacing=8)
+        layout.setStretch(2, 1)
+        self.setLayout(layout)
+        self._draw()
 
+    def _show_deviations(self) -> None:
+        if not any(self._points.values()):
+            self.deviation_label.setText(
+                "The measured values were not stored. Measure this computer again to see them."
+            )
+            return
+        deviations = {kind: service.get_deviation(m, self._points[kind]) for kind, m in self._models.items()}
+        text = f"<b>Typical deviation from the measured times</b> (loops of at least {service.RELEVANT_TIME} µs): "
+        text += ", ".join(f"{_TITLES[kind]} {deviation:.0%}" for kind, deviation in deviations.items())
+        if max(deviations.values()) > _BAD_DEVIATION:
+            text += ". This is much, consider measuring again."
+            widgets.set_label_color(self.deviation_label, widgets.STATUS_FAIL)
+        self.deviation_label.setText(text)
+
+    def _draw(self) -> None:
+        workload = self.workloads[self.workload_slider.value()]
+        time = workload * next(iter(self._models.values())).time_per_workload
+        self.workload_label.setText(format_time(time) if time >= 1 else f"{time * 1000:.3g} ns")
+        quantity = next(name for name, radio in self.quantity_radios.items() if radio.isChecked())
+        loops = [(_TITLES[kind], model, self._points[kind]) for kind, model in self._models.items()]
+        overhead_chart.render_models(self.figure, loops, workload, quantity)
+        chart_embedding.redraw(self.canvas)
+
+
+class FormulasWindow(QDialog):
+    """Shows the accepted formulas again. Non-modal, deleted when closed."""
+
+    def __init__(self, loop_models: Dict[str, Any], parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Formulas of This Computer")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowFlag(Qt.WindowType.Window)
+        self.resize(1100, 760)
+        self.setMinimumSize(760, 540)
+        self.view = FormulasView(loop_models)
+        self.close_button = widgets.create_button("Close", self._close)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.view, 1)
+        layout.addLayout(widgets.hbox(None, self.close_button))
+
+    def _close(self) -> None:
+        self.close()
+
+
+class MeasurementReview(QDialog):
+    """``decision`` is None if the window was closed without one."""
+
+    def __init__(
+        self, measurement: ComputerMeasurement, system: Optional[system_store.System], parent: QWidget
+    ) -> None:
+        """``system``: the one used so far."""
+        super().__init__(parent)
+        self.setWindowTitle(MEASURE)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.resize(1100, 780)
+        self.setMinimumSize(760, 560)
+        self.decision: Optional[Decision] = None
+        self.summary = "The measured formulas were neither accepted nor declined, nothing has changed."
+        threads = measurement.threads
+        is_entered = system is not None and system_store.is_entered(system, threads)
+        has_formulas = system is not None and bool(system.get(system_store.LOOP_MODELS, {}).get(system_store.MODELS))
+
+        self.view = FormulasView(measurement.loop_models or {})
         delays = measurement.values[system_store.DELAYS]
         text = (
             f"The simple values were measured for {threads} threads only: speedup "
@@ -128,22 +179,9 @@ class MeasurementReview(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setSpacing(widgets.CARD_SPACING)
-        layout.addWidget(explanation)
-        layout.addWidget(self.deviation_label)
-        layout.addWidget(self.canvas_widget, 1)
-        layout.addLayout(controls)
+        layout.addWidget(self.view, 1)
         layout.addWidget(self.values_label)
         layout.addLayout(widgets.hbox(None, self.decline_button, self.keep_button, self.accept_button))
-        self._draw()
-
-    def _draw(self) -> None:
-        workload = self.workloads[self.workload_slider.value()]
-        time = workload * next(iter(self._models.values())).time_per_workload
-        self.workload_label.setText(format_time(time) if time >= 1 else f"{time * 1000:.3g} ns")
-        quantity = next(name for name, radio in self.quantity_radios.items() if radio.isChecked())
-        loops = [(_TITLES[kind], model, self.measurement.points[kind]) for kind, model in self._models.items()]
-        overhead_chart.render_models(self.figure, loops, workload, quantity)
-        chart_embedding.redraw(self.canvas)
 
     def _decide(self, decision: Decision, summary: str) -> None:
         self.summary = summary

@@ -10,7 +10,7 @@
 import json
 import statistics
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import LoopPoint, ParallelLoopModel
@@ -27,14 +27,18 @@ class ComputerMeasurement:
     threads: int
     values: Dict[str, Any]  # the simple ones for the number of threads, as in "host_values" of a system
     loop_models: Optional[Dict[str, Any]] = None  # the formulas, as in "parallel_loop_models" of a system
-    points: Dict[str, List[LoopPoint]] = field(default_factory=dict)  # which the formulas were derived from
     problem: str = ""  # why there are no formulas
 
-    @property
-    def models(self) -> Dict[str, ParallelLoopModel]:
-        if self.loop_models is None:
-            return {}
-        return {k: ParallelLoopModel.from_json(model) for k, model in self.loop_models[system_store.MODELS].items()}
+
+def read_models(loop_models: Dict[str, Any]) -> Dict[str, ParallelLoopModel]:
+    """By the type of the loops. ``loop_models``: as in a system."""
+    return {kind: ParallelLoopModel.from_json(model) for kind, model in loop_models[system_store.MODELS].items()}
+
+
+def read_points(loop_models: Dict[str, Any]) -> Dict[str, List[LoopPoint]]:
+    """The measured values. Formulas stored by an older version have none."""
+    points = loop_models.get(system_store.POINTS, {})
+    return {kind: [LoopPoint.from_json(p) for p in points.get(kind, [])] for kind in loop_models[system_store.MODELS]}
 
 
 @dataclass(frozen=True)
@@ -84,14 +88,14 @@ def measure(threads: int, log: Callable[[str], object]) -> ComputerMeasurement:
     with _LOCK:
         values = calibration.get_host_values(calibration.measure(threads, log))
         try:
-            loop_models, points = calibration.measure_loop_models(log, log)
+            loop_models = calibration.measure_loop_models(log, log)
         except calibration.CalibrationFailure as failure:
             return ComputerMeasurement(threads, values, problem=str(failure))
-    measurement = ComputerMeasurement(threads, values, loop_models, points)
-    for kind, model in measurement.models.items():
+    points = read_points(loop_models)
+    for kind, model in read_models(loop_models).items():
         log(f"Formula for {kind} loops, typical deviation {get_deviation(model, points[kind]):.0%}:")
         log("  " + json.dumps(model.to_json()))
-    return measurement
+    return ComputerMeasurement(threads, values, loop_models)
 
 
 def get_deviation(model: ParallelLoopModel, points: List[LoopPoint]) -> float:

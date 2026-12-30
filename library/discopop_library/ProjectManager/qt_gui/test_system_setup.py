@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QLineEdit, QWidget
 from pytestqt.qtbot import QtBot
 
 from discopop_library.discopop_optimizer.classes.system import system_store as store
-from discopop_library.ProjectManager.qt_gui.measurement_review import ACCEPTED, MeasurementReview
+from discopop_library.ProjectManager.qt_gui.measurement_review import ACCEPTED, FormulasWindow, MeasurementReview
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.system_setup import SystemSetupDialog, open_system_setup
 from discopop_library.ProjectManager.services import computer_measurement
@@ -155,7 +155,7 @@ def test_this_computer_can_be_measured(
 
     monkeypatch.setattr(computer_measurement, "measure", measure)
     window = windows.open(threads=8)
-    assert window.origin_label.text().startswith("Not measured yet")
+    assert window.origin_label.text().startswith("Not measured yet") and window.show_formulas_button.isHidden()
     windows.busy = True
     window.measure_button.click()
     assert dialog_answers.titles("show_error") == ["Set Up System"] and calls == []
@@ -175,8 +175,15 @@ def test_this_computer_can_be_measured(
     window.findChildren(MeasurementReview)[0].accept_button.click()
     qtbot.waitUntil(window.measure_button.isEnabled)
     assert "uses the measured formulas" in window.formulas_label.text()
+    window.show_formulas_button.click()
+    [formulas] = window.findChildren(FormulasWindow)
+    assert formulas.isVisible() and not formulas.isModal() and "Do-all 0%" in formulas.view.deviation_label.text()
+    formulas.close_button.click()
     window.save_button.click()
     assert set(store.resolve(windows.dot_dp, 8)["devices"][0]["parallel_loop_models"]) == {"do_all", "reduction"}
+    again = windows.open()  # they can be checked later
+    assert not again.show_formulas_button.isHidden()
+    again.close()
     enter(window.edits[SPEEDUP], "6")
     assert "uses the values above" in window.formulas_label.text()
     enter(window.edits[SPEEDUP], "7")

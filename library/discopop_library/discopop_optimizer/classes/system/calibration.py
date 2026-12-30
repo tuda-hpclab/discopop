@@ -93,7 +93,7 @@ def _prepare_stored_system(path: str, calibrate: Optional[bool]) -> None:
             warnings.warn(f"The default start-up delays are used, as this machine could not be measured: {failure}")
     if needs_models or (calibrate and _get_cpu_count() >= _MIN_CPUS):
         try:
-            system_store.store_loop_models(dot_dp, measure_loop_models()[0])
+            system_store.store_loop_models(dot_dp, measure_loop_models())
         except CalibrationFailure as failure:
             warnings.warn(f"The measured speedup and delays are used, as there are no formulas: {failure}")
     scope = system_store.load_project_settings(dot_dp).scope
@@ -165,13 +165,10 @@ def measure(threads: int, log: Log = _print) -> Dict[str, Any]:
     return {"delays": delays, "speedup": round(result.speedup, 2), "compiler": result.compiler}
 
 
-def measure_loop_models(
-    log: Log = _print, details: Log = lambda _line: None
-) -> Tuple[Dict[str, Any], Dict[str, List[LoopPoint]]]:
+def measure_loop_models(log: Log = _print, details: Log = lambda _line: None) -> Dict[str, Any]:
     """The formulas for the overhead of parallel loops with up to as many threads as there are CPUs, as they are stored
-    in a system, and the medians of the measured values by the type of the loops.
-    ``details`` gets what is only needed to find the cause of a problem: the measured values and the output of Extra-P.
-    Raises CalibrationFailure."""
+    in a system. ``details`` gets what is only needed to find the cause of a problem: the measured values and the output
+    of Extra-P. Raises CalibrationFailure."""
     try:
         import discopop_microbenchmark as microbench
     except ImportError as error:
@@ -202,8 +199,15 @@ def measure_loop_models(
     if result.returncode != 0:
         raise CalibrationFailure("Extra-P found no formulas: " + result.stderr.strip()[-500:])
     models = json.loads(result.stdout.splitlines()[-1])
-    points = {kind: _get_points(measurements["measurements"][name]) for kind, name in _TESTS.items()}
-    return {system_store.COMPILER: measurements["compiler"], system_store.MODELS: models}, points
+    points = {
+        kind: [point.to_json() for point in _get_points(measurements["measurements"][name])]
+        for kind, name in _TESTS.items()
+    }
+    return {
+        system_store.COMPILER: measurements["compiler"],
+        system_store.MODELS: models,
+        system_store.POINTS: points,
+    }
 
 
 def _describe_points(points: List[LoopPoint]) -> List[str]:
@@ -220,6 +224,8 @@ def _describe_points(points: List[LoopPoint]) -> List[str]:
 
 
 def _get_points(metrics: Dict[str, Any]) -> List[LoopPoint]:
+    """With the medians of the repeated measurements."""
+
     def get(metric: str) -> Dict[Tuple[int, int, int], float]:
         return {
             (int(threads), int(workload), int(iterations)): statistics.median(entry["values"])

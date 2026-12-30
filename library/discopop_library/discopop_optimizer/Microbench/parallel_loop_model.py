@@ -41,6 +41,14 @@ class LoopPoint:
     sequential: float
     overhead: float
 
+    def to_json(self) -> List[float]:
+        return [self.threads, self.workload, self.iterations, round(self.sequential, 3), round(self.overhead, 3)]
+
+    @classmethod
+    def from_json(cls, data: List[float]) -> "LoopPoint":
+        threads, workload, iterations, sequential, overhead = data
+        return cls(int(threads), int(workload), int(iterations), float(sequential), float(overhead))
+
 
 @dataclass(frozen=True)
 class ParallelLoopModel:

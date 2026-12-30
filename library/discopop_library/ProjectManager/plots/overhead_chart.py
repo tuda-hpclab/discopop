@@ -26,6 +26,9 @@ _TICK_COLOR = "#5f6368"
 _VIEW = (22, -130)
 # us; the noise of the measurements can exceed a small overhead, which has no place on a logarithmic axis
 _MIN_OVERHEAD = 1.0
+# shown for formulas without measured points
+_ITERATIONS = (8, 32, 128, 512, 2048, 8192)
+WORKLOADS = (2, 8, 32, 128, 512, 2048)
 
 
 def render_models(
@@ -47,7 +50,7 @@ def render_models(
             first = ax
         else:
             ax.shareview(first)
-        _render(ax, model, [point for point in points if point.workload == workload], quantity)
+        _render(ax, model, [point for point in points if point.workload == workload], workload, quantity)
         # above the plot: the title of 3D axes is inside of them
         figure.text(
             (index + 0.5) / len(loops),
@@ -65,18 +68,16 @@ def render_models(
         )
 
 
-def _render(ax: Any, model: ParallelLoopModel, points: Sequence[LoopPoint], quantity: str) -> None:
+def _render(ax: Any, model: ParallelLoopModel, points: Sequence[LoopPoint], workload: int, quantity: str) -> None:
     ax.set_facecolor((0, 0, 0, 0))
     ax.set_box_aspect((1, 1, 0.8), zoom=1.12)
-    if not points:
-        return
-    counts = sorted({point.iterations for point in points})
+    counts = sorted({point.iterations for point in points}) or list(_ITERATIONS)
     threads, exponents = np.meshgrid(
-        np.arange(min(p.threads for p in points), model.max_threads + 1),
+        np.arange(min((p.threads for p in points), default=2), model.max_threads + 1),
         np.linspace(*np.log2([counts[0], counts[-1]]), 25),
     )
     iterations = 2.0**exponents
-    time = points[0].workload * model.time_per_workload
+    time = workload * model.time_per_workload
 
     def convert(overhead: Any, sequential: Any, used: Any) -> Any:
         if quantity == OVERHEAD:
@@ -94,20 +95,23 @@ def _render(ax: Any, model: ParallelLoopModel, points: Sequence[LoopPoint], quan
         edgecolor=SURFACE_COLOR,
         label="formula",
     )
-    x = np.array([point.threads for point in points])
-    y = np.log2([point.iterations for point in points])
-    measured = convert(
-        np.array([point.overhead for point in points]), np.array([point.sequential for point in points]), x
-    )
-    expected = convert(model.get_overhead(x, time, 2.0**y), time * 2.0**y, x)
-    ax.scatter(x, y, measured, color=POINT_COLOR, s=16, depthshade=False, label="measured")
-    for position in zip(x, y, measured, expected):
-        ax.plot([position[0]] * 2, [position[1]] * 2, position[2:], color=POINT_COLOR, linewidth=0.9)
+    values = surface.ravel().tolist()
+    if points:
+        x = np.array([point.threads for point in points])
+        y = np.log2([point.iterations for point in points])
+        measured = convert(
+            np.array([point.overhead for point in points]), np.array([point.sequential for point in points]), x
+        )
+        expected = convert(model.get_overhead(x, time, 2.0**y), time * 2.0**y, x)
+        ax.scatter(x, y, measured, color=POINT_COLOR, s=16, depthshade=False, label="measured")
+        for position in zip(x, y, measured, expected):
+            ax.plot([position[0]] * 2, [position[1]] * 2, position[2:], color=POINT_COLOR, linewidth=0.9)
+        values += measured.tolist()
 
-    ax.set_xticks(sorted(set(x.tolist())))
+    ax.set_xticks(sorted({point.threads for point in points}) or list(range(2, model.max_threads + 1)))
     ax.set_yticks(np.log2(counts), [f"{count:,}" for count in counts])
     if quantity == OVERHEAD:
-        lowest, highest = (float(f(measured.tolist() + surface.ravel().tolist())) for f in (min, max))
+        lowest, highest = (float(f(values)) for f in (min, max))
         ticks: List[int] = list(range(int(np.floor(lowest)), int(np.ceil(highest)) + 1))
         ax.set_zticks(ticks, [format_time(10.0**tick) for tick in ticks])
     else:

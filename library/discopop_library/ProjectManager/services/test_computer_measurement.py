@@ -6,7 +6,7 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Optional, Tuple
 
 import pytest
 
@@ -29,7 +29,9 @@ def make_measurement(threads: int = 4, noise: float = 1.0) -> ComputerMeasuremen
     values = {"speedup": 3.6, "compute_init_delays[us]": {"doall": 9.0, "reduction": 8.0}, "compiler": "clang++-19"}
     models = {kind: _MODEL.to_json() for kind in ("do_all", "reduction")}
     return ComputerMeasurement(
-        threads, values, {"compiler": "clang++-19", "models": models}, {kind: points for kind in models}
+        threads,
+        values,
+        {"compiler": "clang++-19", "models": models, "points": {k: [p.to_json() for p in points] for k in models}},
     )
 
 
@@ -87,12 +89,13 @@ def test_the_simple_values_remain_without_formulas(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(calibration, "measure", lambda _threads, _log: measured)
     monkeypatch.setattr(calibration, "measure_loop_models", fail)
     result = service.measure(4, print)
-    assert result.values["speedup"] == 3.0 and result.models == {} and result.problem == "too few CPUs"
+    assert result.values["speedup"] == 3.0 and result.loop_models is None and result.problem == "too few CPUs"
 
 
 def test_the_deviation() -> None:
     def deviation(noise: float) -> float:
-        points: List[LoopPoint] = make_measurement(noise=noise).points["do_all"]
-        return service.get_deviation(_MODEL, points)
+        loop_models = make_measurement(noise=noise).loop_models
+        assert loop_models is not None and service.read_models(loop_models)["do_all"] == _MODEL
+        return service.get_deviation(_MODEL, service.read_points(loop_models)["do_all"])
 
     assert deviation(1.0) == 0 < deviation(1.2) < deviation(3.0)

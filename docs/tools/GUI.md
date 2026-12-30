@@ -280,6 +280,7 @@ The measurement of the selection and the search share these settings:
 The first prediction starts with a measurement of how parallel loops scale on this computer (about 10 seconds, once for all projects; other programs should not run meanwhile). **Measure This Computer** in **Explore Cost Functions…** and **Set Up System…** repeats it. A window then shows the result before it is used: for do-all loops and reductions, the overhead over the threads and the iterations, as a surface (the [formula](Optimizer.md#formulas-of-the-microbenchmarks)) and points (the measured values). The plots can be rotated with the mouse, a slider changes the time per iteration, and *Speedup* shows the resulting speedup instead.
 
 - **Accept** uses the formulas, also instead of values entered by hand.
+  The plots can be opened again later with **Show Formulas…** in **Set Up System…**.
 - **Decline, Use Simple Values** uses the speedup and the start-up delays of the measurement. The formulas are not measured again by themselves.
 - **Keep Previous Formulas** or **Keep Entered Values** changes nothing. It is offered if there are any.
 

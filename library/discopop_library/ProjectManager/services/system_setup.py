@@ -146,6 +146,12 @@ class SystemDraft:
             self.system[store.LOOP_MODELS] = decision.loop_models
 
     @property
+    def loop_models(self) -> Optional[Dict[str, Any]]:
+        """The accepted formulas, as in ``parallel_loop_models``. Values entered by hand can take precedence."""
+        loop_models: Dict[str, Any] = self.system.get(store.LOOP_MODELS, {})
+        return loop_models if loop_models.get(store.MODELS) else None
+
+    @property
     def has_loop_models(self) -> bool:
         """Whether the prediction uses the formulas instead of the values of the host."""
         return bool(store.get_loop_models(self.system, self.threads))

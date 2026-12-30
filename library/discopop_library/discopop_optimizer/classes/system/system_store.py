@@ -19,7 +19,9 @@ the measurement, None if the values were entered by hand. A number of threads wi
 
 ``parallel_loop_models`` holds the formulas for the overhead of parallel loops
 (``Microbench/parallel_loop_model.py``), which are valid for all numbers of threads up to the one of the measurement:
-``{"compiler": "clang++-19", "models": {"do_all": {...}, "reduction": {...}}}``. They are preferred to the values above
+``{"compiler": "clang++-19", "models": {"do_all": {...}, "reduction": {...}}, "points": {"do_all": [...], ...}}``. The
+points are the measured values the formulas were derived from, to show them again. Without models, the formulas were
+declined. They are preferred to the values above
 unless these were entered by hand.
 
 :func:`resolve` puts these together to the configuration the optimizer reads. Imported by the GUI as well: no heavy
@@ -35,7 +37,7 @@ import socket
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
-from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import ParallelLoopModel
+from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import LoopPoint, ParallelLoopModel
 from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system.system_utils import (
     DEFAULT_HOTSPOT_SLOWDOWN,
@@ -55,6 +57,7 @@ DELAYS = "compute_init_delays[us]"
 COMPILER = "compiler"
 LOOP_MODELS = "parallel_loop_models"
 MODELS = "models"
+POINTS = "points"
 
 System = Dict[str, Any]
 
@@ -263,6 +266,9 @@ def _check(system: Any, path: str) -> System:
             int(threads), float(values[SPEEDUP]), float(values[DELAYS]["doall"])
         for model in system.get(LOOP_MODELS, {}).get(MODELS, {}).values():
             ParallelLoopModel.from_json(model)
+        for points in system.get(LOOP_MODELS, {}).get(POINTS, {}).values():
+            for point in points:
+                LoopPoint.from_json(point)
         ids = [device["device_id"] for device in system["devices"]]
         if len(set(ids)) != len(ids):
             raise ValueError("several devices have the same ID")

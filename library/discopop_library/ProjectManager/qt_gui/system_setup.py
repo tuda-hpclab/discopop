@@ -21,6 +21,7 @@ from discopop_library.ProjectManager.qt_gui.measurement_review import (
     MEASURE,
     MEASURE_TIP,
     MEASURING,
+    FormulasWindow,
     measure_and_review,
 )
 from discopop_library.ProjectManager.qt_gui.system_diagram import SystemDiagram
@@ -115,7 +116,12 @@ class SystemSetupDialog(QDialog):
         self._add_fields(self.host_card, HOST_FIELDS)
         self.host_card.add_widget(self.origin_label)
         self.host_card.add_widget(self.formulas_label)
-        self.host_card.add_widget(widgets.hbox(self.measure_button, None))
+        self.show_formulas_button = widgets.create_button(
+            "Show Formulas…",
+            self._show_formulas,
+            tooltip="Shows the accepted formulas and the measured values as plots",
+        )
+        self.host_card.add_widget(widgets.hbox(self.measure_button, self.show_formulas_button, None))
 
         self.enabled_check = QCheckBox("Use this device")
         self.enabled_check.clicked.connect(self._set_enabled)
@@ -170,6 +176,7 @@ class SystemSetupDialog(QDialog):
         for button in (
             self.add_button,
             self.measure_button,
+            self.show_formulas_button,
             self.duplicate_button,
             self.remove_button,
             self.close_button,
@@ -229,6 +236,7 @@ class SystemSetupDialog(QDialog):
         self.error_label.setText("\n".join(errors))
         self.error_label.setVisible(bool(errors))
         self.save_button.setEnabled(not errors and self.setup.is_modified and not self._measuring)
+        self.show_formulas_button.setVisible(draft.loop_models is not None)
         self.measure_button.setEnabled(not self._measuring)
         self.measure_button.setText(MEASURING if self._measuring else MEASURE)
 
@@ -260,6 +268,11 @@ class SystemSetupDialog(QDialog):
     def _remove(self) -> None:
         self.setup.draft.remove(self.device)
         self.select(self.setup.draft.host_id)
+
+    def _show_formulas(self) -> None:
+        loop_models = self.setup.draft.loop_models
+        if loop_models is not None:
+            FormulasWindow(loop_models, self).show()
 
     def _start_measurement(self) -> None:
         if self._is_busy():
