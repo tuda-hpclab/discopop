@@ -54,7 +54,7 @@ NOT_PREDICTED = "Not run yet: the optimizer predicts the most beneficial loops f
 NOT_MEASURED = "Not run yet: compares the run time of the selection with the sequential program."
 WAITING = "The solution is shown here as soon as the loops are selected."
 NO_CHART = "Predict a selection to see which loops pay off."
-OUTDATED = "Out of date: the suggestions, the hotspot data or the sources changed since."
+OUTDATED = "Out of date: the suggestions, the hotspot data, the sources or the system setup changed since."
 NOTHING_SELECTED = "The optimizer expects none of the rated loops to pay off."
 
 BEST = "★ best"

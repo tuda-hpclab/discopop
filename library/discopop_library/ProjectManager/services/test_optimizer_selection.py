@@ -76,6 +76,22 @@ def test_a_change_of_the_input_makes_the_selection_outdated(tmp_path: Path) -> N
     assert service.is_outdated(dot_dp)
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_a_change_of_the_used_system_makes_the_selection_outdated(tmp_path: Path, named: bool) -> None:
+    """Predictions of older versions do not name the file they used."""
+    system = tmp_path / "optimizer" / "system_configuration.json"
+    selection = tmp_path / "optimizer" / "selection.json"
+    system.parent.mkdir()
+    system.write_text("{}")
+    used = {"system_configuration": "optimizer/system_configuration.json"} if named else {}
+    selection.write_text(json.dumps({"loops": [], **used}))
+    os.utime(system, (100, 100))
+    os.utime(selection, (200, 200))
+    assert not service.is_outdated(str(tmp_path))
+    os.utime(system, (300, 300))
+    assert service.is_outdated(str(tmp_path)) == named
+
+
 @pytest.mark.parametrize("previous", [None, {"speedup": 2.0}])
 def test_measuring_a_selection_keeps_the_results_of_the_search(
     tmp_path: Path, previous: "dict[str, object] | None"

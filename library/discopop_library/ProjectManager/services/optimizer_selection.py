@@ -179,13 +179,27 @@ def read_selection(dot_dp: str) -> Optional[Selection]:
     )
 
 
+def _used_system_configuration(dot_dp: str) -> Optional[str]:
+    """None for predictions of older versions, which do not name it."""
+    try:
+        with open(_selection_path(dot_dp), "r") as f:
+            return os.path.join(dot_dp, json.load(f)["system_configuration"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def is_outdated(dot_dp: str) -> bool:
-    """Whether the suggestions, the hotspot data or the applied suggestions changed after the last prediction."""
+    """Whether the suggestions, the hotspot data, the applied suggestions or the used system configuration changed
+    after the last prediction."""
     try:
         predicted_at = os.path.getmtime(_selection_path(dot_dp))
     except OSError:
         return False
-    for path in (os.path.join(dot_dp, "explorer", "patterns.json"), hotspots_json_path(dot_dp)):
+    inputs = [os.path.join(dot_dp, "explorer", "patterns.json"), hotspots_json_path(dot_dp)]
+    system = _used_system_configuration(dot_dp)
+    if system is not None:
+        inputs.append(system)
+    for path in inputs:
         if os.path.exists(path) and os.path.getmtime(path) > predicted_at:
             return True
     return changed_after(dot_dp, predicted_at)

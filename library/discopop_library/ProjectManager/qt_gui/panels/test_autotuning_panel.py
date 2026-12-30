@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from pytestqt.qtbot import QtBot
 
 from discopop_library.Cluster.settings import Cluster, save_cluster
+from discopop_library.discopop_optimizer.classes.system.system_utils import generate_default_system_configuration
 from discopop_library.EmpiricalAutotuning.slurm import SlurmStatus
 from discopop_library.ProjectManager.plots.hotspot_data import sidecar_path
 from discopop_library.ProjectManager.qt_gui import widgets
@@ -31,6 +32,7 @@ from discopop_library.ProjectManager.qt_gui.help_dialogs import HelpDialog
 from discopop_library.ProjectManager.qt_gui.optimizer_section import PREDICTION, SEARCH
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
 from discopop_library.ProjectManager.qt_gui.suggestion_table import COLUMNS
+from discopop_library.ProjectManager.qt_gui.system_setup import SystemSetupDialog
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services import cluster_access
@@ -1270,3 +1272,64 @@ def test_a_measurement_that_could_not_run_keeps_the_selection(fixture: Fixture, 
     assert section.measure_button.isEnabled() and section.selection is not None and section.measurements == []
     # more measurements would fail as well
     assert section.run_button.objectName() != widgets.VARIANT_PRIMARY
+
+
+def write_system(fixture: Fixture, name: str, threads: int) -> Path:
+    path = fixture.dot_dp / "optimizer" / name
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    generate_default_system_configuration(str(path))
+    document = json.loads(path.read_text())
+    document["devices"][0]["threads"] = threads
+    path.write_text(json.dumps(document))
+    return path
+
+
+def test_the_system_is_set_up_once_the_prediction_created_it(fixture: Fixture, qtbot: QtBot) -> None:
+    add_hotspots(fixture, "tiny")
+    panel = fixture.panel
+    panel.threads.setCurrentText("4")
+    assert not panel.system_button.isEnabled() and "first prediction" in panel.system_button.toolTip()
+
+    path = fixture.dot_dp / "optimizer" / "system_configuration.json"
+    content = json.dumps({"host_device": 0, "devices": [{"device_id": 0, "threads": 4}]})
+    code = f"import os; os.makedirs('optimizer', exist_ok=True); open({str(path)!r}, 'w').write({content!r})"
+    with mock.patch.object(autotuning_panel, "optimizer_command", lambda _system: program(code)):
+        panel.find_selection()
+        qtbot.waitUntil(lambda: not panel.running, timeout=20000)
+    assert panel.system_button.isEnabled()
+    # another number of threads has a file of its own
+    panel.threads.setCurrentText("8")
+    assert not panel.system_button.isEnabled()
+    write_system(fixture, "system_configuration_8_threads.json", 8)
+    panel.threads.setCurrentText("4")
+    panel.threads.setCurrentText("8")
+    panel.system_button.click()
+    [window] = panel.findChildren(SystemSetupDialog)
+    assert window.setup.threads == 8
+    panel.system_button.click()
+    assert panel.findChildren(SystemSetupDialog) == [window]
+
+
+def test_saving_the_system_makes_the_selection_outdated(fixture: Fixture, qtbot: QtBot) -> None:
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+    panel, section = fixture.panel, fixture.panel.optimizer_section
+    panel.threads.setCurrentText("4")
+    system = write_system(fixture, "system_configuration.json", 4)
+    find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
+    selection = fixture.dot_dp / "optimizer" / "selection.json"
+    stored = json.loads(selection.read_text())
+    stored["system_configuration"] = "optimizer/system_configuration.json"
+    selection.write_text(json.dumps(stored))
+    earlier = selection.stat().st_mtime - 100
+    os.utime(system, (earlier, earlier))
+    panel.project_state.publish(PatternsChanged())
+    assert "Out of date" not in section.predict_label.text()
+
+    panel.system_button.click()
+    [window] = panel.findChildren(SystemSetupDialog)
+    window.edits["hotspot_slowdown"].setText("30")
+    os.utime(selection, (earlier + 1, earlier + 1))  # predicted before the save
+    window.save_button.click()
+    assert "Out of date" in section.predict_label.text() and not section.apply_button.isEnabled()

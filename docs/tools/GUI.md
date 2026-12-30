@@ -245,7 +245,9 @@ The stage finds a fast combination of suggestions for the selected configuration
 - **Measure Speedup** runs the sequential program and the program with exactly this selection, at least three times each. *Also measure the other inputs with hotspot data* repeats this for the other configurations measured in the *Hotspots* stage. Only the run times are compared: `validate.sh` is not run (the *Execute* stage does that), and the results and charts of an earlier search are kept.
 - **Apply** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not measured or is not faster, and is not available if the program with the selection fails.
 
-A change of the sources, the suggestions or the hotspot data afterwards marks the selection as out of date.
+A change of the sources, the suggestions, the hotspot data or the system setup afterwards marks the selection as out of date.
+
+**Set Up System…** (in the settings, card *Measurement*) opens a window with the computer the prediction assumes. It shows the CPU and the GPUs of the [system configuration file](Optimizer.md#optional-input); only the CPU is used at the moment. Selecting the CPU shows its speedup, the start-up delays of a do-all and of a reduction, and the slowdown of the hotspot instrumentation (`hotspot_slowdown`), which can be changed and saved. The window says whether the values were measured; changing the speedup or a delay by hand removes that mark. The number of threads follows the `Threads` setting, and every other number has a file of its own. The button is available once the first prediction has measured this computer and created the file.
 
 **2 Autotuning**
 

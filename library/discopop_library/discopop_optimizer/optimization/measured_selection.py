@@ -258,7 +258,12 @@ def _describe(
         }
         for candidate in sorted(candidates, key=lambda c: (-c.total, c.option))
     ]
-    return {"loops": loops, "not_considered": list(dict.fromkeys(unrated))}
+    return {
+        "loops": loops,
+        "not_considered": list(dict.fromkeys(unrated)),
+        # the GUI marks the prediction as out of date if this file changes
+        "system_configuration": evaluator.arguments.system_configuration_path,
+    }
 
 
 def _print_savings(

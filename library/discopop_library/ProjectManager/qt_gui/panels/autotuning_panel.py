@@ -62,6 +62,7 @@ from discopop_library.ProjectManager.qt_gui.optimizer_section import (
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_browser import open_suggestion_browser
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
+from discopop_library.ProjectManager.qt_gui.system_setup import SystemSetupDialog, open_system_setup
 from discopop_library.ProjectManager.services import cluster_access, optimizer_selection
 from discopop_library.ProjectManager.services.autotuner_results import (
     PreviousResults,
@@ -173,6 +174,9 @@ WAITING_PLOT_TEXT = "Waiting for the first measurement…"
 # above this many ids the header chip names their number; the ids are behind its "Details"
 _MAX_CHIP_IDS = 6
 
+SYSTEM_TOOLTIP = "The values of this computer the prediction assumes."
+NO_SYSTEM_TOOLTIP = "The first prediction measures this computer and creates the description of the system."
+
 RESUME = "Resume"
 DISCARD_AND_START = "Discard and Start New"
 RESUME_LATER = "Resume Later"
@@ -240,6 +244,7 @@ class AutotuningPanel(Panel):
         # the window closes, and the search is to be resumed later
         self._leave = False
         self._unfinished: Optional[UnfinishedSearch] = None
+        self._system_window: Optional[SystemSetupDialog] = None
         self._job: Optional[JobRunner] = None
         self._reported_not_applied = 0
         self.progress_model = ProgressModel()
@@ -339,6 +344,8 @@ class AutotuningPanel(Panel):
             "Runs per candidate; the median decides its rank. Above 1 multiplies the tuning time. A predicted "
             f"selection is measured with at least {optimizer_selection.MIN_REPETITIONS} runs.",
         )
+        self.system_button = widgets.create_button("Set Up System…", self._open_system_setup)
+        measurement.add_row("System:", self.system_button, "Speedup and start-up delays, used by the prediction.")
         layout.addWidget(self.execution_section)
         layout.addWidget(measurement)
 
@@ -359,6 +366,28 @@ class AutotuningPanel(Panel):
             f"Measured on {place}, {count}, {runs} runs per program; the output is not checked"
         )
         self.optimizer_section.run_label.setVisible(not self.splitter.settings_visible())  # they say the same
+        self._update_system_button()
+
+    def _prediction_threads(self) -> int:
+        """Predicted for the threads of the measurement; the nodes of a cluster are not known here."""
+        return optimizer_selection.get_local_threads(
+            "auto" if self.execution_section.selected else self.threads.value()
+        )
+
+    def _system_configuration_path(self) -> str:
+        dot_dp = self.arguments.dot_dp
+        return os.path.join(dot_dp, optimizer_selection.get_system_configuration(dot_dp, self._prediction_threads()))
+
+    def _update_system_button(self) -> None:
+        # never created here: the optimizer does not measure an existing file again
+        exists = os.path.exists(self._system_configuration_path())
+        self.system_button.setEnabled(exists)
+        self.system_button.setToolTip(SYSTEM_TOOLTIP if exists else NO_SYSTEM_TOOLTIP)
+
+    def _open_system_setup(self) -> None:
+        self._system_window = open_system_setup(
+            self, self._system_configuration_path(), self._refresh_suggestions_display, self._system_window
+        )
 
     def _build_settings(self) -> QWidget:
         self.hotspot_type_checks: Dict[str, QCheckBox] = {}
@@ -653,6 +682,7 @@ class AutotuningPanel(Panel):
             button.setEnabled(missing is None and not self.running and not self._preparing)
             button.setToolTip("" if missing is None else PREREQUISITE_TEXTS[missing][0])
         self._tabs.set_tab_enabled(TAB_AUTOTUNING, True, "")
+        self._update_system_button()
 
     def _refresh_suggestions_display(self) -> None:
         """Re-read the suggestions and the autotuner's results into the selectors and the overview."""
@@ -979,9 +1009,8 @@ class AutotuningPanel(Panel):
             return
         self._predicting = True
         self.optimizer_section.start_waiting()
-        # predicted for the threads of the measurement; the nodes of a cluster are not known here
         remote = self.execution_section.selected
-        threads = optimizer_selection.get_local_threads("auto" if remote else self.threads.value())
+        threads = self._prediction_threads()
         command = optimizer_command(optimizer_selection.get_system_configuration(dot_dp, threads))
         env = {**os.environ, "OMP_NUM_THREADS": str(threads)}
         self._begin(self.find_button, "Predicting the best selection...", "Predicting…")
@@ -996,6 +1025,7 @@ class AutotuningPanel(Panel):
         self._predicting = False
         self.optimizer_section.end_waiting()
         self._end_run(self.find_button)
+        self._update_system_button()  # the first prediction creates the file
         if cancelled:
             self.status.set("Stopped", widgets.STATUS_IDLE, reset_ms=3000)
         elif returncode != 0 or self.optimizer_section.selection is None:

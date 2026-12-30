@@ -146,6 +146,7 @@ def test_the_rated_loops_are_written_to_a_file(explored_program: Path, optimize:
     experiment = optimize(explored_program, optimization_level=1)
 
     selection = json.loads((explored_program / "optimizer" / "selection.json").read_text())
+    assert selection["system_configuration"] == "optimizer/system_configuration.json"
     loops = {(loop["loop"], loop["selected"], *loop["excluded_by"]) for loop in selection["loops"]}
     assert ("code.cpp:6 do_all", True) in loops and ("code.cpp:19 do_all", True) in loops
     assert ("code.cpp:7 do_all", False, "code.cpp:6 do_all") in loops
