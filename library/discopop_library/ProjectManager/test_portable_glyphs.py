@@ -26,11 +26,11 @@ _ROOT = Path(__file__).parent
 _DIRECTORIES = ["gui", "qt_gui", "services", "plots"]
 
 _ALLOWED = set(
-    "×"  # U+00D7
-    "—“”•…"  # U+2014, U+201C, U+201D, U+2022, U+2026
-    "→∞⋯"  # U+2192, U+221E, U+22EF
+    "±µ·×"  # U+00B1, U+00B5, U+00B7, U+00D7
+    "–—“”•…"  # U+2013, U+2014, U+201C, U+201D, U+2022, U+2026
+    "←→∞⋯"  # U+2190, U+2192, U+221E, U+22EF
     "■▶▸▼▾◂○●◐"  # U+25A0, U+25B6, U+25B8, U+25BC, U+25BE, U+25C2, U+25CB, U+25CF, U+25D0
-    "⚠✓✕✗⟳"  # U+26A0, U+2713, U+2715, U+2717, U+27F3
+    "★⚠✓✕✗⟳"  # U+2605, U+26A0, U+2713, U+2715, U+2717, U+27F3
 )
 
 _STRING_TOKENS = {tokenize.STRING} | (

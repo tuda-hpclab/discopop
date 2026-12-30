@@ -9,28 +9,29 @@
 import copy
 import logging
 from multiprocessing import Pool  # noqa: F401  used by the commented-out code
-from typing import List, Set, Tuple, cast
+from typing import List, Set, cast
 from sympy import Integer, Symbol  # type: ignore
 
 import networkx as nx  # type: ignore
 
 import tqdm  # type: ignore  # noqa: F401  used by the commented-out code
-from discopop_library.discopop_optimizer.classes.nodes.ContextNode import ContextNode  # type: ignore
 from discopop_library.result_classes.OptimizerOutputPattern import OptimizerOutputPattern  # type: ignore
 from discopop_explorer.pattern_detectors.do_all_detector import DoAllInfo  # type: ignore
+from discopop_explorer.pattern_detectors.loop_collapse_analysis import get_cleanly_nested_child_loop
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.edges.MutuallyExclusiveEdge import MutuallyExclusiveEdge
 from discopop_library.discopop_optimizer.classes.edges.RequirementEdge import RequirementEdge
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
+from discopop_library.discopop_optimizer.suggestions.importers import do_all, reduction
+from discopop_library.discopop_optimizer.suggestions.importers.matching import copy_classification
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_all_function_nodes,
     get_all_loop_nodes,
-    get_all_parents,
+    get_all_nodes_in_function,
     get_children,
     get_out_mutex_edges,
     get_parents,
-    get_predecessors,
     get_successors,
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
@@ -73,6 +74,29 @@ def __initialize_worker(graph: nx.DiGraph, experiment: Experiment) -> None:
     global_experiment = experiment
 
 
+def __is_collapsible(inner_option: int, outer_option: int) -> bool:
+    """True if nothing but the inner loop is contained in the outer loop, and if both are do-all loops only.
+    The nodes between the loops do not tell the former: a statement can share its node with the increment of the outer
+    loop or the initialization of the inner loop."""
+    if global_graph is None or global_experiment is None:
+        raise ValueError("global_graph or global_experiment is None!")
+    for option in (inner_option, outer_option):
+        # the collapsed loop has no reduction clause. A loop can be suggested as a do-all and as a reduction, then the
+        # reduction is the trustworthy one (see loop_collapse_analysis.py of the explorer)
+        loop_data = data_at(global_graph, option)
+        if loop_data.suggestion_type != "do_all" or getattr(loop_data.suggestion, "reduction", []):
+            return False
+        if any(
+            data_at(global_graph, n).suggestion_type == "reduction" for n in get_out_mutex_edges(global_graph, option)
+        ):
+            return False
+    outer_cu_id = data_at(global_graph, outer_option).original_cu_id
+    if outer_cu_id is None:
+        return False
+    nested_loop = get_cleanly_nested_child_loop(global_experiment.detection_result.pet, outer_cu_id)
+    return nested_loop is not None and nested_loop.id == data_at(global_graph, inner_option).original_cu_id
+
+
 def __collapse_loops_in_function(function_node_id: int) -> bool:
     """Return True, if a modification has been found. Return False otherwise."""
     global global_graph
@@ -88,8 +112,9 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
     visited_inner_loop: Set[int] = set()
 
     relevant_loops: Set[int] = set()
+    nodes_in_function = set(get_all_nodes_in_function(global_graph, function_node_id))
     for loop in get_all_loop_nodes(global_graph):
-        if function_node_id in get_all_parents(global_graph, loop):
+        if loop in nodes_in_function:
             relevant_loops.add(loop)
 
     while modifiation_found:
@@ -117,32 +142,7 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                         # if loops are located on the same device, collapse
                         if loop_data.device_id == current_data.device_id:
                             if loop not in visited_inner_loop:
-                                # calculate distance of loop to parent to check for perfect nesting (distance <= 2 due
-                                # to graph structure)
-                                distance_to_parent = 0
-                                inner_queue: List[Tuple[int, int]] = [(loop, 0)]
-                                while inner_queue:
-                                    logger.debug("\tInner queue: " + str(inner_queue))
-                                    inner_current, tmp_dist = inner_queue.pop()
-                                    preds = get_predecessors(global_graph, inner_current)
-                                    if len(preds) == 0:
-                                        if tmp_dist > distance_to_parent:
-                                            distance_to_parent = tmp_dist
-                                        continue
-                                    else:
-                                        inner_queue += [
-                                            (
-                                                p,
-                                                (
-                                                    tmp_dist
-                                                    if isinstance(data_at(global_graph, p), ContextNode)
-                                                    else tmp_dist + 1
-                                                ),
-                                            )
-                                            for p in preds
-                                        ]
-                                logger.debug("\t\tCollapse at distance: " + str(distance_to_parent))
-                                if distance_to_parent <= 2:
+                                if __is_collapsible(loop, current):
                                     collapse_sources.add(current)
                                     visited_inner_loop.add(loop)
                             continue
@@ -157,8 +157,7 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                 # parent is regular node -> end search on this path (no perfect nesting)
                 continue
 
-            # validate collapse sources (check perfect nesting)
-            # todo: improve check for perfect nesting using AST analysis or similar approach
+            # validate collapse sources
             invalid: Set[int] = set()
             for csrc in collapse_sources:
                 # check that only a single loop exists as a direct child
@@ -199,6 +198,9 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                     global_experiment.detection_result.pet,
                     global_experiment.detection_result.pet.node_at(node_data_copy.original_cu_id),
                 )
+                if isinstance(node_data_copy.suggestion, DoAllInfo):
+                    # the data sharing clauses are those of the outer loop
+                    copy_classification(node_data_copy.suggestion, pattern_info)
                 pattern_id = pattern_info.pattern_id
                 pattern_info.collapse_level = node_data_copy.collapse_level
                 pattern_info.device_id = node_data_copy.device_id
@@ -249,10 +251,6 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                 )
                 global_graph.add_node(copy_seq_loop_option_id, data=copy_seq_loop_option_data)
 
-                # create a mutex edge between the original seq loop and the copied version
-                global_graph.add_edge(copy_seq_loop_option_id, seq_loop_option, data=MutuallyExclusiveEdge())
-                global_graph.add_edge(seq_loop_option, copy_seq_loop_option_id, data=MutuallyExclusiveEdge())
-
                 # copy edges
                 for edge in global_graph.in_edges(seq_loop_option):
                     edge_data = copy.deepcopy(global_graph.edges[edge]["data"])
@@ -260,6 +258,11 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                 for edge in global_graph.out_edges(seq_loop_option):
                     edge_data = copy.deepcopy(global_graph.edges[edge]["data"])
                     global_graph.add_edge(copy_seq_loop_option_id, edge[1], data=edge_data)
+
+                # create a mutex edge between the original seq loop and the copied version.
+                # note: has to follow the copying of the edges, otherwise the copy would exclude itself
+                global_graph.add_edge(copy_seq_loop_option_id, seq_loop_option, data=MutuallyExclusiveEdge())
+                global_graph.add_edge(seq_loop_option, copy_seq_loop_option_id, data=MutuallyExclusiveEdge())
 
                 # update the iteration count for the collapse root
                 cast(Loop, data_at(global_graph, new_node_id)).iterations *= cast(
@@ -272,6 +275,13 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                     node_data_copy.iterations_symbol,
                     value_suggestion=Integer(node_data_copy.iterations),
                 )
+                # the costs depend on the iterations, which are those of all collapsed loops now
+                importer = reduction if node_data_copy.suggestion_type == "reduction" else do_all
+                device_id = cast(int, node_data_copy.device_id)
+                node_data_copy.cost_multiplier, _ = importer.get_cost_multiplier(
+                    node_data_copy, global_experiment, device_id
+                )
+                node_data_copy.overhead, _ = importer.get_overhead_term(node_data_copy, global_experiment, device_id)
 
                 # create a new requirements edge to the single-iteration sequential version of the inner loop
                 global_graph.add_edge(copy_seq_loop_option_id, new_node_id, data=RequirementEdge())

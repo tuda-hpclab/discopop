@@ -27,6 +27,8 @@
 unsigned long* time_flag = NULL;
 long double* time_a = NULL;
 long double* time_b = NULL;
+// how often a region was entered; as for the time, only the outermost entry of a recursion counts
+unsigned long long* entry_count = NULL;
 
 struct timeval start1, end1;
 
@@ -67,12 +69,14 @@ extern inline void __hotspot_detection_init(){
     time_flag = (unsigned long *) malloc(sizeof(long) * cs_num);
     time_a = (long double *) malloc(sizeof(long double)*cs_num);
     time_b = (long double *) malloc(sizeof(long double)*cs_num);
+    entry_count = (unsigned long long *) malloc(sizeof(unsigned long long)*cs_num);
 
 
     for(int i = 0; i < cs_num; i++){
         time_flag[i] = 0;
         time_a[i] = 0;
         time_b[i] = 0;
+        entry_count[i] = 0;
     }
 
 }
@@ -86,6 +90,7 @@ extern inline void __hotspot_detection_function_start(const long int id)
 {
     if (time_flag[id] == 0)
     {
+        entry_count[id]++;
         gettimeofday(&start1, NULL);
         time_a[id] = start1.tv_sec + 1e-6 * start1.tv_usec;
         // time_a[id] = clock();
@@ -98,6 +103,7 @@ extern inline void __hotspot_detection_loop_entry(const long int id)
 {
     if (time_flag[id] == 0)
     {
+        entry_count[id]++;
         gettimeofday(&start1, NULL);
         time_a[id] = start1.tv_sec + 1e-6 * start1.tv_usec;
         // time_a[id] = clock();
@@ -205,6 +211,11 @@ void __hotspot_detection_printOut()
 
         // fprintf(fptr, " %Lf", (time_b[i])/ (long double)(CLOCKS_PER_SEC) );
         fprintf(fptr, " %Lf", time_b[i]);
+        // a region that is still open was left without its end callback: neither its time nor its count is complete,
+        // so the count is left out (unknown)
+        if (time_flag[i] == 0){
+            fprintf(fptr, " %llu", entry_count[i]);
+        }
 
         fprintf(fptr, "\n");
         //}

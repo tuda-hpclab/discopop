@@ -83,6 +83,10 @@ def test_autotuner_options() -> None:
     )
     assert evaluate[-2:] == ["-s", "2,3"]
     assert "--search-space" not in evaluate
+    exact = autotuner_command(_autotuner(mode="evaluate", evaluate_ids=("2",), exact_combination=True), "d", "py")
+    assert exact[-4:] == ["-s", "2", "--skip-removal-pass", "--skip-validation"]
+    scaling = _autotuner(mode="evaluate", evaluate_ids=("2",), exact_combination=True, scaling_threads=(2, 8))
+    assert autotuner_command(scaling, "d", "py")[-2:] == ["--scaling-threads", "2,8"]
     # nothing selected to evaluate: the search algorithm runs instead
     assert "-s" not in autotuner_command(_autotuner(mode="evaluate"), "d", "py")
 

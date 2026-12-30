@@ -354,7 +354,7 @@ def test_suggestions_fill_the_table_the_chip_and_the_vscode_action(panel: Patter
     panel.project_state.publish(PatternsChanged())
     assert [info.id for info in panel.table.suggestions()] == ["2", "10"]
     assert panel.header.chip.text() == "2 suggestions" and panel.vscode_button.isEnabled()
-    assert not panel.open_vscode_button.isEnabled() and panel.detail_stack.currentWidget() is panel.detail_placeholder
+    assert not panel.open_vscode_button.isEnabled() and panel.details.stack.currentWidget() is panel.details.placeholder
 
 
 def test_selecting_a_suggestion_shows_its_details_and_patch(panel: PatternDetectionPanel) -> None:
@@ -362,12 +362,12 @@ def test_selecting_a_suggestion_shows_its_details_and_patch(panel: PatternDetect
     write_suggestions(panel, ["2", "10"])
     panel.refresh()
     assert panel.table.select_id("10")
-    assert panel.detail_title.text() == "Suggestion 10" and panel.open_vscode_button.isEnabled()
-    assert panel.detail_stack.currentWidget() is panel.detail_body
-    assert "+#pragma omp for 10" in panel.patch_view.toPlainText()
+    assert panel.details.title.text() == "Suggestion 10" and panel.open_vscode_button.isEnabled()
+    assert panel.details.stack.currentWidget() is panel.details.body
+    assert "+#pragma omp for 10" in panel.details.patch_view.toPlainText()
     labels = []
     for row in range(3):
-        item = panel.detail_form.itemAt(row, QFormLayout.ItemRole.LabelRole)
+        item = panel.details.form.itemAt(row, QFormLayout.ItemRole.LabelRole)
         widget = item.widget() if item is not None else None
         labels.append(widget.property("text") if widget is not None else "")
     assert labels == ["Pattern:", "File:", "Lines:"]
@@ -652,15 +652,18 @@ def test_a_blocked_loop_shows_its_blockers_instead_of_a_patch(panel: PatternDete
     panel.refresh()
     panel.table.origin_combo.setCurrentText(ORIGIN_BLOCKED)
     assert panel.table.select_blocked_id("20")
-    assert panel.detail_title.text() == "Blocked loop 20"
-    assert panel.patch_stack.currentWidget() is panel.blockers_table
+    assert panel.details.title.text() == "Blocked loop 20"
+    assert panel.details.patch_stack.currentWidget() is panel.blockers_table
     cells = [getattr(panel.blockers_table.item(0, column), "text")() for column in range(5)]
     assert cells == ["RAW", "main.c:72", "main.c:71", "total", "static"]
     assert panel.resolve_button.isVisibleTo(panel) and panel.open_vscode_button.isEnabled()
     # a suggestion shows its patch again, without the button
     panel.table.origin_combo.setCurrentText(ORIGIN_ALL)
     assert panel.table.select_id("2")
-    assert panel.patch_stack.currentWidget() is panel.patch_view and not panel.resolve_button.isVisibleTo(panel)
+    assert (
+        panel.details.patch_stack.currentWidget() is panel.details.patch_view
+        and not panel.resolve_button.isVisibleTo(panel)
+    )
 
 
 def test_the_resolve_button_switches_to_the_blocker_resolution(panel: PatternDetectionPanel) -> None:
@@ -742,6 +745,6 @@ def test_the_details_are_built_once_per_row_and_survive_a_filter_edit(panel: Pat
         assert panel.table.select_blocked_id("21")
         assert shown.call_count == 1
         panel.table.filter_edit.setText("21")  # the row stays visible
-        assert shown.call_count == 1 and panel.detail_title.text() == "Blocked loop 21"
+        assert shown.call_count == 1 and panel.details.title.text() == "Blocked loop 21"
         panel.table.filter_edit.setText("nothing")  # now it is gone
-    assert panel.detail_stack.currentWidget() is panel.detail_placeholder
+    assert panel.details.stack.currentWidget() is panel.details.placeholder

@@ -5,7 +5,6 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-import copy
 import random
 from typing import List, Dict, cast, Set, Optional
 import warnings
@@ -20,6 +19,7 @@ from discopop_library.discopop_optimizer.classes.nodes.FunctionRoot import Funct
 from discopop_library.discopop_optimizer.classes.system.devices.GPU import GPU
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_in_mutex_edges,
+    get_mutex_sources,
     get_out_mutex_edges,
     get_successors,
     get_children,
@@ -32,8 +32,12 @@ from discopop_library.discopop_optimizer.utilities.simple_utilities import data_
 
 
 def get_performance_models_for_functions(
-    experiment: Experiment, graph: nx.DiGraph, restrict_to_decisions: Optional[Set[int]] = None
+    experiment: Experiment,
+    graph: nx.DiGraph,
+    restrict_to_decisions: Optional[Set[int]] = None,
+    functions: Optional[List[int]] = None,
 ) -> Dict[FunctionRoot, List[CostModel]]:
+    """functions: the function nodes to consider, all if not specified"""
     performance_models: Dict[FunctionRoot, List[CostModel]] = dict()
     # get called FunctionRoots from cu ids
     all_function_nodes = [
@@ -41,21 +45,12 @@ def get_performance_models_for_functions(
         for fn_id in get_all_function_nodes(experiment.optimization_graph)
     ]
 
-    for node_id in graph.nodes:
+    for node_id in graph.nodes if functions is None else functions:
         node_data = graph.nodes[node_id]["data"]
         node_data.node_id = node_id  # fix potential mismatches due to node copying
 
         if isinstance(node_data, FunctionRoot):
             try:
-                # ignore non-hotspot functions in the calculateion to save analysis time
-                if (
-                    node_id not in experiment.hotspot_function_node_ids
-                    and len(experiment.hotspot_function_node_ids) > 0
-                ):
-                    print("SKIPPING NON-HOTPSOT FUNCTION: ", node_data.name, "ID: ", node_id, " SET COSTS TO 1")
-                    performance_models[node_data] = [CostModel(Integer(0), Integer(1))]
-                    continue
-
                 # start the collection at the first child of the function
                 for child_id in get_children(graph, node_id):
                     performance_models[node_data] = get_node_performance_models(
@@ -132,7 +127,7 @@ def get_node_performance_models(
             experiment,
             graph,
             node_id,
-            copy.deepcopy(visited_nodes),
+            set(visited_nodes),
             all_function_nodes,
             restrict_to_decisions=restrict_to_decisions,
             do_not_allow_decisions=do_not_allow_decisions,
@@ -203,9 +198,9 @@ def get_node_performance_models(
                     # 1.1
                     #               if successor in [109, 110, 111, 112, 113, 114]:
                     #                      print("VISITED NODES: ", visited_nodes)
-                    for visited_node_id in visited_nodes:
-                        options = get_out_mutex_edges(graph, visited_node_id)
-                        if successor in options:
+                    for visited_node_id in get_mutex_sources(graph, successor):
+                        if visited_node_id in visited_nodes:
+                            options = get_out_mutex_edges(graph, visited_node_id)
                             # 1.2
                             visited_options = [opt for opt in options if opt in visited_nodes]
                             if len(visited_options) > 0:
@@ -253,9 +248,8 @@ def get_node_performance_models(
                             break
 
                     # do not allow nested parallelization suggestions on devices of type GPU
-                    if True:  # option to disable this check
-                        combined_visited_nodes = copy.deepcopy(visited_nodes)
-                        combined_visited_nodes.add(successor)
+                    if experiment.get_system().get_device_ids_by_type(GPU):
+                        combined_visited_nodes = visited_nodes | {successor}
                         gpu_suggestions = [
                             node_id
                             for node_id in combined_visited_nodes
@@ -313,7 +307,7 @@ def get_node_performance_models(
                         experiment,
                         graph,
                         successor,
-                        copy.deepcopy(visited_nodes),
+                        set(visited_nodes),
                         all_function_nodes,
                         restrict_to_decisions=restrict_to_decisions,
                         do_not_allow_decisions=do_not_allow_decisions,
@@ -364,7 +358,7 @@ def get_performance_models_for_children(
                 experiment,
                 graph,
                 child_id,
-                copy.deepcopy(visited_nodes),
+                set(visited_nodes),
                 all_function_nodes,
                 restrict_to_decisions=restrict_to_decisions,
                 do_not_allow_decisions=do_not_allow_decisions,
@@ -379,7 +373,7 @@ def get_performance_models_for_children(
                 experiment,
                 graph,
                 child_id,
-                copy.deepcopy(visited_nodes),
+                set(visited_nodes),
                 all_function_nodes,
                 restrict_to_decisions=restrict_to_decisions,
                 do_not_allow_decisions=do_not_allow_decisions,

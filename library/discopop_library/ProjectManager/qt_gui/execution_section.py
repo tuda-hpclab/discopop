@@ -69,6 +69,7 @@ class ExecutionSection(widgets.FormSection):
         self._wanted = str(stored.get("place") or (SLURM if stored.get("selected") else LOCAL))
         self._status: Optional[SlurmStatus] = None
         self._independent = True
+        self._search = True
 
         self.local_radio = QRadioButton("This computer")
         self.slurm_radio = QRadioButton("Slurm")
@@ -211,6 +212,11 @@ class ExecutionSection(widgets.FormSection):
         self._independent = independent
         self._update()
 
+    def set_search(self, search: bool) -> None:
+        """Whether a search is set up: a single combination has no candidates to be built or run in parallel."""
+        self._search = search
+        self._update()
+
     def edit_header(self) -> None:
         try:
             cluster = load_cluster(self.cluster) if self.cluster else None
@@ -247,15 +253,12 @@ class ExecutionSection(widgets.FormSection):
         self._update()
 
     def _update(self) -> None:
-        self.set_row_visible(self.local_workers, not self.selected)
+        self.set_row_visible(self.local_workers, self._search and not self.selected)
         self.local_workers.setEnabled(self._independent)
-        for row in (
-            self.jobs_row,
-            self.candidates_row,
-            self.header_row,
-            self.shared_builds,
-        ):
-            self.set_row_visible(row, self.selected)
+        for row in (self.jobs_row, self.candidates_row):
+            self.set_row_visible(row, self._search and self.selected)
+        self.set_row_visible(self.header_row, self.selected)
+        self.set_row_visible(self.shared_builds, self.selected)
         remote = self.place == CLUSTER
         self.set_row_visible(self.cluster_row, remote)
         self.set_row_visible(self.connection, remote and bool(self.cluster))
@@ -263,16 +266,16 @@ class ExecutionSection(widgets.FormSection):
         self.clusters_button.setText("Edit\u2026" if self.cluster_combo.count() else "Set up a cluster\u2026")
         self.cluster_combo.setVisible(remote and self.cluster_combo.count() > 0)
         by_jobs = self.jobs_radio.isChecked()
-        self.set_row_visible(self.max_parallel, self.selected and not by_jobs)
+        self.set_row_visible(self.max_parallel, self._search and self.selected and not by_jobs)
         self.max_jobs.setEnabled(by_jobs)
         self.candidates.setEnabled(not by_jobs)
 
         text = ""
         if remote:
-            text = CLUSTER_HINT if self._independent else CLUSTER_CHAIN_HINT
+            text = CLUSTER_HINT if self._independent or not self._search else CLUSTER_CHAIN_HINT
             text = text if self.cluster else NO_CLUSTER_HINT
         elif self.selected:
-            text = "" if self._independent else CHAIN_HINT
+            text = "" if self._independent or not self._search else CHAIN_HINT
         elif self._status is not None and self._status.available:
             text = FOUND_HINT
         elif self._status is not None and self._wanted == SLURM:

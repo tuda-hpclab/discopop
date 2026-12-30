@@ -201,6 +201,8 @@ The directory of a job array contains:
 | `--gain-warning-share F` | `0.5` | `-A 7`: warn about an accepted batch that realized less than this share of the gain its ceiling promised |
 | `--no-iteration-cap` | cap on | Amdahl ceilings: do not limit a loop's speedup by its iteration count (counts come from the dependence profiling input) |
 | `--skip-removal-pass` | off | `-A 6`: skip the final removal pass; with `-s`: measure exactly the given selection |
+| `--skip-validation` | off | With `-s`: only compare the run times, `validate.sh` is not run. A wrong output is not noticed. |
+| `--scaling-threads COUNTS` | off | With `-s`: run the selection with these numbers of threads (comma separated) as well, in the same build. This only shows how the program scales: the times are printed and written to `progress.jsonl` (event `scaling`), and do not change the result. |
 | `--local-workers N` | `1` | Build up to N candidates at the same time; runs are never parallel (see [Parallel builds](#parallel-builds)) |
 | `--executor local\|slurm\|cluster` | `local` | Where candidates are built and run: on this computer, as jobs of its [Slurm](#slurm), or on [a cluster reached via SSH](#cluster-via-ssh) |
 | `--confirm-transfer` | off | `--executor cluster`: do not ask before the first transfer of the project |

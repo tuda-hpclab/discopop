@@ -136,6 +136,14 @@ def update_settings_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> P
 
 
 @pytest.fixture(autouse=True)
+def no_measurement_of_this_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prediction does not start with it; a test of it replaces the function again."""
+    from discopop_library.ProjectManager.services import computer_measurement
+
+    monkeypatch.setattr(computer_measurement, "is_needed", lambda _dot_dp, _threads: False)
+
+
+@pytest.fixture(autouse=True)
 def no_slurm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The commands of Slurm are never started; a test shows a status with ``ExecutionSection.show_status``. The
     default header of the job files is in a temporary directory."""
@@ -178,3 +186,13 @@ def delete_leftover_widgets(qapp: QApplication) -> Iterator[None]:
         widget.hide()
         widget.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def user_system_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The system of the user is stored in a temporary file, never in the home directory."""
+    from discopop_library.discopop_optimizer.classes.system import system_store
+
+    path = tmp_path / "home" / "system.json"
+    monkeypatch.setattr(system_store, "user_path", lambda: str(path))
+    return path

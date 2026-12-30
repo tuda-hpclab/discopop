@@ -114,6 +114,11 @@ def parse_args() -> AutotunerArguments:
     parser.add_argument("--skip-removal-pass", dest="skip_removal_pass", action="store_true", help="[-A 6] Skip the "
     "final pass that checks whether an accepted suggestion can be removed again. [-s] Measure exactly the given "
     "suggestions, without the refinement that removes the ones slowing their code region down.")
+    parser.add_argument("--skip-validation", action="store_true", help="[-s] Only compare the runtimes: validate.sh "
+                        "is not run, so a wrong output is not noticed.")
+    parser.add_argument("--scaling-threads", default=None, metavar="COUNTS", help="[-s] Run the given suggestions with "
+                        "these numbers of threads as well (comma separated), in the same build. The runs only show how "
+                        "the program scales: they do not change the result, and nothing is compiled for them.")
     parser.add_argument("--time-budget", dest="time_budget", type=float, default=0.0, help="[-A 7] Hard wall clock "
     "budget of the whole tuner run in seconds, measured from its start (the reference runs, compile checks, "
     "correctness runs and timed runs all count). Steps whose estimate does not fit into what is left are not started "
@@ -237,6 +242,19 @@ def parse_args() -> AutotunerArguments:
         print("ERROR: --execution-repetitions: " + repetitions_error)
         sys.exit(1)
 
+    if arguments.skip_validation and arguments.suggestions is None:
+        print("ERROR: --skip-validation needs a selection (-s): a search has to know which results are correct")
+        sys.exit(1)
+
+    if arguments.scaling_threads is not None:
+        counts = arguments.scaling_threads.split(",")
+        if arguments.suggestions is None or arguments.compile_only:
+            print("ERROR: --scaling-threads needs a selection (-s) that is run")
+            sys.exit(1)
+        if not all(count.isdecimal() and int(count) > 0 for count in counts):
+            print("ERROR: --scaling-threads needs a comma separated list of positive numbers")
+            sys.exit(1)
+
     if arguments.local_workers < 1:
         print("ERROR: --local-workers must be at least 1")
         sys.exit(1)
@@ -298,6 +316,8 @@ def parse_args() -> AutotunerArguments:
         # the refinement of a selection (-s) needs the hotspot detection, which the cluster does not have
         skip_removal_pass=arguments.skip_removal_pass
         or (arguments.executor == "cluster" and arguments.suggestions is not None),
+        skip_validation=arguments.skip_validation,
+        scaling_threads=arguments.scaling_threads,
         execution_time_regex=arguments.execution_time_regex,
         execution_repetitions=arguments.execution_repetitions,
         time_budget=arguments.time_budget,

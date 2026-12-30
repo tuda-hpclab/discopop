@@ -5,9 +5,10 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
-from argparse import ArgumentParser
+from argparse import ArgumentParser, BooleanOptionalAction
 from discopop_library.GlobalLogger.setup import setup_logger
 
+from discopop_library.discopop_optimizer.classes.system.system_store import USED_CONFIGURATION
 from discopop_library.discopop_optimizer.optimizer import run
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 
@@ -48,13 +49,23 @@ def parse_args() -> OptimizerArguments:
         help="Reduction microbenchmark results"
     )
     parser.add_argument(
-        "--system-configuration", type=str, default="optimizer/system_configuration.json",
-        help="System configuration file"
+        "--system-configuration", type=str, default=USED_CONFIGURATION,
+        help="System configuration file, created if it does not exist. By default, the system set up in the project "
+        "manager is used, for OMP_NUM_THREADS threads, and measured first if necessary: the one of the user, or the "
+        "one of the project if it has its own."
     )
+    parser.add_argument("--calibrate", action=BooleanOptionalAction, default=None,
+        help="Measure the start-up delays and the speedup of this machine (requires discopop-microbenchmark). By "
+        "default, only if the system was not measured for the number of threads. --calibrate also updates existing "
+        "values, --no-calibrate uses the default values.")
     parser.add_argument("--profiling", action="store_true",
         help="Enable profiling.")
     parser.add_argument("--pin-function-calls-to-host", action="store_true", help="Force functions calls on the host "
     "system. Prevent offloading of entire functions.")
+    parser.add_argument("--plot-loops", action="store_true", help="Also plot the performance models of the options "
+    "of every loop over the iterations of the loop.")
+    parser.add_argument("--progress-events", action="store_true", help="Print the progress as JSON for programs which "
+    "read the output (used by the GUI).")
     parser.add_argument("--log", type=str, default="WARNING", help="Specify log level: DEBUG, INFO, WARNING, ERROR, "
     "CRITICAL")
     parser.add_argument("--write-log", action="store_true", help="Create Logfile.")
@@ -69,9 +80,10 @@ def parse_args() -> OptimizerArguments:
         help="Allow the creation of nested parallelism suggestions. "
         + "WARNING: Cost estimations may not be accurrate due to potentially"
         + "high overhead introduced by entering nested parallelism!")
-    experimental_parser.add_argument("--check-called-function-for-nested-parallelism", action="store_true",
-        help="Extend the check for nested parallelism to called functions."
-        + "WARNING: Execution time may increase significantly!")
+    experimental_parser.add_argument("--check-called-function-for-nested-parallelism",
+        action=BooleanOptionalAction, default=True,
+        help="Extend the check for nested parallelism to called functions. Enabled by default. "
+        + "Disabling it may reduce the execution time, but allows nested parallelism across function calls.")
 
     experimental_parser.add_argument("--plot", action="store_true",
         help="Plot the internal graph.")
@@ -81,6 +93,8 @@ def parse_args() -> OptimizerArguments:
 
     return OptimizerArguments(
         verbose=arguments.verbose,
+        plot_loops=arguments.plot_loops,
+        progress_events=arguments.progress_events,
         interactive=arguments.interactive,
         interactive_export=arguments.interactive_export,
         doall_microbench_file=arguments.doall_microbench_file,
@@ -88,6 +102,7 @@ def parse_args() -> OptimizerArguments:
         allow_nested_parallelism=arguments.allow_nested_parallelism,
         plot=arguments.plot,
         system_configuration_path=arguments.system_configuration,
+        calibrate=arguments.calibrate,
         check_called_function_for_nested_parallelism=arguments.check_called_function_for_nested_parallelism,
         profiling=arguments.profiling,
         pruning_level=arguments.p,

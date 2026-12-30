@@ -35,11 +35,12 @@ logger = logging.getLogger("Optimizer")
 
 
 class DeviceMemory(object):
-    memory: Dict[DeviceID, Dict[MemoryRegion, WriteDataAccess]] = dict()
+    memory: Dict[DeviceID, Dict[MemoryRegion, WriteDataAccess]]
     graph: nx.DiGraph
     experiment: Experiment
 
     def __init__(self, graph: nx.DiGraph, experiment: Experiment):
+        self.memory = dict()
         self.graph = graph
         self.experiment = experiment
 

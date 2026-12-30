@@ -7,27 +7,34 @@
 # directory for details.
 import copy
 import logging
-from multiprocessing import Pool
 import os
 from typing import Dict, List, Optional, Tuple, cast
 
-import tqdm  # type: ignore
 from discopop_explorer.aliases.NodeID import NodeID
 
+import networkx as nx  # type: ignore
+
+from discopop_library.discopop_optimizer.optimization.run_tasks import run_tasks
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.context.ContextObject import ContextObject
 from discopop_library.discopop_optimizer.classes.nodes.FunctionRoot import FunctionRoot
-from discopop_library.discopop_optimizer.optimization.evaluate import evaluate_configuration
+from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
 
+from discopop_library.discopop_optimizer.utilities.MOGUtilities import get_requirements
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
+from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import (
+    CostModelPlotter,
+    SolutionHistory,
+)
 from discopop_library.result_classes.OptimizerOutputPattern import OptimizerOutputPattern
 
 logger = logging.getLogger("Optimizer")
 
 global_experiment = None
 global_arguments = None
+global_evaluator = None
 
 
 def greedy_search(
@@ -35,6 +42,8 @@ def greedy_search(
     available_decisions: Dict[FunctionRoot, List[List[int]]],
     arguments: OptimizerArguments,
     optimizer_dir: str,
+    evaluator: SymbolicEvaluator,
+    plotter: CostModelPlotter,
 ) -> Optional[OptimizerOutputPattern]:
     """find a good combination of suggestions via greedy search"""
     global global_experiment
@@ -72,10 +81,14 @@ def greedy_search(
         for entry in sequential_suggestions[key_2]:
             made_decisions[key_2].append(copy.deepcopy(entry))
 
+    # the costs are in microseconds, rounded like those of the options
+    history = SolutionHistory(int(evaluator.get_profiled_costs(evaluator.sequential)) / 1000, "ms")
+
     for idx, function_node in enumerate(available_decisions):
-        print("Greedy searching function: ", function_node.name, idx, "/", len(available_decisions))
+        if any(len(decision_set) > 1 for decision_set in available_decisions[function_node]):
+            print("Greedy searching function: ", function_node.name, idx, "/", len(available_decisions))
         for dcsi, decision_set in enumerate(available_decisions[function_node]):
-            print("\tDecision:", dcsi, "/", len(available_decisions[function_node]))
+            logger.info(f"\tDecision: {dcsi} / {len(available_decisions[function_node])}")
             local_results: List[Tuple[Dict[int, List[List[int]]], int, ContextObject]] = []
 
             # prepare arguments for parallel cost calculation
@@ -88,21 +101,16 @@ def greedy_search(
                     for entry in made_decisions[key_3]:
                         local_decision_set[key_3].append(copy.deepcopy(entry))
 
-                local_decision_set[function_node.node_id][dcsi] = [decision]
+                __select(experiment, available_decisions, sequential_suggestions, local_decision_set, decision)
                 param_list.append(local_decision_set)
 
-            tmp_result: List[Tuple[Dict[int, List[List[int]]], int, ContextObject]] = []
-            if True:
-                # calculate costs in parallel
-                with Pool(initializer=__initialize_cost_caluclation_worker, initargs=(experiment, arguments)) as pool:
-                    tmp_result = list(
-                        tqdm.tqdm(pool.imap_unordered(__get_score, param_list), total=len(param_list), disable=True)
-                    )
-            else:
-                # calculate costs sequentially
-                tmp_result = []
-                for param in param_list:
-                    tmp_result.append(__get_score(param))
+            tmp_result: List[Tuple[Dict[int, List[List[int]]], int, ContextObject]] = run_tasks(
+                __get_score,
+                param_list,
+                __initialize_cost_caluclation_worker,
+                (experiment, arguments, evaluator),
+                show_progress=False,
+            )
 
             for local_result in tmp_result:
                 # remove invalid elements
@@ -145,15 +153,65 @@ def greedy_search(
             made_decisions_context = best_option[2]
 
             #            made_decisions = sorted(local_results, key=lambda x: x[1])[0][0]
-            print("Selection: ", __get_dicision_list(made_decisions), "costs:", best_option[1])
+            logger.info("Selection: " + str(__get_dicision_list(made_decisions)) + " costs: " + str(best_option[1]))
+            if len(decision_set) > 1:
+                history.add_step(
+                    best_option[1] / 1000, plotter.get_label(made_decisions[function_node.node_id][dcsi][0])
+                )
+            if not arguments.plot_loops:
+                continue
 
+            # show the compared options. __get_score returns the unmodified parameters
+            compared = {res[0][function_node.node_id][dcsi][0]: __get_dicision_list(res[0]) for res in local_results}
+            plotter.print_decision(
+                decision_set,
+                {decision: compared[decision] for decision in decision_set if decision in compared},
+                made_decisions[function_node.node_id][dcsi][0],
+            )
+
+    history.print_plot()
     if made_decisions_context is None:
         return None
 
     # return the selected configuration
-    return __get_optimizer_output_pattern(
+    return get_optimizer_output_pattern(
         __get_dicision_list(made_decisions), made_decisions_context, optimizer_dir, experiment
     )
+
+
+def __select(
+    experiment: Experiment,
+    available_decisions: Dict[FunctionRoot, List[List[int]]],
+    sequential_decisions: Dict[int, List[List[int]]],
+    decisions: Dict[int, List[List[int]]],
+    decision: int,
+) -> None:
+    """Selects the given decision and the versions of other loops it requires, e.g. a collapsed loop requires the
+    version of the inner loop with a single iteration. Loops whose selected versions belong to a replaced decision,
+    e.g. the inner loop of a loop which is not collapsed anymore, are reset to their sequential version."""
+    graph = experiment.optimization_graph
+    positions = {
+        option: (function.node_id, index)
+        for function in available_decisions
+        for index, decision_set in enumerate(available_decisions[function])
+        for option in decision_set
+    }
+    selected = __get_with_requirements(graph, decision)
+    replaced = [decisions[positions[option][0]][positions[option][1]][0] for option in selected]
+    for option in replaced:
+        for required in __get_with_requirements(graph, option):
+            function_id, index = positions[required]
+            decisions[function_id][index] = list(sequential_decisions[function_id][index])
+    for option in selected:
+        function_id, index = positions[option]
+        decisions[function_id][index] = [option]
+
+
+def __get_with_requirements(graph: nx.DiGraph, decision: int) -> List[int]:
+    result = [decision]
+    for node_id in result:  # grows during the iteration
+        result += [requirement for requirement in get_requirements(graph, node_id) if requirement not in result]
+    return result
 
 
 def __get_dicision_list(decisions_dict: Dict[int, List[List[int]]]) -> List[int]:
@@ -168,11 +226,14 @@ def __get_dicision_list(decisions_dict: Dict[int, List[List[int]]]) -> List[int]
 def __initialize_cost_caluclation_worker(
     experiment: Experiment,
     arguments: OptimizerArguments,
+    evaluator: SymbolicEvaluator,
 ) -> None:
     global global_experiment
     global global_arguments
+    global global_evaluator
     global_experiment = experiment
     global_arguments = arguments
+    global_evaluator = evaluator
 
 
 def __get_score(param_tuple: Dict[int, List[List[int]]]) -> Tuple[Dict[int, List[List[int]]], int, ContextObject]:
@@ -185,12 +246,9 @@ def __get_score(param_tuple: Dict[int, List[List[int]]]) -> Tuple[Dict[int, List
             cast(OptimizerArguments, global_arguments),
             __get_dicision_list(configuration),
         ):
-            _, score_expr, context = evaluate_configuration(
-                cast(Experiment, global_experiment),
-                __get_dicision_list(configuration),
-                cast(OptimizerArguments, global_arguments),
-            )
-            result = int(float(str(score_expr.evalf())))
+            evaluator = cast(SymbolicEvaluator, global_evaluator)
+            result = int(evaluator.get_profiled_costs(__get_dicision_list(configuration)))
+            context = evaluator.evaluate(__get_dicision_list(configuration))[1]
         else:
             # configuration is invalid
             result = -1
@@ -202,7 +260,7 @@ def __get_score(param_tuple: Dict[int, List[List[int]]]) -> Tuple[Dict[int, List
     return configuration, result, context
 
 
-def __get_optimizer_output_pattern(
+def get_optimizer_output_pattern(
     selection: List[int], context: ContextObject, optimizer_dir: str, experiment: Experiment
 ) -> Optional[OptimizerOutputPattern]:
     best_configuration = None

@@ -6,16 +6,13 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 import copy
-from typing import Callable, Set, cast, Tuple, List, Dict
+from typing import Callable, Set, cast, Tuple, List
 
 import networkx as nx  # type: ignore
-from sympy import Expr, Integer, Symbol  # type: ignore
+from sympy import Integer, Symbol  # type: ignore
 
 from discopop_explorer.pattern_detectors.reduction_detector import ReductionInfo
 from discopop_library.discopop_optimizer.CostModels.CostModel import CostModel
-from discopop_library.discopop_optimizer.Microbench.utils import (
-    convert_discopop_to_microbench_workload,
-)
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.edges.MutuallyExclusiveEdge import MutuallyExclusiveEdge
 from discopop_library.discopop_optimizer.classes.edges.OptionEdge import (  # noqa: F401  used by the commented-out code
@@ -24,7 +21,10 @@ from discopop_library.discopop_optimizer.classes.edges.OptionEdge import (  # no
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
 from discopop_library.discopop_optimizer.classes.system.devices.CPU import CPU
+from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system.devices.GPU import GPU
+from discopop_library.discopop_optimizer.suggestions.importers.costs import get_cpu_factor, get_cpu_overhead
+from discopop_library.discopop_optimizer.suggestions.importers.matching import is_pattern_of_loop
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
 
 suggestion_device_types = [CPU, GPU]
@@ -35,7 +35,9 @@ def import_suggestion(
     suggestion: ReductionInfo,
     get_next_free_node_id_function: Callable[[], int],
     environment: Experiment,
+    loops: Set[int],
 ) -> nx.DiGraph:
+    """loops: the loops which can be parallelized by the suggestion"""
     # find a node which belongs to the suggestion
     buffer = [n for n in graph.nodes]
     # get all devices which can be used to execute the suggestion
@@ -45,7 +47,9 @@ def import_suggestion(
 
     for node in buffer:
         introduced_options: Set[int] = set()
-        if suggestion.node_id == data_at(graph, node).cu_id and type(data_at(graph, node)) is Loop:
+        if node in loops and is_pattern_of_loop(
+            environment.detection_result.pet, data_at(graph, node).cu_id, suggestion.node_id
+        ):
             # save node in introduced_options to mark as mutually exclusive
             introduced_options.add(node)
             environment.pattern_id_to_decisions_dict[suggestion.pattern_id] = [node]
@@ -76,7 +80,7 @@ def import_suggestion(
                 (
                     cast(Workload, node_data_copy).cost_multiplier,
                     introduced_symbols,
-                ) = get_cost_multiplier(new_node_id, environment, device_id)
+                ) = get_cost_multiplier(cast(Loop, node_data_copy), environment, device_id)
                 # add the overhead term to represent the overhead incurred by the suggestion
                 cast(Workload, node_data_copy).overhead, tmp_introduced_symbols = get_overhead_term(
                     cast(Loop, node_data_copy), environment, device_id
@@ -117,16 +121,19 @@ def import_suggestion(
     return graph
 
 
-def get_cost_multiplier(node_id: int, environment: Experiment, device_id: int) -> Tuple[CostModel, List[Symbol]]:
+def get_cost_multiplier(node_data: Loop, environment: Experiment, device_id: int) -> Tuple[CostModel, List[Symbol]]:
     """Creates and returns the multiplier to represent the effects of the given suggestion on the cost model.
     A CostModel object is used to store the information on the path selection.
     Returns the multiplier and the list of introduces symbols
     Multiplier for Reduction:
-        1 / Compute_capa"""
+        1 / Thread_count with the formulas of the microbenchmarks, otherwise 1 / measured speedup"""
     # get device specifications
     # todo: add reduction speedup measurement to the OpenMP Microbenchmark suite
-    speedup = environment.get_system().get_device(device_id).get_measured_speedup()
-    multiplier = Integer(1) / speedup
+    device = environment.get_system().get_device(device_id)
+    if device.get_device_type() == DeviceTypeEnum.CPU:
+        multiplier = get_cpu_factor(node_data, environment, device_id, "reduction")
+    else:
+        multiplier = Integer(1) / device.get_measured_speedup()
     cm = CostModel(multiplier, Integer(1))
 
     # return cm, [thread_count]
@@ -135,39 +142,10 @@ def get_cost_multiplier(node_id: int, environment: Experiment, device_id: int) -
 
 def get_overhead_term(node_data: Loop, environment: Experiment, device_id: int) -> Tuple[CostModel, List[Symbol]]:
     """Creates and returns the Expression which represents the Overhead incurred by the given suggestion.
-    For testing purposes, the following function is used to represent the overhead incurred by a do-all loop.
-    The function has been created using Extra-P.
     Unit of the overhead term are micro seconds."""
-
-    # retrieve Reduction overhead model
-    overhead_model = environment.get_system().get_device_reduction_overhead_model(
-        environment.get_system().get_device(device_id), environment.arguments
-    )
-    # substitute workload, iterations and threads
-    thread_count = environment.get_system().get_device(device_id).get_thread_count()
-    iterations = node_data.iterations_symbol
-    # since node_data is of type Loop, parallelizable_workload has to exist
-    per_iteration_workload = cast(Expr, node_data.parallelizable_workload)
-    # convert DiscoPoP workload to Microbench workload
-    converted_per_iteration_workload = convert_discopop_to_microbench_workload(per_iteration_workload, iterations)
-
-    substitutions: Dict[Symbol, Expr] = {}
-
-    for symbol in cast(List[Symbol], overhead_model.free_symbols):
-        if symbol.name == "workload":
-            substitutions[symbol] = converted_per_iteration_workload
-        elif symbol.name == "iterations":
-            substitutions[symbol] = iterations
-        elif symbol.name == "threads":
-            substitutions[symbol] = thread_count
-        else:
-            raise ValueError("Unknown symbol: ", symbol)
-
-    substituted_overhead_model = overhead_model.xreplace(substitutions)
-
-    cm = CostModel(Integer(0), substituted_overhead_model)
-
+    if environment.get_system().get_device(device_id).get_device_type() == DeviceTypeEnum.CPU:
+        overhead = get_cpu_overhead(node_data, environment, device_id, "reduction")
+    else:
+        overhead = Integer(0)
     # todo: convert result (in s) to workload
-
-    # add weight to overhead
-    return cm, []
+    return CostModel(Integer(0), overhead), []

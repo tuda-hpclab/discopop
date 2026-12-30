@@ -6,14 +6,18 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 
-"""The Autotuning tab: the options of the autotuner, the live progress of its search and its console.
+"""The Autotuning tab: the predicted selection and its measurement, the options of the autotuner, the live progress of
+its search and its console.
 
-Ported from ``gui/mixins/autotuning_panel.py``.
+"Predict Selection" runs the optimizer, which selects the most beneficial loops. The user measures the speedup of the
+selection over the sequential program, applies it, or runs the search of the autotuner, which measures many
+combinations. ``optimizer_section.py`` shows both steps.
 """
 
 import os
 import queue
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -24,6 +28,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -32,7 +37,10 @@ from discopop_library.ProjectManager.configurations.repetitions import (
     DEFAULT_TUNING_REPETITIONS,
     validate_repetitions,
 )
+from discopop_library.EmpiricalAutotuning.output.progress import PROGRESS_PREFIX
 from discopop_library.ProjectManager.ProjectManagerArguments import ProjectManagerArguments
+from discopop_library.discopop_optimizer.classes.system.system_store import SystemStoreError
+from discopop_library.discopop_optimizer.utilities.progress import PROGRESS_PREFIX as OPTIMIZER_PREFIX
 from discopop_library.ProjectManager.plots import autotuning_chart, mode_style
 from discopop_library.ProjectManager.plots.autotuning_chart import ProgressModel
 from discopop_library.ProjectManager.plots.data import parse_progress_jsonl, split_progress_events
@@ -40,21 +48,36 @@ from discopop_library.ProjectManager.plots.hotspot_data import hotspots_availabl
 from discopop_library.ProjectManager.plots.stage_graph import STAGE_EVENTS, StageGraphModel
 from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, widgets
 from discopop_library.ProjectManager.qt_gui.cluster_connection import log_in
+from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter, start_work
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_AUTOTUNING, TAB_PATTERN_DETECTION, TAB_PROFILING
+from discopop_library.ProjectManager.qt_gui.evaluation_view import ConfigurationDialog
+from discopop_library.ProjectManager.qt_gui.measurement_review import measure_and_review
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
 from discopop_library.ProjectManager.qt_gui.execution_section import CLUSTER, ExecutionSection
 from discopop_library.ProjectManager.qt_gui.stage_graph_view import StageGraphView
+from discopop_library.ProjectManager.qt_gui.optimizer_section import (
+    GOOD,
+    PREDICTION,
+    PREDICTION_TITLE,
+    SEARCH,
+    SEARCH_TITLE,
+    OptimizerSection,
+)
 from discopop_library.ProjectManager.qt_gui.status import StatusLine
 from discopop_library.ProjectManager.qt_gui.suggestion_browser import open_suggestion_browser
 from discopop_library.ProjectManager.qt_gui.suggestion_selector import SuggestionSelector
-from discopop_library.ProjectManager.services import cluster_access
+from discopop_library.ProjectManager.qt_gui.system_setup import SystemSetupDialog, open_system_setup
+from discopop_library.ProjectManager.services import cluster_access, computer_measurement, optimizer_selection
 from discopop_library.ProjectManager.services.autotuner_results import (
+    PreviousResults,
     autotuner_results_exist,
     read_autotuner_applied_suggestions,
     read_autotuner_machine,
 )
-from discopop_library.ProjectManager.services.commands import autotuner_command
+from discopop_library.ProjectManager.services.commands import autotuner_command, optimizer_command
+from discopop_library.ProjectManager.services.optimizer_selection import SelectionMeasurement
+from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
 from discopop_library.ProjectManager.services.configurations import list_configurations
 from discopop_library.ProjectManager.services.jobs import (
     CancelPolicy,
@@ -66,8 +89,11 @@ from discopop_library.ProjectManager.services.jobs import (
     JobSpec,
     WorkEvent,
     WorkFinished,
+    WorkRunner,
 )
 from discopop_library.ProjectManager.services.patches import sort_suggestion_ids
+from discopop_library.ProjectManager.services.evaluation_progress import EvaluationProgress
+from discopop_library.ProjectManager.services.prediction_evaluation import get_thread_choices, read_predictions
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
     AutotuningFinished,
@@ -105,6 +131,10 @@ PREREQUISITE_TEXTS: Dict[str, Tuple[str, str]] = {
     ),
 }
 
+# the titles of the settings of each step
+SETTINGS_TITLES = {PREDICTION: "Prediction Settings", SEARCH: "Autotuning Settings"}
+SHARED_SETTINGS = "The cards Execution and Measurement apply to both steps."
+
 SEARCH_MODE = "search"
 EVALUATE_MODE = "evaluate"
 
@@ -128,11 +158,37 @@ _MAX_BUDGET_MINUTES = 100000
 # search cannot promise
 DEFAULT_ALGORITHM = "Hotspot-guided region descent"
 HOTSPOT_TYPES = ("yes", "maybe", "no")
-DESCRIPTION = "Searches for the fastest combination of suggestions by measuring them."
-NO_PLOT_TEXT = "Run the autotuner to see its progress here."
+DESCRIPTION = "Finds a fast combination of suggestions: predicted first, then measured."
+AUTOTUNING_HELP = (
+    "Both steps identify the combination of suggestions that is expected to speed up the program the most. They differ "
+    "in how they evaluate the combinations.\n\n"
+    "1 Prediction\n"
+    "Estimates the benefit of each loop from the hotspot data, without running the program. This is fast and takes all "
+    "inputs measured in the Hotspots stage into account, but is limited to do-all and reduction loops. Use Measure "
+    "Speedup to verify the estimated benefit, and Evaluate Prediction to compare the predicted with the measured "
+    "speedups of several configurations.\n\n"
+    "2 Autotuning\n"
+    "Builds and runs the program with many different combinations and selects the fastest one with a valid result "
+    "(checked by validate.sh). This is based on real measurements and supports all types of suggestions, but takes "
+    "considerably longer and only covers the selected configuration. As not every combination is tested, the best one "
+    "may be missed.\n\n"
+    "Recommendation: start with the prediction, and continue with the autotuning if the achieved speedup is not "
+    "sufficient. If both results are available, the better one is marked with ★ best."
+)
+FIND = "Predict Selection"
+UNMEASURED_TEXT = (
+    "The selection is only a prediction: neither its speedup nor the correctness of the results was checked. Continue?"
+)
+SLOWER_TEXT = "The selection was not faster than the sequential program. Continue anyway?"
+NO_PLOT_TEXT = (
+    "The autotuning searches for the fastest combination of suggestions by measuring many of them.\n"
+    "Run it to see its progress here."
+)
 WAITING_PLOT_TEXT = "Waiting for the first measurement…"
 # above this many ids the header chip names their number; the ids are behind its "Details"
 _MAX_CHIP_IDS = 6
+
+SYSTEM_TOOLTIP = "The values of this computer the prediction assumes."
 
 RESUME = "Resume"
 DISCARD_AND_START = "Discard and Start New"
@@ -147,6 +203,24 @@ def _set_state_text(label: QLabel, text: str, active: bool) -> None:
     """Show ``text`` in the normal text color when ``active``, else grayed out."""
     label.setText(text)
     label.setStyleSheet("" if active else f"color: {widgets.HINT_COLOR};")
+
+
+@dataclass
+class _SelectionRun:
+    """The measurement of the predicted selection."""
+
+    button: widgets.RunStopButton
+    request: AutotunerRequest
+    # still to be measured, one after the other
+    configurations: List[str]
+    previous_results: PreviousResults
+    suggestions: Tuple[str, ...]
+    evaluation: EvaluationProgress
+    # the one measured now
+    measuring: str = ""
+    failed: List[str] = field(default_factory=list)
+    # of that one; the charts keep showing the last search
+    progress: ProgressModel = field(default_factory=ProgressModel)
 
 
 class AutotuningPanel(Panel):
@@ -167,11 +241,17 @@ class AutotuningPanel(Panel):
         tabs: TabHost,
         parent: Optional[QWidget] = None,
         open_clusters: Callable[[], object] = lambda: None,
+        apply_selection: Callable[[Sequence[str]], object] = lambda _suggestions: None,
     ) -> None:
-        """``open_clusters`` shows *Settings > Clusters*."""
+        """``open_clusters`` shows *Settings > Clusters*, ``apply_selection`` the stage *Apply Suggestions* with the
+        given suggestions selected."""
         super().__init__(arguments, project_state, status, parent)
         self._tabs = tabs
         self._open_clusters = open_clusters
+        self._apply_selection = apply_selection
+        self._selection_run: Optional[_SelectionRun] = None
+        self._predicting = False
+        self._measurement: Optional[WorkRunner] = None  # of this computer
         self.running = False
         # a run on a cluster is about to start: login, first transfer
         self._preparing = False
@@ -181,13 +261,32 @@ class AutotuningPanel(Panel):
         # the window closes, and the search is to be resumed later
         self._leave = False
         self._unfinished: Optional[UnfinishedSearch] = None
+        self._system_window: Optional[SystemSetupDialog] = None
+        self.settings_step: Optional[str] = None  # whose settings are shown
         self._job: Optional[JobRunner] = None
         self._reported_not_applied = 0
         self.progress_model = ProgressModel()
 
         self.console = self.make_console()
+        self.find_button = widgets.RunStopButton(FIND, self.find_selection, self.stop)
         self.run_button = widgets.RunStopButton("Run Autotuning", self.run, self.stop)
-        self.header = widgets.PanelHeader("Autotuning", DESCRIPTION, [self.run_button])
+        # each step has its buttons next to its result, not in the header
+        self.header = widgets.PanelHeader(
+            "Autotuning", DESCRIPTION, [text_help_button(self, "Autotuning", AUTOTUNING_HELP)]
+        )
+        self.optimizer_section = OptimizerSection(
+            arguments.dot_dp,
+            self.find_button,
+            self.run_button,
+            self.apply_selection,
+            self.apply_search,
+            self.measure_selection,
+            self.evaluate_prediction,
+            self.stop,
+            lambda: self.running,
+            self._refresh_suggestions_display,
+            self.console.append_text,
+        )
         self.prerequisites_banner = widgets.WarningBanner()
         self.goto_profiling_button = widgets.primary_button(
             "Go to Profiling", lambda: self._tabs.show_tab(TAB_PROFILING)
@@ -205,14 +304,25 @@ class AutotuningPanel(Panel):
         self.unfinished_banner.add_action(self.discard_button)
 
         self.splitter = widgets.SettingsSplitter(self._build_left_side(), self._build_right_side(), _OPTIONS_MIN_WIDTH)
-        self.header.add_action(self.splitter.toggle_button, 0)
+        # both steps share the column at the left, which shows the settings of one of them
+        self.settings_buttons = {PREDICTION: QToolButton(), SEARCH: self.splitter.toggle_button}
+        self.settings_buttons[PREDICTION].setObjectName(widgets.FLAT_NAME)
+        self.splitter.toggle_button.clicked.disconnect()
+        for step, button in self.settings_buttons.items():
+            button.clicked.connect(lambda _checked=False, step=step: self._toggle_settings(step))
+        self.optimizer_section.add_settings_buttons(self.settings_buttons)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.header)
         layout.addWidget(self.prerequisites_banner)
         layout.addWidget(self.unfinished_banner)
         layout.addWidget(self.splitter, 1)
+        self._show_settings(None)
 
+        self.threads.currentTextChanged.connect(lambda _text: self._show_run_settings())
+        self.repetitions.valueChanged.connect(lambda _value: self._show_run_settings())
+        self.execution_section.changed.connect(self._show_run_settings)
+        self.execution_section.changed.connect(self._update_algorithm_hint)
         self._update_mode_widgets()
         self._update_algorithm_hint()
         self._update_ui()
@@ -228,21 +338,56 @@ class AutotuningPanel(Panel):
         project_state.subscribe(AutotuningChanged, lambda _event: self._refresh_suggestions_display())
         project_state.subscribe(AutotuningFinished, lambda _event: self._refresh_suggestions_display())
 
+    def _toggle_settings(self, step: str) -> None:
+        self._show_settings(None if step == self.settings_step else step)
+
+    def _show_settings(self, step: Optional[str]) -> None:
+        """Show the settings of the prediction or of the search; None: hide them."""
+        if step is not None:
+            self.settings_title.setText(SETTINGS_TITLES[step])
+            for card in self._search_cards:
+                card.setVisible(step == SEARCH)
+            self.system_card.setVisible(step == PREDICTION)
+        if step != self.settings_step:
+            self.splitter.settings_area.verticalScrollBar().setValue(0)
+        self.settings_step = step
+        self._update_execution_rows()
+        self.splitter.set_settings_visible(step is not None)
+        for button_step, button in self.settings_buttons.items():
+            button.setText("◂ Hide Settings" if button_step == step else "▸ Show Settings")
+            button.setToolTip(("Hide the " if button_step == step else "Show the ") + SETTINGS_TITLES[button_step])
+        self._show_run_settings()
+
+    def _update_execution_rows(self) -> None:
+        """Only a search has candidates that are built and run in parallel."""
+        self.execution_section.set_search(self.mode() == SEARCH_MODE and self.settings_step != PREDICTION)
+
     # ── building ─────────────────────────────────────────────────────────────
 
     def _build_left_side(self) -> QWidget:
         options = QWidget()
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
-        self.execution_section = ExecutionSection(self.arguments.project_dir, open_clusters=self._open_clusters)
-        self.execution_section.changed.connect(self._update_algorithm_hint)
-        options_layout.addWidget(self._build_settings())
-        options_layout.addWidget(self.execution_section)
-        options_layout.addWidget(self._build_selection())
-        options_layout.addWidget(self._build_advanced())
+        self.settings_title = widgets.heading_label("")
+        options_layout.addWidget(self.settings_title)
+        options_layout.addWidget(widgets.caption_label(SHARED_SETTINGS))
+        self.system_button = widgets.create_button("Set Up System…", self._open_system_setup)
+        self.system_button.setToolTip(SYSTEM_TOOLTIP)
+        self.system_card = widgets.FormSection("System")
+        self.system_card.add_widget(
+            widgets.hbox(self.system_button, None),
+            "The devices the prediction assumes, with their speedups and delays.",
+        )
+        options_layout.addWidget(self.system_card)
+        self._add_run_settings(options_layout)
+        self._search_cards = (self._build_settings(), self._build_selection(), self._build_advanced())
+        for card in self._search_cards:
+            options_layout.addWidget(card)
         return options
 
-    def _build_settings(self) -> QWidget:
+    def _add_run_settings(self, layout: QVBoxLayout) -> None:
+        """Where and how programs are measured, for the predicted selection and the search alike."""
+        self.execution_section = ExecutionSection(self.arguments.project_dir, open_clusters=self._open_clusters)
         self.threads = widgets.ThreadSelector()
         # Kept apart from the count used for the measured runs (Execute tab): the search performs one program
         # execution per candidate, so repeating every one of them multiplies the tuning time. It changes the
@@ -250,7 +395,53 @@ class AutotuningPanel(Panel):
         self.repetitions = QSpinBox()
         self.repetitions.setRange(1, _MAX_REPETITIONS)
         self.repetitions.setValue(DEFAULT_TUNING_REPETITIONS)
+        measurement = widgets.FormSection("Measurement")
+        measurement.add_row("Threads:", self.threads, "auto = CPU count / 2; custom counts can be typed.")
+        measurement.add_row(
+            "Repetitions:",
+            self.repetitions,
+            "Runs per candidate; the median decides its rank. Above 1 multiplies the tuning time. A predicted "
+            f"selection is measured with at least {optimizer_selection.MIN_REPETITIONS} runs.",
+        )
+        layout.addWidget(self.execution_section)
+        layout.addWidget(measurement)
 
+    def _show_run_settings(self) -> None:
+        execution, threads = self.execution_section, self.threads.value()
+        if execution.place == CLUSTER:
+            place = "the cluster " + execution.cluster if execution.cluster else "a cluster (none selected)"
+        else:
+            place = "Slurm" if execution.selected else "this computer"
+        if threads != widgets.THREAD_AUTO:
+            count = threads + " threads"
+        elif execution.place == CLUSTER:
+            count = "number of threads missing"
+        else:
+            count = f"{optimizer_selection.get_local_threads(threads)} threads"
+        runs = max(self.repetitions.value(), optimizer_selection.MIN_REPETITIONS)
+        self.optimizer_section.run_label.setText(
+            f"Measured on {place}, {count}, {runs} runs per program; the output is not checked"
+        )
+        self.optimizer_section.run_label.setVisible(not self.splitter.settings_visible())  # they say the same
+
+    def _prediction_threads(self) -> int:
+        """Predicted for the threads of the measurement; the nodes of a cluster are not known here."""
+        return optimizer_selection.get_local_threads(
+            "auto" if self.execution_section.selected else self.threads.value()
+        )
+
+    def _open_system_setup(self) -> None:
+        self._system_window = open_system_setup(
+            self,
+            self.arguments.dot_dp,
+            self._prediction_threads(),
+            self._refresh_suggestions_display,
+            lambda: self.running,
+            self.console.append_text,
+            self._system_window,
+        )
+
+    def _build_settings(self) -> QWidget:
         self.hotspot_type_checks: Dict[str, QCheckBox] = {}
         for hotspot_type in HOTSPOT_TYPES:
             check = QCheckBox(hotspot_type.upper())
@@ -287,12 +478,6 @@ class AutotuningPanel(Panel):
             "Correctness on:",
             self.correctness_combo,
             "Correctness is checked on this configuration; a smaller one than the tuning configuration saves time.",
-        )
-        section.add_row("Threads:", self.threads, "auto = CPU count / 2; custom counts can be typed.")
-        section.add_row(
-            "Repetitions:",
-            self.repetitions,
-            "Runs per candidate; the median decides its rank. Above 1 multiplies the tuning time.",
         )
         section.add_row(
             "Hotspot types:",
@@ -408,26 +593,54 @@ class AutotuningPanel(Panel):
         widgets.set_label_color(self.warning_label, mode_style.status_color(mode_style.NOT_APPLIED_STATUS))
         self.warning_label.hide()
 
-        canvas_widget, self.figure, self.canvas, _toolbar = chart_embedding.create_canvas()
+        canvas_widget, self.figure, self.canvas, toolbar = chart_embedding.create_canvas()
+        chart_area = chart_embedding.ScrollableChart(canvas_widget, self.canvas)
+        chart_area.set_needed_size(520, 260)
+        chart_page = QWidget()
+        chart_page.setLayout(widgets.vbox(chart_area, toolbar))  # the toolbar does not scroll
         # before the first event there is nothing to plot: a caption says what to do
         self.plot_empty_label = widgets.empty_state_label(NO_PLOT_TEXT)
         self.plot_stack = QStackedWidget()
         self.plot_stack.addWidget(self.plot_empty_label)
-        self.plot_stack.addWidget(canvas_widget)
+        self.plot_stack.addWidget(chart_page)
 
         plot_tab = QWidget()
         plot_layout = QVBoxLayout(plot_tab)
-        plot_layout.addLayout(tiles)
+        plot_layout.setContentsMargins(0, 0, 0, 0)
+        plot_layout.setSpacing(widgets.CARD_SPACING)
+        plot_layout.addWidget(self.optimizer_section)
         self.connection_banner = widgets.WarningBanner()
         self.login_button = widgets.primary_button("Log in", self._log_in_again)
         self.connection_banner.add_action(self.login_button)
         self.connection_banner.hide()
         plot_layout.addWidget(self.connection_banner)
-        plot_layout.addWidget(self.warning_label)
+        speedup_page = QWidget()
+        speedup_layout = QVBoxLayout(speedup_page)
+        speedup_layout.setContentsMargins(0, 0, 0, 0)
+        self.tiles = QWidget()
+        self.tiles.setLayout(tiles)
+        speedup_layout.addWidget(self.tiles)
+        speedup_layout.addWidget(self.warning_label)
+        speedup_layout.addWidget(self.plot_stack, 1)
         self.stage_view = StageGraphView()
+        self.search_pages = QStackedWidget()
+        self.search_pages.addWidget(speedup_page)
+        self.search_pages.addWidget(self.stage_view)
+        self.speedup_radio = QRadioButton("Speedup")
+        self.stages_radio = QRadioButton("Stages")
+        self.speedup_radio.setChecked(True)
+        self.stages_radio.toggled.connect(lambda checked: self.search_pages.setCurrentIndex(int(checked)))
+        self.search_choice = QWidget()
+        self.search_choice.setLayout(widgets.hbox(QLabel("Show:"), self.speedup_radio, self.stages_radio, None))
+        self.search_view = QWidget()
+        search_layout = widgets.vbox(self.search_choice, self.search_pages, margins=4)
+        search_layout.setStretchFactor(self.search_pages, 1)
+        self.search_view.setLayout(search_layout)
         self.views = QTabWidget()
-        self.views.addTab(self.plot_stack, "Speedup")
-        self.views.addTab(self.stage_view, "Stages")
+        self.views.addTab(self.optimizer_section.suggestions, "Selected Suggestions")
+        self.views.addTab(self.optimizer_section.chart, PREDICTION_TITLE)
+        self.views.addTab(self.search_view, SEARCH_TITLE)
+        self._show_plot_or_caption(NO_PLOT_TEXT)
         plot_layout.addWidget(self.views, 1)
         return plot_tab
 
@@ -483,6 +696,7 @@ class AutotuningPanel(Panel):
         self.search_space_selector.set_enabled(search)
         self.evaluate_selector.set_enabled(not search)
         self.algorithm_combo.setEnabled(search)
+        self._update_execution_rows()
         self._update_algorithm_hint()
         self._update_suggestion_count()
 
@@ -517,8 +731,9 @@ class AutotuningPanel(Panel):
         for button in (self.resume_button, self.discard_button):
             button.setEnabled(not self._preparing)
         # a running tuning keeps showing Stop and Run unavailable; _on_complete decides again at its end
-        self.run_button.setEnabled(missing is None and not self.running and not self._preparing)
-        self.run_button.setToolTip("" if missing is None else PREREQUISITE_TEXTS[missing][0])
+        for button in (self.find_button, self.run_button):
+            button.setEnabled(missing is None and not self.running and not self._preparing)
+            button.setToolTip("" if missing is None else PREREQUISITE_TEXTS[missing][0])
         self._tabs.set_tab_enabled(TAB_AUTOTUNING, True, "")
 
     def _refresh_suggestions_display(self) -> None:
@@ -530,6 +745,7 @@ class AutotuningPanel(Panel):
 
         if self.running:
             return  # the chip shows the run
+        self.optimizer_section.refresh(self.project_state.current_config)
         autotuner_executed = autotuner_results_exist(self.arguments.dot_dp)
         suggested_ids: List[str] = []
         machine = ""
@@ -540,7 +756,16 @@ class AutotuningPanel(Panel):
 
         # what the box "Selected Suggestion IDs" showed: the combination the last run chose
         chip = self.header.chip
-        if suggested_ids:
+        selection = self.optimizer_section.selection
+        measured_selection = self.optimizer_section.chip()
+        predicted_ids = sort_suggestion_ids(selection.suggestions) if selection is not None else []
+        # otherwise, a search of the autotuner which found something else has the best combination
+        if suggested_ids and suggested_ids != predicted_ids and self.optimizer_section.best == PREDICTION:
+            count = f"{len(predicted_ids)} predicted suggestions" if len(predicted_ids) != 1 else predicted_ids[0]
+            chip.set_status(widgets.CHIP_OK, "Best combination: " + count, ", ".join(predicted_ids))
+        elif measured_selection is not None and (not suggested_ids or suggested_ids == predicted_ids):
+            chip.set_status(*measured_selection)
+        elif suggested_ids:
             joined = ", ".join(suggested_ids)
             # another machine may prefer another combination
             measured = " (measured on " + machine + ")" if machine else ""
@@ -560,6 +785,12 @@ class AutotuningPanel(Panel):
         """Ingest one progress event and refresh the stage graph and the live plot."""
         if event.get("event") == "connection":
             self._show_connection(str(event.get("cluster", "")), bool(event.get("connected")))
+            return
+        if self._selection_run is not None:
+            self._selection_run.progress.ingest(event)
+            self._selection_run.evaluation.ingest(event)
+            self.optimizer_section.measuring_row.update_progress()
+            self._announce_not_applied(event)
             return
         self.stage_view.ingest(event)
         if event.get("event") in STAGE_EVENTS:
@@ -615,6 +846,10 @@ class AutotuningPanel(Panel):
         else:
             self.plot_empty_label.setText(text)
             self.plot_stack.setCurrentIndex(0)
+        has_plot = self.plot_stack.currentIndex() == 1
+        self.tiles.setVisible(has_plot)
+        # the stages come before the first measurement
+        self.search_choice.setVisible(has_plot or self.running or bool(self.stage_view.model.stages))
 
     def _redraw_plot(self) -> None:
         autotuning_chart.render(self.figure, self.progress_model)
@@ -729,15 +964,64 @@ class AutotuningPanel(Panel):
             then(True)
 
     def run(self) -> None:
+        """Start the search of the autotuner."""
+        self._run_if_possible(self._start, SEARCH)
+
+    def measure_selection(self) -> None:
+        """Compare the predicted selection with the sequential program."""
+
+        def start(request: AutotunerRequest) -> None:
+            self._start_measurement(request, self.optimizer_section.measure_button, [request.configuration])
+
+        self._run_if_possible(start, PREDICTION)
+
+    def evaluate_prediction(self) -> None:
+        """Compare the predicted with the measured speedups, for configurations the user chooses."""
+        if not self._can_start():
+            return
+
+        predictions = read_predictions(self.arguments.dot_dp)
+        threads = predictions.threads or self._prediction_threads()
+        uses_slurm = self.execution_section.selected
+
+        def start(configurations: List[str], counts: List[int]) -> None:
+            def measure(request: AutotunerRequest) -> None:
+                if request.slurm is None:
+                    # compared with the prediction, whatever the settings of the measurement say by now
+                    others = tuple(count for count in counts if count != threads)
+                    request = replace(request, threads=str(threads), scaling_threads=others)
+                self._start_measurement(request, self.optimizer_section.evaluate_button, configurations)
+
+            self._run_if_possible(measure, PREDICTION)
+
+        ConfigurationDialog(
+            {
+                name: name in predictions.by_configuration
+                for name in list_configurations(self.arguments.project_config_dir)
+            },
+            self.project_state.current_config or "",
+            # the prediction is for this computer: how the program scales on another one is not evaluated
+            [] if uses_slurm else get_thread_choices(os.cpu_count() or 1, threads),
+            threads,
+            start,
+            self,
+        ).open()
+
+    def _can_start(self) -> bool:
         if self.running or self._preparing:
             dialogs.show_error(self, "Already Running", "Autotuning is already running.")
-            return
+            return False
         if not self.project_state.current_config:
             dialogs.show_error(self, "No Configuration Selected", "Please select a configuration first.")
-            return
+            return False
         missing = autotuning_missing(self.arguments.dot_dp)
         if missing is not None:
             dialogs.show_error(self, "Prerequisites Not Met", "\n\n".join(PREREQUISITE_TEXTS[missing]))
+            return False
+        return True
+
+    def _run_if_possible(self, start: Callable[[AutotunerRequest], None], step: str) -> None:
+        if not self._can_start():
             return
         self._update_unfinished()
         if self._unfinished is not None:
@@ -750,22 +1034,25 @@ class AutotuningPanel(Panel):
             if action == RESUME:
                 self.resume()
             elif action == DISCARD_AND_START:
-                self._discard(self._run_new)
+                self._discard(lambda: self._run_new(start, step))
             return
-        self._run_new()
+        self._run_new(start, step)
 
-    def _run_new(self) -> None:
+    def _run_new(self, start: Callable[[AutotunerRequest], None], step: str) -> None:
         if self.execution_section.place != CLUSTER:
-            self._start(self._snapshot_request())
+            start(self._snapshot_request())
         elif not self.execution_section.cluster:
+            self._show_settings(step)
             dialogs.show_error(self, "No Cluster Selected", "Set up a cluster in the card Execution first.")
         elif self.threads.value() == widgets.THREAD_AUTO:
+            self._show_settings(step)
             text = "Enter the number of threads: the nodes of the cluster differ from this computer."
             dialogs.show_error(self, "Number of Threads", text)
+            self.threads.setFocus()
         else:
-            self._prepare(self._snapshot_request(), self.execution_section.cluster)
+            self._prepare(self._snapshot_request(), self.execution_section.cluster, start)
 
-    def _prepare(self, request: AutotunerRequest, cluster: str) -> None:
+    def _prepare(self, request: AutotunerRequest, cluster: str, begin: Callable[[AutotunerRequest], None]) -> None:
         """Log in on the cluster, and ask before the project is transferred for the first time."""
         self._preparing = True
         self.run_button.setEnabled(False)
@@ -777,7 +1064,7 @@ class AutotuningPanel(Panel):
             self.execution_section.connection.refresh()
             self.update_tab_state()
             if start:
-                self._start(request)
+                begin(request)
             else:
                 self.status.set("Autotuning was not started", widgets.STATUS_IDLE, reset_ms=3000)
 
@@ -799,6 +1086,190 @@ class AutotuningPanel(Panel):
 
         log_in(self, cluster, logged_in)
 
+    def find_selection(self) -> None:
+        """Let the optimizer predict a selection, on this computer."""
+        if not self._can_start():
+            return
+        dot_dp = self.arguments.dot_dp
+        obstacle = optimizer_selection.prediction_obstacle(dot_dp)
+        optimizer_selection.discard_selection(dot_dp)
+        self.optimizer_section.refresh(self.project_state.current_config, obstacle or "")
+        self.views.setCurrentWidget(self.optimizer_section.chart)
+        if obstacle is not None:
+            return
+        self._predicting = True
+        self.optimizer_section.start_waiting()
+        remote = self.execution_section.selected
+        threads = self._prediction_threads()
+        command = optimizer_command()
+        env = {**os.environ, "OMP_NUM_THREADS": str(threads)}
+        self._begin(self.find_button, "Predicting the best selection...", "Predicting…")
+        self.console.set_text("")
+        self.console.append_text(f"Predicting the most beneficial selection for {threads} threads...\n")
+        if remote:
+            self.console.append_text("The prediction assumes this computer, the measurement uses the cluster.\n")
+        spec = JobSpec(command, dot_dp, CancelPolicy.SIGTERM_GROUP, env, new_session=True)
+        if computer_measurement.is_needed(dot_dp, threads):
+            self._measure_computer(threads, lambda: self._start_job(spec))
+        else:
+            self._start_job(spec)
+
+    def _measure_computer(self, threads: int, then: Callable[[], None]) -> None:
+        """Before the first prediction on this computer; the user has to accept or decline the formulas."""
+
+        def end(measurement: Optional[ComputerMeasurement], decision: Optional[Decision], error: str) -> None:
+            self._measurement = None
+            if decision is not None:
+                try:
+                    decision.store(self.arguments.dot_dp, threads)
+                except (SystemStoreError, OSError) as store_error:
+                    self.console.append_text(f"The decision could not be stored: {store_error}\n")
+            elif not error and (measurement is None or measurement.loop_models is not None):
+                # stopped, or closed without a decision: the next prediction asks again
+                self.console.append_text("The prediction was not started, as the measurement was not accepted.\n")
+                self._end_prediction(None, True)
+                return
+            # the optimizer copes with missing formulas
+            self.optimizer_section.waiting_page.start()
+            then()
+
+        self.optimizer_section.waiting_page.show_measurement()
+        system = self.optimizer_section.load_system()
+        self._measurement = measure_and_review(self, threads, system, self.console.append_text, end)
+
+    def _end_prediction(self, returncode: Optional[int], cancelled: bool) -> None:
+        """``returncode``: None if the optimizer could not be started."""
+        self._predicting = False
+        self.optimizer_section.end_waiting()
+        self._end_run(self.find_button)
+        if cancelled:
+            self.status.set("Stopped", widgets.STATUS_IDLE, reset_ms=3000)
+        elif returncode != 0 or self.optimizer_section.selection is None:
+            self._show_failure("Prediction failed", "The optimizer failed, see its output below.")
+        else:
+            self.status.set("Predicted a selection", widgets.STATUS_OK, reset_ms=6000)
+
+    def _show_failure(self, title: str, error: str) -> None:
+        self.output_requested.emit()
+        self.optimizer_section.refresh(self.project_state.current_config, error, title)
+        self.header.chip.set_status(widgets.CHIP_ERROR, title, error)
+        self.status.set(title, widgets.STATUS_FAIL, reset_ms=3000)
+
+    def _start_measurement(
+        self, request: AutotunerRequest, button: widgets.RunStopButton, configurations: List[str]
+    ) -> None:
+        section = self.optimizer_section
+        if section.selection is None or not section.selection.suggestions:
+            return
+        dot_dp = self.arguments.dot_dp
+        self._selection_run = _SelectionRun(
+            button,
+            request,
+            list(configurations),
+            PreviousResults(dot_dp),
+            section.selection.suggestions,
+            EvaluationProgress(
+                configurations, optimizer_selection.get_local_threads(request.threads), len(request.scaling_threads)
+            ),
+        )
+        section.measuring_row.start(self._selection_run.evaluation)
+        section.evaluation_radio.setChecked(True)
+        self._begin(button, "Measuring the speedup...", "Measuring…")
+        self.views.setCurrentWidget(section.chart)
+        self.console.set_text("")
+        self._measure_next(self._selection_run)
+
+    def _continue_measurement(self, run: _SelectionRun, returncode: Optional[int], cancelled: bool) -> None:
+        """One configuration was measured. ``returncode``: None if the tuner could not be started."""
+        measurement: Optional[SelectionMeasurement] = None
+        if returncode == 0 and not cancelled:
+            cluster = run.request.slurm.cluster if run.request.slurm is not None else ""
+            threads = optimizer_selection.get_local_threads(run.request.threads)
+            measurement = optimizer_selection.get_measurement(run.progress, run.measuring, threads, cluster)
+        run.previous_results.restore(run.measuring)
+        if cancelled:
+            self._end_measurement("", stopped=True)
+            return
+        if measurement is None:
+            optimizer_selection.discard_measurement(self.arguments.dot_dp, run.measuring)
+            run.failed.append(run.measuring)
+        else:
+            optimizer_selection.store_measurement(self.arguments.dot_dp, measurement)
+        if run.configurations:
+            self.optimizer_section.refresh(self.project_state.current_config)
+            self.optimizer_section.disable_actions()
+            self._measure_next(run)
+        elif run.failed:
+            self._end_measurement(
+                "Not measured: " + ", ".join(run.failed) + ". The sequential program does not compile or run, or the "
+                "patches were refused. The output below tells the reason."
+            )
+        else:
+            self._end_measurement("")
+
+    def _measure_next(self, run: _SelectionRun) -> None:
+        dot_dp = self.arguments.dot_dp
+        run.measuring = run.configurations.pop(0)
+        run.progress = ProgressModel()
+        run.evaluation.enter(run.measuring)
+        self.optimizer_section.measuring_row.update_progress()
+        self.optimizer_section.show_step(
+            self.optimizer_section.measure_label,
+            "Comparing the selection with the sequential program: " + run.measuring,
+        )
+        self._launch_tuner(
+            autotuner_command(
+                replace(
+                    run.request,
+                    configuration=run.measuring,
+                    # only this combination: none of the options of a search apply
+                    algorithm="0",
+                    hotspot_types="yes,no,maybe",
+                    repetitions=max(run.request.repetitions, optimizer_selection.MIN_REPETITIONS),
+                    local_workers=1,
+                    mode=EVALUATE_MODE,
+                    evaluate_ids=run.suggestions,
+                    exact_combination=True,
+                    search_space_ids=None,
+                    time_budget_s=0.0,
+                    correctness_config="",
+                ),
+                dot_dp,
+            ),
+            run.request.slurm.cluster if run.request.slurm is not None else "",
+            run.request.slurm is not None,
+        )
+
+    def _end_measurement(self, error: str, stopped: bool = False) -> None:
+        run, self._selection_run = self._selection_run, None
+        assert run is not None
+        self.optimizer_section.measuring_row.stop()
+        self._end_run(run.button)
+        self.project_state.publish(AutotuningFinished())
+        if error:
+            self._show_failure("Measurement failed", error)
+            return
+        if stopped:
+            self.status.set("Stopped", widgets.STATUS_IDLE, reset_ms=3000)
+        else:
+            self.status.set("Measured the speedup", widgets.STATUS_OK, reset_ms=6000)
+            if self.optimizer_section.verdict == GOOD:
+                self.run_succeeded.emit()
+
+    def apply_selection(self) -> None:
+        section = self.optimizer_section
+        if section.selection is None or self.running:
+            return
+        if section.verdict != GOOD:
+            question = SLOWER_TEXT if section.measurements else UNMEASURED_TEXT
+            if not dialogs.ask_yes_no(self, "Apply Selection", question):
+                return
+        self._apply_selection(section.selection.suggestions)
+
+    def apply_search(self) -> None:
+        if not self.running:
+            self._apply_selection(self.optimizer_section.search.suggestions)
+
     def _start(self, request: AutotunerRequest) -> None:
         self._launch(
             autotuner_command(request, self.arguments.dot_dp),
@@ -810,43 +1281,47 @@ class AutotuningPanel(Panel):
     def _launch(
         self, command: List[str], cluster: str, uses_slurm: bool, announce: Callable[[], object] = lambda: None
     ) -> None:
-        self.running = True
-        self._uses_slurm = uses_slurm
-        self._update_unfinished()
-        self.run_button.set_running(True)
-        self.set_busy(True)
-        self.output_requested.emit()
-        self.status.set("Autotuning in progress...", widgets.STATUS_BUSY)
-        self.header.chip.set_status(widgets.CHIP_BUSY, "Tuning…")
+        self._begin(self.run_button, "Autotuning in progress...", "Tuning…")
+        self.optimizer_section.show_step(self.optimizer_section.search_label, "Measuring combinations…")
+        self.views.setCurrentWidget(self.search_view)
         self.console.set_text("")
+        self.console.append_text("Starting autotuning...\n")
+        announce()
+        self._start_live_plot()
+        self._launch_tuner(command, cluster, uses_slurm)
 
-        # start a fresh live plot for this run
+    def _begin(self, button: widgets.RunStopButton, status: str, chip: str) -> None:
+        self.running = True
+        self._update_unfinished()
+        button.set_running(True)
+        self.update_tab_state()
+        self.optimizer_section.disable_actions()
+        self.set_busy(True)
+        if button is self.run_button:
+            self.output_requested.emit()  # the other steps are short, and their chart needs the room
+        self.status.set(status, widgets.STATUS_BUSY)
+        self.header.chip.set_status(widgets.CHIP_BUSY, chip)
+
+    def _start_live_plot(self) -> None:
         self.progress_model = ProgressModel()
         self.stage_view.set_model(StageGraphModel())
         self.stage_view.follow_check.setChecked(True)
-        self._reported_not_applied = 0
         self._show_plot_or_caption(WAITING_PLOT_TEXT)
         self._redraw_plot()
         self._update_tiles()
 
+    def _launch_tuner(self, command: List[str], cluster: str, uses_slurm: bool) -> None:
+        self._uses_slurm = uses_slurm
+        self._reported_not_applied = 0
         self._running_on = cluster
-        dot_discopop = self.arguments.dot_dp
-        self.console.append_text("Starting autotuning...\n")
-        announce()
-
-        events: "queue.Queue[JobEvent]" = queue.Queue()
         # SIGINT (not SIGTERM/terminate()) so the autotuner's search loop takes the same KeyboardInterrupt path as a
         # manual Ctrl+C, letting it finish gracefully and save the best solution found so far. Sent to the process
         # group as a terminal does, so the program it is measuring stops too instead of running on.
-        job = JobRunner(
-            JobSpec(
-                command,
-                cwd=dot_discopop,
-                cancel_policy=CancelPolicy.SIGINT_GROUP,
-                new_session=True,
-            ),
-            events,
-        )
+        self._start_job(JobSpec(command, self.arguments.dot_dp, CancelPolicy.SIGINT_GROUP, new_session=True))
+
+    def _start_job(self, spec: JobSpec) -> None:
+        events: "queue.Queue[JobEvent]" = queue.Queue()
+        job = JobRunner(spec, events)
         self._job = job
         QtJobAdapter(self, events, self._on_job_event).start()
         job.start()
@@ -857,15 +1332,23 @@ class AutotuningPanel(Panel):
             # Structured progress events drive the live plot and are kept out of the console; everything else is
             # echoed to the console. Events are extracted from anywhere in the line: stdout and stderr share one
             # stream, so a progress bar redraw can leave its bar text in front of an event.
-            progress_events, residual = split_progress_events(event.line + "\n")
+            if self._predicting:
+                prefix, ingest = OPTIMIZER_PREFIX, self.optimizer_section.waiting_page.ingest
+            else:
+                prefix, ingest = PROGRESS_PREFIX, self._on_progress
+            progress_events, residual = split_progress_events(event.line + "\n", prefix)
             for progress_event in progress_events:
-                self._on_progress(progress_event)
+                ingest(progress_event)
             cleaned = clean_ansi_output(residual.rstrip("\n"))
             if cleaned:
                 self.console.append_text(cleaned + "\n")
         elif isinstance(event, JobFinished):
             self._job = None
-            if event.cancelled:
+            if self._predicting:
+                self._end_prediction(event.returncode, event.cancelled)
+            elif self._selection_run is not None:
+                self._continue_measurement(self._selection_run, event.returncode, event.cancelled)
+            elif event.cancelled:
                 # the tuner keeps what it measured until the stop, whatever its exit code
                 self.console.append_text("\nAutotuning stopped.\n")
                 self._on_complete(stopped=True)
@@ -878,7 +1361,12 @@ class AutotuningPanel(Panel):
         elif isinstance(event, JobFailedToStart):
             self._job = None
             self.console.append_text(f"\nError: {event.error}\n")
-            self._on_complete(error=True)
+            if self._predicting:
+                self._end_prediction(None, False)
+            elif self._selection_run is not None:
+                self._continue_measurement(self._selection_run, None, False)
+            else:
+                self._on_complete(error=True)
 
     def _snapshot_request(self) -> AutotunerRequest:
         """Read the panel into an immutable request."""
@@ -971,7 +1459,7 @@ class AutotuningPanel(Panel):
         """The cluster a search is running on; empty: none."""
         return self._running_on
 
-    def _on_complete(self, error: bool = False, stopped: bool = False) -> None:
+    def _end_run(self, button: widgets.RunStopButton) -> None:
         self.running = False
         self._running_on = ""
         self.connection_banner.hide()
@@ -983,11 +1471,14 @@ class AutotuningPanel(Panel):
         self._load_progress_from_file()
         self._show_plot_or_caption(NO_PLOT_TEXT)
 
-        self.run_button.set_running(False, enabled_after=autotuning_missing(self.arguments.dot_dp) is None)
+        button.set_running(False, enabled_after=autotuning_missing(self.arguments.dot_dp) is None)
+        self.update_tab_state()
 
         self.set_busy(False)
         self._refresh_suggestions_display()
 
+    def _on_complete(self, error: bool = False, stopped: bool = False) -> None:
+        self._end_run(self.run_button)
         if stopped:
             self.project_state.publish(AutotuningFinished())
             self.status.set("Autotuning stopped", widgets.STATUS_IDLE, reset_ms=3000)
@@ -1012,14 +1503,18 @@ class AutotuningPanel(Panel):
     def stop(self) -> None:
         if self._job is not None:
             self._job.cancel()
-        self.run_button.set_stopping()
+        if self._measurement is not None:
+            self._measurement.cancel()  # ends with the benchmark, which takes some seconds
+        tuning = not self._predicting and self._selection_run is None
+        for button in (self.find_button, self.optimizer_section.measure_button, self.run_button):
+            button.set_stopping()  # only the running one
         self.project_state.publish(ResultsChanged())
-        self.status.set("Stopping autotuning...", widgets.STATUS_STOP)
+        self.status.set("Stopping autotuning..." if tuning else "Stopping...", widgets.STATUS_STOP)
 
     def confirm_close(self) -> bool:
         """Ask what becomes of a running search when the window closes; whether it may."""
-        if self._job is None:
-            return True
+        if self._job is None or self._predicting or self._selection_run is not None:
+            return True  # nothing worth to be resumed: both steps are quickly repeated
         if self._uses_slurm:
             waiting = "Its Slurm jobs go on, and their results are collected when the search is resumed."
         else:

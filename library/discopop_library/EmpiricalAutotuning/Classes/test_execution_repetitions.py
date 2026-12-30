@@ -170,3 +170,22 @@ def test_a_repeated_result_states_what_its_time_rests_on() -> None:
     result = ExecutionResult(4.1, 0, True, True, repetition_runtimes=[4.1, 4.05, 6.8])
     assert "median of 3" in str(result)
     assert "4.05-6.8" in str(result)
+
+
+def test_the_validation_can_be_skipped(
+    arguments: AutotunerArguments, calls: List[_RecordedCall], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    validated: List[bool] = []
+
+    def validate(*_arguments: Any, **_options: Any) -> _NoValidation:
+        validated.append(True)
+        return _NoValidation()
+
+    monkeypatch.setattr(code_configuration_module, "run_validation_phase", validate)
+    for skip in (False, True):
+        arguments.skip_validation = skip
+        configuration = _configuration(tmp_path)
+        configuration.execute_only(arguments, timeout=None, thread_count=4)
+        result = configuration.execution_result
+        assert result is not None and result.result_valid
+    assert validated == [True]

@@ -5,10 +5,12 @@
 # This software may be modified and distributed under the terms of
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
+import sys
 import cProfile
 import os.path
 import pstats
 import warnings
+from pathlib import Path
 
 import jsonpickle  # type: ignore
 
@@ -30,26 +32,32 @@ from discopop_library.discopop_optimizer.Variables.ExperimentUtils import (
     export_to_json,
     initialize_free_symbol_ranges_and_distributions,
 )
-from discopop_library.discopop_optimizer.classes.system.system_utils import generate_default_system_configuration
+from discopop_library.discopop_optimizer.classes.system.calibration import prepare_system_configuration
 from discopop_library.discopop_optimizer.interactive.interactive_optimizer import run_interactive_optimizer
 from discopop_library.discopop_optimizer.optimization.evaluate_all_decision_combinations import (
     evaluate_all_decision_combinations,
 )
 from discopop_library.discopop_optimizer.optimization.evolutionary_algorithm import perform_evolutionary_search
-from discopop_library.discopop_optimizer.optimization.greedy import greedy_search
+from discopop_library.discopop_optimizer.optimization.greedy import get_optimizer_output_pattern, greedy_search
+from discopop_library.discopop_optimizer.optimization.cost_tree import COST_TREE_FILE, write_cost_tree
+from discopop_library.discopop_optimizer.optimization.measured_selection import (
+    SELECTION_FILE,
+    load_measurements,
+    select_by_measurements,
+)
 from discopop_library.discopop_optimizer.suggestions.optimizers.main import optimize_suggestions
 from discopop_library.discopop_optimizer.utilities.insert_device_switch_nodes import (  # noqa: F401  used by the commented-out code
     insert_device_switch_nodes,
 )
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
+from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
+from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import CostModelPlotter
 from discopop_library.global_data.version.utils import get_version
 from discopop_library.result_classes.DetectionResult import DetectionResult
 from discopop_library.discopop_optimizer.classes.system.System import System
-from discopop_library.discopop_optimizer.Microbench.ExtrapInterpolatedMicrobench import (
-    ExtrapInterpolatedMicrobench,
-)
-from discopop_library.discopop_optimizer.Microbench.Microbench import MicrobenchType
+from discopop_library.discopop_optimizer.Microbench.model_loader import BENCH_TYPES, load_parallel_loop_model
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
+from discopop_library.discopop_optimizer.utilities import progress
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_available_decisions_for_functions,
     show,
@@ -60,13 +68,38 @@ from discopop_library.HostpotLoader.hostpot_loader import run as load_hotspots
 
 
 def run(arguments: OptimizerArguments) -> None:
+    # the cost models are created by recursive functions, which descend once per node of a function
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 100000))
     if arguments.interactive:
         run_interactive_optimizer(arguments)
     else:
         run_passive_optimizer(arguments)
 
 
+def _load_parallel_loop_models(system: System, arguments: OptimizerArguments) -> None:
+    """The formulas of the given files replace the ones stored with the system."""
+    host = system.get_device(system.get_host_device_id())
+    threads = int(host.get_thread_count())
+    paths = {"do_all": arguments.doall_microbench_file, "reduction": arguments.reduction_microbench_file}
+    for suggestion_type, path in paths.items():
+        if path != "None":
+            model = load_parallel_loop_model(path, BENCH_TYPES[suggestion_type])
+            if threads <= model.max_threads:
+                system.set_parallel_loop_model(host, suggestion_type, model)
+            else:
+                warnings.warn(
+                    f"{path} is not used: it was measured with up to {model.max_threads} threads, not with {threads}."
+                )
+        if system.get_parallel_loop_model(host, suggestion_type) is not None:
+            source = "formula of the microbenchmarks"
+        else:
+            source = f"speedup {float(host.get_measured_speedup()):g} and start-up delay"
+        print(f"Costs of parallel loops ({suggestion_type}, {threads} threads): {source}")
+
+
 def run_passive_optimizer(arguments: OptimizerArguments) -> None:
+    progress.enable(arguments.progress_events)
+    progress.report_phase(progress.LOADING)
 
     # check prerequisites and setup folder structure
     if arguments.verbose:
@@ -76,6 +109,9 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     setup_optimizer(os.getcwd())
 
     optimizer_dir = os.path.join(os.getcwd(), "optimizer")
+    # never leave the selection of an earlier run
+    Path(optimizer_dir, SELECTION_FILE).unlink(missing_ok=True)
+    Path(optimizer_dir, COST_TREE_FILE).unlink(missing_ok=True)
     explorer_dir = os.path.join(os.getcwd(), "explorer")
     profiler_dir = os.path.join(os.getcwd(), "profiler")
     pattern_file_path = os.path.join(explorer_dir, "patterns.json")
@@ -92,8 +128,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
             + "\nExpected file: "
             + file_mapping_path
         )
-    if not os.path.exists(arguments.system_configuration_path):
-        generate_default_system_configuration(arguments.system_configuration_path)
+    prepare_system_configuration(arguments)
 
     # create a new session, load data from previous steps)
     if arguments.verbose:
@@ -149,7 +184,6 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         print("Done")
 
     # define System
-    # todo make system user-configurable, or detect it using a set of benchmarks
     system = System(arguments)
 
     # todo connections between devices might happen as update to host + update to second device.
@@ -157,33 +191,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     # todo check if OpenMP allows direct data transfers between devices
 
     # load overhead measurements into system if existent
-    if arguments.doall_microbench_file != "None":
-        # construct and set overhead model for doall suggestions
-        system.set_device_doall_overhead_model(
-            system.get_device(system.get_host_device_id()),
-            ExtrapInterpolatedMicrobench(arguments.doall_microbench_file).getFunctionSympy(
-                benchType=MicrobenchType.DOALL
-            ),
-            arguments,
-        )
-        # construct and set overhead model for doall suggestions with shaed clause
-        system.set_device_doall_shared_overhead_model(
-            system.get_device(system.get_host_device_id()),
-            ExtrapInterpolatedMicrobench(arguments.doall_microbench_file).getFunctionSympy(
-                benchType=MicrobenchType.SHARED
-            ),
-            arguments,
-        )
-
-    if arguments.reduction_microbench_file != "None":
-        # construct and set overhead model for reduction suggestions
-        system.set_reduction_overhead_model(
-            system.get_device(system.get_host_device_id()),
-            ExtrapInterpolatedMicrobench(arguments.reduction_microbench_file).getFunctionSympy(
-                benchType=MicrobenchType.FOR
-            ),
-            arguments,
-        )
+    _load_parallel_loop_models(system, arguments)
 
     # define Experiment
     experiment = Experiment(file_mapping, system, detection_result, profiler_dir, arguments, hotspot_functions)
@@ -193,6 +201,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         experiment.profile.enable()  # type: ignore
 
     # build optimization graph
+    progress.report_phase(progress.GRAPH)
     if arguments.verbose:
         print("Creating optimization graph...")
     create_optimization_graph(experiment, arguments)
@@ -239,14 +248,32 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     if arguments.single_suggestions:
         calculate_data_movement(experiment)
 
+    evaluator = SymbolicEvaluator(experiment, arguments)
+    plotter = CostModelPlotter(evaluator)
+
     # apply optimization steps if requested
+    progress.report_phase(progress.SELECTION)
     best_configuration = None
     if arguments.optimization_level != 0:
         # calculate options for easy access
         available_decisions = get_available_decisions_for_functions(experiment.optimization_graph, arguments)
 
         if arguments.optimization_level == 1:
-            best_configuration = greedy_search(experiment, available_decisions, arguments, optimizer_dir)
+            measurements = load_measurements(os.getcwd())
+            if measurements is not None:
+                configuration = select_by_measurements(evaluator, measurements, optimizer_dir)
+                best_configuration = get_optimizer_output_pattern(
+                    configuration, evaluator.evaluate(configuration)[1], optimizer_dir, experiment
+                )
+            else:
+                if hotspot_functions:
+                    print(
+                        "The hotspot data does not hold how often the loops were entered (measured by an older "
+                        "version). Measure again to select the loops by their behavior in the measured runs."
+                    )
+                best_configuration = greedy_search(
+                    experiment, available_decisions, arguments, optimizer_dir, evaluator, plotter
+                )
         elif arguments.optimization_level == 2:
             # perform evolutionary search
             best_configuration = perform_evolutionary_search(
@@ -265,6 +292,9 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
 
         print("BEST CONFIGURATION: ", best_configuration)
 
+    progress.report_phase(progress.COSTS)
+    write_cost_tree(evaluator, best_configuration.decisions if best_configuration is not None else [], optimizer_dir)
+    progress.report_phase(progress.TRANSFERS)
     if best_configuration is not None:
         # calculate updates for best_configuration
         updates = new_calculate_data_transfers(experiment.optimization_graph, best_configuration.decisions, experiment)
@@ -286,9 +316,14 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
             stats.print_stats()
         del experiment.profile  # type: ignore
 
+    progress.report_phase(progress.SAVING)
     # save full experiment to disk
     export_to_json(experiment, optimizer_dir)
     # save updated patterns.json to disk
     export_patterns_to_json(experiment, os.path.join(optimizer_dir, "patterns.json"))
     # save updated detection_result to disk
     export_detection_result_to_json(experiment, os.path.join(optimizer_dir, "detection_result_dump.json"))
+
+    # show the predicted execution times. The results are saved already, so this can be interrupted
+    plotter.print_summary(best_configuration.decisions if best_configuration is not None else [])
+    progress.save_times(optimizer_dir)

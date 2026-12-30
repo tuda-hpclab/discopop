@@ -176,7 +176,12 @@ def _check_ids(project: pathlib.Path) -> None:
 
     results = sorted(_private(project).glob("hotspot_result_*.txt"))
     assert len(results) == 1
-    assert len(results[0].read_text().splitlines()) == len(rows)
+    lines = results[0].read_text().splitlines()
+    assert len(lines) == len(rows)
+    # id, seconds and the number of entries: main runs once
+    main_id = next(fields[0] for fields in rows if fields[-1] == "main")
+    assert all(len(line.split()) == 3 for line in lines)
+    assert next(line.split()[2] for line in lines if line.split()[0] == main_id) == "1"
 
 
 @pytest.fixture(scope="module")

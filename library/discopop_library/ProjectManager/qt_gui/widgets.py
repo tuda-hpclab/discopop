@@ -444,7 +444,8 @@ def _control_rules(palette: QPalette) -> str:
         [
             # tab widgets: the titles as text underlined in the accent when selected, the pane as a card
             f"QTabWidget::pane {{ border: 1px solid {border}; border-radius: 10px; background-color: {surface};"
-            " top: -1px; }",
+            # the padding keeps the square corners of the contents off the round ones of the frame
+            " top: -1px; padding: 4px; }",
             "QTabWidget::tab-bar { left: 10px; }",
             "QTabWidget > QTabBar::tab { background: transparent; border: none; border-bottom: 2px solid transparent;"
             f" padding: 6px 12px; margin-right: 2px; color: {secondary}; }}",
@@ -457,6 +458,8 @@ def _control_rules(palette: QPalette) -> str:
             f"QTableView, QTreeView {{ background-color: palette(base); border: 1px solid {border};"
             " border-radius: 6px; gridline-color: transparent; alternate-background-color: palette(alternate-base);"
             f" selection-background-color: {selected}; selection-color: palette(text); outline: 0; }}",
+            # in a tab, the frame of the pane is enough
+            "QTabWidget QTableView, QTabWidget QTreeView { border: none; border-radius: 0px; }",
             f"QTableView::item:hover, QTreeView::item:hover {{ background-color: {hover}; }}",
             f"QTableView::item:selected, QTreeView::item:selected {{ background-color: {selected};"
             " color: palette(text); }",

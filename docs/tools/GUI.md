@@ -237,20 +237,72 @@ The right side shows *Results* (one row per suggestion) and *Patch*, the patch o
 ![A run that repairs several suggestions at the same time: the chip counts the finished ones](../assets/screenshots/gui_patch_repair_running.svg)
 
 ## Autotuning
+The stage finds a fast combination of suggestions for the selected configuration in two steps. The card at the top has a row for each of them, with its result and its buttons; the recommended next action is highlighted. **Help** explains how the steps differ.
+
+**1 Prediction**
+
+- **Predict Selection** lets the [optimizer](Optimizer.md) select the most beneficial do-all and reduction loops from the hotspot data; nothing is executed. It needs hotspot data with the number of loop entries; the stage asks for a new measurement if an older version measured it. It assumes this computer with the number of threads of the measurement, also if the measurement runs on a cluster.
+- **Measure Speedup** runs the sequential program and the program with exactly this selection, at least three times each. Only the run times are compared: `validate.sh` is not run (the *Execute* stage does that), and the results and charts of an earlier search are kept.
+- **Evaluate Prediction…** does the same for the configurations and the numbers of threads you check, to tell how well the prediction describes the behavior of the program. Further numbers of threads can be entered in the text field, e.g. `6, 12`. Meanwhile, a progress bar above the results shows what is running and how many of the measurements are done. The number of threads of the prediction is always measured; the others run in the same build and do not decide whether the selection is a good one. On a cluster, only the number of threads of the settings is measured. Those with hotspot data are checked at first, as they have a prediction of their own. A configuration which can not be measured does not stop the others.
+- **Apply** opens the stage *Apply Suggestions* with the selection. It asks first if the selection was not measured or is not faster, and is not available if the program with the selection fails.
+
+A change of the sources, the suggestions, the hotspot data or the system setup afterwards marks the selection as out of date.
+
+**Show Settings** opens the settings of the prediction and its measurement: the system, and the cards *Execution* and *Measurement*, which it shares with the autotuning. **Set Up System…** opens a window with the [system](Optimizer.md#optional-input) the prediction assumes, as a drawing of the CPU and the devices connected to it. A click on a device or its connection shows its values at the right, where they can be changed:
+
+- *CPU*: speedup and start-up delays for the number of threads of the `Threads` setting. The first prediction for a number of threads measures them, **Measure This Computer** does it again, together with the [formulas](Optimizer.md#formulas-of-the-microbenchmarks) which the prediction uses instead of these values, unless they were entered by hand (see [below](#measuring-this-computer)).
+- *GPUs*: **Add GPU**, **Duplicate** and **Remove**, and *Use this device* to switch one on or off without losing its values. Speedup, delays and the speed of the connection have to be entered by hand. The prediction selects suggestions for the CPU only at the moment.
+- *Hotspot slowdown*: how much longer a run with the hotspot instrumentation takes. It depends on the program and always belongs to the project.
+
+*My settings (all projects)* stores the system for all projects on this computer, *This project only* gives the project a system of its own, which starts as a copy. **Save** also decides which of the two the project uses. A change of the used values marks the prediction as out of date.
+
+**2 Autotuning**
+
+- **Run Autotuning** searches for the fastest combination by measuring many of them, see below. The stage recommends it if no good selection was found (nothing to select, a failing program, or less than 2 % faster over all measured inputs), but never starts it by itself.
+- **Show Settings** opens the settings of the search, incl. the shared cards *Execution* and *Measurement*.
+- **Apply** opens the stage *Apply Suggestions* with the combination the search found. After a new pattern detection, the result is out of date and can not be applied.
+
+The search does not always find the best combination. If both steps have a result for the selected configuration, *★ best* marks the better one: the predicted selection if it was measured clearly faster (more than 2 %) on the same machine, otherwise the result of the search.
+
+Three tabs show the results:
+
+- *Selected Suggestions*: a table with the suggestions at least one of the steps selected. *All rated loops* adds the loops the optimizer did not select, with the reason. A click on a suggestion shows its details and its patch.
+- *1 Prediction*: while the optimizer runs, a progress bar, the steps of the prediction and the remaining time, which is estimated from the last prediction of the project. Then the predicted time saving per loop compared to sequential execution, which ranks the loops, with the saving of all selected loops together at the top (*Predicted Savings*). *Evaluation* shows the predicted (dashed) and the measured speedup (solid) of the selection over the number of threads, with a color for every configuration measured since the prediction. The legend names the average difference of each configuration, the tooltip of a measured point its values; with a single measured configuration, they are shown in the plot. The selection is always the one made for the number of threads of the prediction. The curve needs the [formulas](Optimizer.md#formulas-of-the-microbenchmarks); without them, only the speedup for that number of threads is predicted, and it ends at the largest number of threads they were measured with. A configuration without hotspot data is compared with the prediction for all measured inputs together (marked with \*) and does not count for the average; neither do runs with a single thread, whose speedup is always predicted to be close to 1, and measurements on a cluster. **Explore Cost Functions…** opens a window with the cost functions behind the optimizer: a tree of the functions and loops with their estimated share of the time of the program, sequentially and with the suggestions. The color of a share goes from green (low) to red (high). Below the tree, the iterations of the selected loop (with a slider) and its suggestion can be changed; the tree and the plot show the influence on the entire program, and dotted lines in the plot the state without the changes. The plot shows how the program scales: its time over the number of threads, with the selection of the prediction, whose number of threads is marked. The slider below it sets the threads for the times in the tree and the marked point; beyond the number of CPUs, the plot grows and the formulas are extrapolated (shaded). If the [formulas](Optimizer.md#formulas-of-the-microbenchmarks) are missing or were declined, only the threads of the prediction are known. **Measure This Computer** measures them (again), see [below](#measuring-this-computer). Loops with equal iteration counts can be changed together. **Reset Suggestions** returns to the predicted selection and keeps the iterations, **Reset** discards all changes. Nothing is saved, and the selection does not change. The cost functions are estimated from the profiled instructions, while the prediction rates the loops by their measured times, so the savings differ. The window needs a prediction made with this version.
+- *2 Autotuning*: the progress of the last search, see below.
+
+The measurement of the selection and the search share these settings:
+
+| Card | Setting |
+|---|---|
+| Execution | *Run on*: this computer, or a Slurm cluster, where the candidates run as Slurm jobs, several at a time. The cluster can only be selected if Slurm is accessible from this computer (its tooltip says what is missing), a hint says when it was found. For this computer: *Parallel builds*, how many candidates are built at the same time (algorithms `0` and `3`; see [Parallel builds](Autotuner.md#parallel-builds)). For the cluster: how a stage is divided into Slurm jobs (their number, or the candidates per job), the [header of the job files](Autotuner.md#header-of-the-job-files) (account, partition, time limit, modules; **Edit…** shows a preview of the job files and can ask Slurm whether it accepts them), and whether candidates are built on shared nodes, so that only the runs reserve whole nodes; see [Slurm](Autotuner.md#slurm). The selection is kept for the next start |
+| Measurement | `Threads`: `OMP_NUM_THREADS` of the measurements (`auto` = CPU count / 2). `Repetitions`: runs per candidate (default 1; a predicted selection is measured with at least 3). |
+
+### Measuring this computer
+The first prediction starts with a measurement of how parallel loops scale on this computer (about 10 seconds, once for all projects; other programs should not run meanwhile). **Measure This Computer** in **Explore Cost Functions…** and **Set Up System…** repeats it. A window then shows the result before it is used: for do-all loops and reductions, the overhead over the threads and the iterations, as a surface (the [formula](Optimizer.md#formulas-of-the-microbenchmarks)) and points (the measured values). The plots can be rotated with the mouse, a slider changes the time per iteration, and *Speedup* shows the resulting speedup instead.
+
+- **Accept** uses the formulas, also instead of values entered by hand.
+  The plots can be opened again later with **Show Formulas…** in **Set Up System…**.
+- **Decline, Use Simple Values** uses the speedup and the start-up delays of the measurement. The formulas are not measured again by themselves.
+- **Keep Previous Formulas** or **Keep Entered Values** changes nothing. It is offered if there are any.
+
+If the window is closed without a decision, nothing is stored and a waiting prediction does not start. The *Output* pane shows the progress, the measured values, the formulas and the messages of failures, until the next prediction or search starts. Without formulas (fewer than 5 CPUs, or an older version of `discopop-microbenchmark`), the simple values are used without asking. On the command line, `discopop_optimizer` uses the formulas without asking.
+
+### Searching with the autotuner
+**Run Autotuning** starts [`discopop_auto_tuner`](Autotuner.md), which searches for the fastest combination by measuring many of them.
+
 ![Autotuning stage with the live plot](../assets/screenshots/gui_autotuning.svg)
 
-The stage runs [`discopop_auto_tuner`](Autotuner.md) for the selected configuration. It needs the output of pattern detection and the `dp` and `hd` settings. Without profiling data or parallelization suggestions, the stage shows a warning that names the missing prerequisite, with **Go to Profiling** resp. **Go to Pattern Detection**.
+The stage needs the output of pattern detection and the `dp` and `hd` settings. Without profiling data or parallelization suggestions, the stage shows a warning that names the missing prerequisite, with **Go to Profiling** resp. **Go to Pattern Detection**.
 
 ![The search space filtered to the agent-approved suggestions: the toggle acts on the rows shown](../assets/screenshots/gui_autotuning_select_shown.svg)
 
 | Card | Setting |
 |---|---|
-| Settings | `Algorithm`: `0` to `6`; the GUI preselects `6`, *Hotspot-guided region descent*, which needs hotspot results (the stage warns if they are missing). The command line default is `0`. `Threads`: `OMP_NUM_THREADS` of the measurements (`auto` = CPU count / 2). `Repetitions`: runs per candidate (default 1). `Hotspot types`: `YES` (default), `MAYBE`, `NO`. |
+| Settings | `Algorithm`: `0` to `6`; the GUI preselects `6`, *Hotspot-guided region descent*, which needs hotspot results (the stage warns if they are missing). The command line default is `0`. `Hotspot types`: `YES` (default), `MAYBE`, `NO`. |
 | Suggestion Selection | *Search for best combination* (optionally restricted to a subset) or *Evaluate a specific combination*. **Browse / Edit →** opens the list of suggestions. |
-| Execution | *Run on*: this computer, or a Slurm cluster, where the candidates run as Slurm jobs, several at a time. The cluster can only be selected if Slurm is accessible from this computer (its tooltip says what is missing), a hint says when it was found. For this computer: *Parallel builds*, how many candidates are built at the same time (algorithms `0` and `3`; see [Parallel builds](Autotuner.md#parallel-builds)). For the cluster: how a stage is divided into Slurm jobs (their number, or the candidates per job), the [header of the job files](Autotuner.md#header-of-the-job-files) (account, partition, time limit, modules; **Edit…** shows a preview of the job files and can ask Slurm whether it accepts them), and whether candidates are built on shared nodes, so that only the runs reserve whole nodes; see [Slurm](Autotuner.md#slurm). The selection is kept for the next start |
 | Advanced (collapsed) | Log level, build trees |
 
-The right side shows the search while the tuner runs, and the last run when the project is opened again (also one started on the command line). The output of the tuner is in the output pane.
+The tab *2 Autotuning* shows the search while the tuner runs, and the last search when the project is opened again (also one started on the command line). The output of the tuner is in the output pane.
 
 - **Speedup**: the plot of every measured configuration.
 - **Stages**: the [stages](Autotuner.md#stages) of the search from left to right, each a box with a tile per job. A stage is added when the search enters it. A tile shows the suggestions of the job and its state: queued, preparing, building, *built, waiting* (with parallel builds: until no other candidate is built or run; on a cluster: until its run starts), running, validating, then the speedup of a valid result or what went wrong (build or run failed, invalid result, not applied; *no result* if its Slurm job ended without one). On a cluster, the box says how many Slurm jobs run and wait. The combination the search ended with is framed and marked *best*. A click on a tile shows its runtime, return code, node and duration below the graph. The view follows the running stage until you scroll; *Follow the running stage* turns that on again. Searches that try one candidate after the other (all but `0` and `3`) have a stage per candidate; they share one box, in which arrows lead from tile to tile (the tiles of a stage without arrows are independent of each other). The tiles of the ceiling-guided search say what each step was for: *built* (compile check), *correct* (correctness run) or the speedup (timed run); *too slow* and *out of time* mark runs that a limit of the search ended.
@@ -259,7 +311,7 @@ The right side shows the search while the tuner runs, and the last run when the 
 
 Closing the window during a search asks whether to **Resume Later**, to **End the Search** (its result is the best combination measured so far) or to keep the window open. An unfinished search, also one that was ended by a crash, is shown above the settings with **Resume** and **Discard**; Slurm jobs that were submitted go on meanwhile. See [Resuming a search](Autotuner.md#resuming-a-search).
 
-The stage does not apply the result: in the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode, or apply the suggestions to your sources with the [patch applicator](Patch_applicator.md).
+To run the program with the result of a search without changing your sources, go to the *Execute* stage, choose *Apply autotuner-selected suggestions* and run the `par` mode.
 
 ## Execute
 ![Execute stage](../assets/screenshots/gui_execute.svg)
@@ -327,6 +379,7 @@ Everything is stored in the `.discopop` directory of the project:
 | `profiler/` | Profiling data of the `dp` mode |
 | `hotspot_detection/` | Hotspot runs and `Hotspots.json` |
 | `explorer/`, `patch_generator/` | Detected patterns and patches |
+| `optimizer/` | The predicted selection (`selection.json`), its measurements (`selection_measurements.json`) and the other results of the optimizer |
 | `auto_tuner/` | Results of the autotuner, and the record with which an [unfinished search](Autotuner.md#files-of-an-unfinished-search) is resumed |
 | `blocker_resolution/` | Results of the blocker resolution, the approved patches and the transcripts |
 | `patch_repair/` | Results of patch repair |

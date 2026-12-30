@@ -117,12 +117,12 @@ def restore(states: Dict[str, FileState]) -> List[str]:
     return problems
 
 
-def write_json_atomically(path: str, data: Any) -> None:
+def write_json_atomically(path: str, data: Any, indent: Optional[int] = None) -> None:
     """Write ``data`` next to ``path`` and move it over: a killed process leaves the old file or the new one."""
     temporary = path + ".tmp"
     try:
         with open(temporary, "w") as f:
-            json.dump(data, f)
+            json.dump(data, f, indent=indent)
         os.replace(temporary, path)
     except OSError:
         try:

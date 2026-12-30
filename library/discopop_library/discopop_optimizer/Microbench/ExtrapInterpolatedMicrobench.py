@@ -32,7 +32,7 @@ class ExtrapInterpolatedMicrobench(Microbench):
     def __init__(self, jsonFile: str):
         experiment = read_json_file(jsonFile)
         modeler = MultiParameterModeler()
-        modeler.single_parameter_modeler.use_crossvalidation = False
+        modeler.single_parameter_modeler.use_crossvalidation = True
         model_generator = ModelGenerator(experiment, modeler=modeler)  # TODO use_median??
         model_generator.model_all()
         self.models = experiment.modelers[0].models

@@ -6,14 +6,13 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 import json
-from multiprocessing import Pool
 import os
 from typing import Dict, List, Optional, Tuple, cast
 
 from sympy import Expr, re  # type: ignore
-import tqdm  # type: ignore
 from discopop_explorer.aliases.NodeID import NodeID
 
+from discopop_library.discopop_optimizer.optimization.run_tasks import run_tasks
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.context.ContextObject import ContextObject
@@ -63,14 +62,7 @@ def evaluate_all_decision_combinations(
     # evaluate each combination in parallel
     print("# Parallel calculation of costs of all decision combinations...")
     param_list = [(combination_list) for combination_list in combinations]
-    with Pool(
-        initializer=__initialize_worker,
-        initargs=(
-            experiment,
-            arguments,
-        ),
-    ) as pool:
-        tmp_result = list(tqdm.tqdm(pool.imap_unordered(__evaluate_configuration, param_list), total=len(param_list)))
+    tmp_result = run_tasks(__evaluate_configuration, param_list, __initialize_worker, (experiment, arguments))
 
     #    tmp_result = []
     #    for p in param_list:

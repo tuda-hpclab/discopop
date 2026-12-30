@@ -214,6 +214,20 @@ class ProgressReporter:
             obj["generation"] = int(generation)
         self._emit(obj)
 
+    def scaling(self, threads: int, execution: ExecutionResult) -> None:
+        """The given suggestions were run with another number of threads than the one of the search."""
+        self._emit(
+            {
+                "event": "scaling",
+                "threads": threads,
+                "runtime": round(execution.runtime, 4),
+                "return_code": int(execution.return_code),
+                "valid": bool(execution.result_valid),
+                "tsan": bool(execution.thread_sanitizer),
+                "application_failed": execution.application_failed,
+            }
+        )
+
     def _elapsed(self) -> float:
         return round(search_clock.elapsed(), 3)
 

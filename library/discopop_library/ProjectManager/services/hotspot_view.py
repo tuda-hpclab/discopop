@@ -113,6 +113,10 @@ def region_detail_fields(region: HotspotRegion) -> List[Tuple[str, str]]:
         ("Runs measured", str(len(region.runtimes))),
         ("Runtime per run", runtimes),
     ]
+    if any(count is not None for count in region.entries):
+        fields.append(
+            ("Entries per run", ", ".join("unknown" if count is None else str(count) for count in region.entries))
+        )
     if len(region.runtimes) < 2:
         fields.append(("Note", "Only one run: the ratio is fixed at 0.5 and carries no information."))
     return fields
