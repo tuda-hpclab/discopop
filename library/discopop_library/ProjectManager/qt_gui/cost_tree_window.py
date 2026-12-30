@@ -15,7 +15,7 @@ import math
 from typing import Any, Collection, Dict, List, Mapping, Optional, Set, cast
 
 from PySide6.QtCore import QLocale, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -64,6 +64,13 @@ _MIN_NAME_PX = 260
 _MAX_ITERATIONS = 2_000_000_000
 _SLIDER_STEPS = 1000
 _SLIDER_DELAY_MS = 30
+
+
+def _get_share_color(share: float) -> QColor:
+    """From green (0 %) over yellow to red (100 %). The root spreads the small shares, which most rows have; the
+    transparency keeps the text readable with a light and a dark theme."""
+    hue = 120 * (1 - math.sqrt(min(max(share, 0.0), 1.0)))
+    return QColor.fromHsv(round(hue), 200, 220, 110)
 
 
 class CostTreeWindow(QDialog):
@@ -289,6 +296,7 @@ class CostTreeWindow(QDialog):
     def _show_costs(self, item: QTreeWidgetItem, costs: Any) -> None:
         total = self.cost_tree.get_total(self._versions[0])
         item.setText(_SHARE, f"{costs[0] / total:.1%}" if total else "")
+        item.setBackground(_SHARE, _get_share_color(costs[0] / total) if total else QBrush())
         item.setText(_SEQUENTIAL, format_time(costs[0]))
         item.setText(_PARALLEL, format_time(costs[1]))
 

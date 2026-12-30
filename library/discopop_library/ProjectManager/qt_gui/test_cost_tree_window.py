@@ -176,3 +176,17 @@ def test_a_program_without_loops(qtbot: QtBot) -> None:
     window = CostTreeWindow(CostTree({"main": 1, "nodes": nodes, "definitions": {"p1": [[5.0]]}, "selection": []}))
     qtbot.addWidget(window)
     assert window.loop_card.isHidden() and window.canvas_widget.isHidden()
+
+
+def test_the_color_of_the_share_follows_the_values(window: CostTreeWindow) -> None:
+    def hue(name: str) -> int:
+        item, *_ = window.tree.findItems(name, Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive, 0)
+        return item.background(3).color().hue()
+
+    _find(window, "a.cpp:4")
+    before = hue("a.cpp:4")
+    assert hue("main") == 0 < before < 120  # red for the entire program
+    window.iterations_spin.setValue(1)
+    assert hue("a.cpp:4") > before  # greener
+    window.reset_button.click()
+    assert hue("a.cpp:4") == before
