@@ -13,13 +13,11 @@ the jobs and places the charts and the table.
 """
 
 import os
-from typing import Any, Callable, Dict, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, cast
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
-    QGridLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
@@ -51,7 +49,7 @@ _LOOPS_WIDTH_PX = 560
 _MEASUREMENTS_WIDTH_PX = 280
 _HISTORY_HEIGHT_PX = 240
 NOT_PREDICTED = "Not run yet: the optimizer predicts the most beneficial loops from the hotspot data."
-NOT_MEASURED = "Not run yet: compares the run time of the selection with the sequential program."
+NOT_MEASURED = "Not measured yet: the speedup of the selection"
 WAITING = "The solution is shown here as soon as the loops are selected."
 NO_CHART = "Predict a selection to see which loops pay off."
 OUTDATED = "Out of date: the suggestions, the hotspot data, the sources or the system setup changed since."
@@ -196,35 +194,23 @@ class OptimizerSection(QWidget):
         self.run_label = widgets.caption_label("")
 
         card = widgets.FormSection()
-        # a grid: the rows of a form are too low for wrapped labels
-        rows = QGridLayout()
-        rows.setColumnStretch(1, 1)
-        rows.setHorizontalSpacing(16)
-        self.search_actions = widgets.hbox(run_button, self.apply_search_button, None)
-        prediction = (
-            self.predict_label,
-            self.measure_label,
-            widgets.hbox(find_button, self.measure_button, self.apply_button, None),
-            self.run_label,
-            self.all_inputs_check,
-        )
-        row = 0
-        for step, title, lines in (
-            (PREDICTION, PREDICTION_TITLE, prediction),
-            (SEARCH, SEARCH_TITLE, (self.search_label, self.search_actions)),
-        ):
-            if row:
-                rows.setRowMinimumHeight(row, 8)
-                row += 1
-            rows.addWidget(widgets.heading_label(title), row, 0, Qt.AlignmentFlag.AlignTop)
-            rows.addWidget(self.best_labels[step], row, 2, Qt.AlignmentFlag.AlignTop)
-            for line in lines:
-                if isinstance(line, QWidget):
-                    # beside the mark of the better step, or below it
-                    rows.addWidget(line, row, 1, 1, 1 if line is lines[0] else 2)
-                else:
-                    rows.addLayout(line, row, 0, 1, 3)  # the buttons need the room in narrow windows
-                row += 1
+        rows = QVBoxLayout()
+        rows.setSpacing(4)  # low enough for the wrapped texts in small windows
+        # beside the titles: the buttons and the texts need the entire width in narrow windows
+        self._title_rows = {
+            step: widgets.hbox(widgets.heading_label(title), self.best_labels[step], None, spacing=12)
+            for step, title in ((PREDICTION, PREDICTION_TITLE), (SEARCH, SEARCH_TITLE))
+        }
+        rows.addLayout(self._title_rows[PREDICTION])
+        rows.addWidget(self.predict_label)
+        rows.addWidget(self.measure_label)
+        rows.addLayout(widgets.hbox(find_button, self.measure_button, self.apply_button, None))
+        rows.addWidget(self.run_label)
+        rows.addWidget(self.all_inputs_check)
+        rows.addSpacing(8)
+        rows.addLayout(self._title_rows[SEARCH])
+        rows.addWidget(self.search_label)
+        rows.addLayout(widgets.hbox(run_button, self.apply_search_button, None))
         cast(QVBoxLayout, card.layout()).addLayout(rows)
 
         self.chart = QStackedWidget()
@@ -255,8 +241,10 @@ class OptimizerSection(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self.banner.hide()
 
-    def add_settings_button(self, button: QWidget) -> None:
-        self.search_actions.insertWidget(1, button)
+    def add_settings_buttons(self, buttons: Mapping[str, QWidget]) -> None:
+        """Each step (PREDICTION, SEARCH) has a button for its settings."""
+        for step, button in buttons.items():
+            self._title_rows[step].addWidget(button)
 
     def other_configurations(self, configuration: Optional[str]) -> List[str]:
         """The other configurations to be measured: those with hotspot data, if the user wants it."""

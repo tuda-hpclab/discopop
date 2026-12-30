@@ -192,7 +192,7 @@ def test_the_algorithm_hint_follows_the_hotspot_results(fixture: Fixture) -> Non
 
 def test_the_evaluate_mode_swaps_the_selectors_and_disables_the_algorithm(fixture: Fixture, qtbot: QtBot) -> None:
     panel = fixture.panel
-    panel.splitter.set_settings_visible(True)
+    panel.settings_buttons[SEARCH].click()
     panel.show()
     assert panel.search_space_container.isVisible() and not panel.evaluate_container.isVisible()
     assert panel.algorithm_combo.isEnabled()
@@ -581,7 +581,7 @@ def test_the_result_names_the_cluster_it_was_measured_on(fixture: Fixture) -> No
 
 def test_the_ceiling_search_is_offered_with_its_options(fixture: Fixture) -> None:
     panel = fixture.panel
-    panel.splitter.set_settings_visible(True)
+    panel.settings_buttons[SEARCH].click()
     panel.show()
     assert ("7", "Ceiling-guided batch search (budgeted)") in autotuning_panel.ALGORITHM_OPTIONS
     assert autotuning_panel.DEFAULT_ALGORITHM == "Hotspot-guided region descent"
@@ -881,13 +881,18 @@ def test_every_step_has_a_row_and_a_tab(fixture: Fixture) -> None:
 
     assert section.run_label.text().startswith("Measured on this computer")
     assert not panel.splitter.settings_visible()
-    panel.splitter.toggle_button.click()
+    panel.settings_buttons[SEARCH].click()
     assert panel.algorithm_combo.isVisible() and panel.threads.isVisible() and not section.run_label.isVisible()
     # the settings take half of a small window
     panel.resize(930, 700)
-    QApplication.processEvents()
-    for button in (section.find_button, section.measure_button, section.apply_button, section.run_button):
-        assert button.width() >= button.sizeHint().width()
+    actions = (section.find_button, section.measure_button, section.apply_button, section.run_button)
+    for _step in (SEARCH, PREDICTION):
+        QApplication.processEvents()
+        for button in (*actions, *panel.settings_buttons.values()):
+            assert button.width() >= button.sizeHint().width()
+        for label in (section.predict_label, section.measure_label, section.search_label):
+            assert label.height() >= label.heightForWidth(label.width())  # not cut off
+        panel.settings_buttons[PREDICTION].click()
 
 
 def test_a_good_selection_is_predicted_measured_and_applied(fixture: Fixture, qtbot: QtBot) -> None:
@@ -1196,11 +1201,11 @@ def test_the_settings_of_the_measurement_open_next_to_the_prediction(
         section.run_label.text()
         == "Measured on this computer, 4 threads, 3 runs per program; the output is not checked"
     )
-    panel.splitter.toggle_button.click()
+    panel.settings_buttons[PREDICTION].click()
     assert panel.threads.isVisible() and panel.execution_section.isVisible()
     panel.repetitions.setValue(5)
     assert section.run_label.text().endswith("4 threads, 5 runs per program; the output is not checked")
-    panel.splitter.toggle_button.click()
+    panel.settings_buttons[PREDICTION].click()
     assert not panel.threads.isVisible()
 
     # a missing setting is shown right there
@@ -1283,6 +1288,31 @@ def write_system(fixture: Fixture, name: str, threads: int) -> Path:
     document["devices"][0]["threads"] = threads
     path.write_text(json.dumps(document))
     return path
+
+
+def test_each_step_has_settings_of_its_own(fixture: Fixture) -> None:
+    panel = fixture.panel
+    prediction, search = panel.settings_buttons[PREDICTION], panel.settings_buttons[SEARCH]
+    panel.show()
+    assert prediction.text() == search.text() == "▸ Show Settings"
+    prediction.click()
+    assert panel.settings_title.text() == "Prediction Settings" and prediction.text() == "◂ Hide Settings"
+    assert panel.system_button.isVisible() and panel.threads.isVisible()
+    # nothing of the search, also in the shared card
+    assert not panel.algorithm_combo.isVisible() and not panel.execution_section.local_workers.isVisible()
+
+    search.click()  # the column shows the other settings
+    assert panel.settings_title.text() == "Autotuning Settings"
+    assert (prediction.text(), search.text()) == ("▸ Show Settings", "◂ Hide Settings")
+    assert not panel.system_button.isVisible() and panel.threads.isVisible()
+    assert panel.algorithm_combo.isVisible() and panel.execution_section.local_workers.isVisible()
+    search.click()
+    assert not panel.splitter.settings_visible() and search.text() == "▸ Show Settings"
+
+    # a missing setting is shown in the settings of the step that needs it
+    panel.execution_section.cluster_radio.click()
+    panel._run_new(lambda _request: None, PREDICTION)
+    assert panel.settings_step == PREDICTION and panel.splitter.settings_visible()
 
 
 def test_the_system_is_set_up_once_the_prediction_created_it(fixture: Fixture, qtbot: QtBot) -> None:

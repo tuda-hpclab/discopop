@@ -247,12 +247,12 @@ The stage finds a fast combination of suggestions for the selected configuration
 
 A change of the sources, the suggestions, the hotspot data or the system setup afterwards marks the selection as out of date.
 
-**Set Up System…** (in the settings, card *Measurement*) opens a window with the computer the prediction assumes. It shows the CPU and the GPUs of the [system configuration file](Optimizer.md#optional-input); only the CPU is used at the moment. Selecting the CPU shows its speedup, the start-up delays of a do-all and of a reduction, and the slowdown of the hotspot instrumentation (`hotspot_slowdown`), which can be changed and saved. The window says whether the values were measured; changing the speedup or a delay by hand removes that mark. The number of threads follows the `Threads` setting, and every other number has a file of its own. The button is available once the first prediction has measured this computer and created the file.
+**Show Settings** opens the settings of the prediction and its measurement: the system, and the cards *Execution* and *Measurement*, which it shares with the autotuning. **Set Up System…** opens a window with the computer the prediction assumes. It shows the CPU and the GPUs of the [system configuration file](Optimizer.md#optional-input); only the CPU is used at the moment. Selecting the CPU shows its speedup, the start-up delays of a do-all and of a reduction, and the slowdown of the hotspot instrumentation (`hotspot_slowdown`), which can be changed and saved. The window says whether the values were measured; changing the speedup or a delay by hand removes that mark. The number of threads follows the `Threads` setting, and every other number has a file of its own. The button is available once the first prediction has measured this computer and created the file.
 
 **2 Autotuning**
 
 - **Run Autotuning** searches for the fastest combination by measuring many of them, see below. The stage recommends it if no good selection was found (nothing to select, a failing program, or less than 2 % faster over all measured inputs), but never starts it by itself.
-- **Show Settings** opens the settings of the measurements and of the search.
+- **Show Settings** opens the settings of the search, incl. the shared cards *Execution* and *Measurement*.
 - **Apply** opens the stage *Apply Suggestions* with the combination the search found. After a new pattern detection, the result is out of date and can not be applied.
 
 The search does not always find the best combination. If both steps have a result for the selected configuration, *★ best* marks the better one: the predicted selection if it was measured clearly faster (more than 2 %) on the same machine, otherwise the result of the search.

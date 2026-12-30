@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -56,6 +57,7 @@ from discopop_library.ProjectManager.qt_gui.optimizer_section import (
     GOOD,
     PREDICTION,
     PREDICTION_TITLE,
+    SEARCH,
     SEARCH_TITLE,
     OptimizerSection,
 )
@@ -121,6 +123,10 @@ PREREQUISITE_TEXTS: Dict[str, Tuple[str, str]] = {
         "if it found no suggestions, there is nothing to tune.",
     ),
 }
+
+# the titles of the settings of each step
+SETTINGS_TITLES = {PREDICTION: "Prediction Settings", SEARCH: "Autotuning Settings"}
+SHARED_SETTINGS = "The cards Execution and Measurement apply to both steps."
 
 SEARCH_MODE = "search"
 EVALUATE_MODE = "evaluate"
@@ -245,6 +251,7 @@ class AutotuningPanel(Panel):
         self._leave = False
         self._unfinished: Optional[UnfinishedSearch] = None
         self._system_window: Optional[SystemSetupDialog] = None
+        self.settings_step: Optional[str] = None  # whose settings are shown
         self._job: Optional[JobRunner] = None
         self._reported_not_applied = 0
         self.progress_model = ProgressModel()
@@ -282,16 +289,21 @@ class AutotuningPanel(Panel):
         self.unfinished_banner.add_action(self.discard_button)
 
         self.splitter = widgets.SettingsSplitter(self._build_left_side(), self._build_right_side(), _OPTIONS_MIN_WIDTH)
-        self.optimizer_section.add_settings_button(self.splitter.toggle_button)
+        # both steps share the column at the left, which shows the settings of one of them
+        self.settings_buttons = {PREDICTION: QToolButton(), SEARCH: self.splitter.toggle_button}
+        self.settings_buttons[PREDICTION].setObjectName(widgets.FLAT_NAME)
+        self.splitter.toggle_button.clicked.disconnect()
+        for step, button in self.settings_buttons.items():
+            button.clicked.connect(lambda _checked=False, step=step: self._toggle_settings(step))
+        self.optimizer_section.add_settings_buttons(self.settings_buttons)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.header)
         layout.addWidget(self.prerequisites_banner)
         layout.addWidget(self.unfinished_banner)
         layout.addWidget(self.splitter, 1)
-        self._show_settings(False)
+        self._show_settings(None)
 
-        self.splitter.toggle_button.clicked.connect(self._show_run_settings)
         self.threads.currentTextChanged.connect(lambda _text: self._show_run_settings())
         self.repetitions.valueChanged.connect(lambda _value: self._show_run_settings())
         self.execution_section.changed.connect(self._show_run_settings)
@@ -311,9 +323,29 @@ class AutotuningPanel(Panel):
         project_state.subscribe(AutotuningChanged, lambda _event: self._refresh_suggestions_display())
         project_state.subscribe(AutotuningFinished, lambda _event: self._refresh_suggestions_display())
 
-    def _show_settings(self, shown: bool) -> None:
-        self.splitter.set_settings_visible(shown)
+    def _toggle_settings(self, step: str) -> None:
+        self._show_settings(None if step == self.settings_step else step)
+
+    def _show_settings(self, step: Optional[str]) -> None:
+        """Show the settings of the prediction or of the search; None: hide them."""
+        if step is not None:
+            self.settings_title.setText(SETTINGS_TITLES[step])
+            for card in self._search_cards:
+                card.setVisible(step == SEARCH)
+            self.system_card.setVisible(step == PREDICTION)
+        if step != self.settings_step:
+            self.splitter.settings_area.verticalScrollBar().setValue(0)
+        self.settings_step = step
+        self._update_execution_rows()
+        self.splitter.set_settings_visible(step is not None)
+        for button_step, button in self.settings_buttons.items():
+            button.setText("◂ Hide Settings" if button_step == step else "▸ Show Settings")
+            button.setToolTip(("Hide the " if button_step == step else "Show the ") + SETTINGS_TITLES[button_step])
         self._show_run_settings()
+
+    def _update_execution_rows(self) -> None:
+        """Only a search has candidates that are built and run in parallel."""
+        self.execution_section.set_search(self.mode() == SEARCH_MODE and self.settings_step != PREDICTION)
 
     # ── building ─────────────────────────────────────────────────────────────
 
@@ -321,8 +353,18 @@ class AutotuningPanel(Panel):
         options = QWidget()
         options_layout = QVBoxLayout(options)
         options_layout.setContentsMargins(0, 0, 0, 0)
+        self.settings_title = widgets.heading_label("")
+        options_layout.addWidget(self.settings_title)
+        options_layout.addWidget(widgets.caption_label(SHARED_SETTINGS))
+        self.system_button = widgets.create_button("Set Up System…", self._open_system_setup)
+        self.system_card = widgets.FormSection("System")
+        self.system_card.add_widget(
+            widgets.hbox(self.system_button, None), "The speedup and the start-up delays the prediction assumes."
+        )
+        options_layout.addWidget(self.system_card)
         self._add_run_settings(options_layout)
-        for card in (self._build_settings(), self._build_selection(), self._build_advanced()):
+        self._search_cards = (self._build_settings(), self._build_selection(), self._build_advanced())
+        for card in self._search_cards:
             options_layout.addWidget(card)
         return options
 
@@ -344,8 +386,6 @@ class AutotuningPanel(Panel):
             "Runs per candidate; the median decides its rank. Above 1 multiplies the tuning time. A predicted "
             f"selection is measured with at least {optimizer_selection.MIN_REPETITIONS} runs.",
         )
-        self.system_button = widgets.create_button("Set Up System…", self._open_system_setup)
-        measurement.add_row("System:", self.system_button, "Speedup and start-up delays, used by the prediction.")
         layout.addWidget(self.execution_section)
         layout.addWidget(measurement)
 
@@ -644,6 +684,7 @@ class AutotuningPanel(Panel):
         self.search_space_selector.set_enabled(search)
         self.evaluate_selector.set_enabled(not search)
         self.algorithm_combo.setEnabled(search)
+        self._update_execution_rows()
         self._update_algorithm_hint()
         self._update_suggestion_count()
 
@@ -911,11 +952,11 @@ class AutotuningPanel(Panel):
 
     def run(self) -> None:
         """Start the search of the autotuner."""
-        self._run_if_possible(self._start)
+        self._run_if_possible(self._start, SEARCH)
 
     def measure_selection(self) -> None:
         """Compare the predicted selection with the sequential program."""
-        self._run_if_possible(self._start_measurement)
+        self._run_if_possible(self._start_measurement, PREDICTION)
 
     def _can_start(self) -> bool:
         if self.running or self._preparing:
@@ -930,7 +971,7 @@ class AutotuningPanel(Panel):
             return False
         return True
 
-    def _run_if_possible(self, start: Callable[[AutotunerRequest], None]) -> None:
+    def _run_if_possible(self, start: Callable[[AutotunerRequest], None], step: str) -> None:
         if not self._can_start():
             return
         self._update_unfinished()
@@ -944,18 +985,18 @@ class AutotuningPanel(Panel):
             if action == RESUME:
                 self.resume()
             elif action == DISCARD_AND_START:
-                self._discard(lambda: self._run_new(start))
+                self._discard(lambda: self._run_new(start, step))
             return
-        self._run_new(start)
+        self._run_new(start, step)
 
-    def _run_new(self, start: Callable[[AutotunerRequest], None]) -> None:
+    def _run_new(self, start: Callable[[AutotunerRequest], None], step: str) -> None:
         if self.execution_section.place != CLUSTER:
             start(self._snapshot_request())
         elif not self.execution_section.cluster:
-            self._show_settings(True)
+            self._show_settings(step)
             dialogs.show_error(self, "No Cluster Selected", "Set up a cluster in the card Execution first.")
         elif self.threads.value() == widgets.THREAD_AUTO:
-            self._show_settings(True)
+            self._show_settings(step)
             text = "Enter the number of threads: the nodes of the cluster differ from this computer."
             dialogs.show_error(self, "Number of Threads", text)
             self.threads.setFocus()
