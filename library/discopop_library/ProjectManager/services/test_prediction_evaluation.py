@@ -88,6 +88,11 @@ def test_the_choice_of_threads() -> None:
     assert service.get_thread_choices(12, 6) == [1, 2, 4, 6, 8]
 
 
+def test_entered_threads() -> None:
+    assert service.parse_threads(" 24, 6 12,,6 ") == [6, 12, 24] and service.parse_threads("") == []
+    assert [service.parse_threads(text) for text in ("0", "-2", "4x", "1.5")] == [None] * 4
+
+
 def _measure(name: str, parallel: float, status: str = "valid", **values: Any) -> SelectionMeasurement:
     return SelectionMeasurement(name, status, 10.0, parallel, **values)
 

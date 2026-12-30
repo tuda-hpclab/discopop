@@ -10,7 +10,7 @@
 from typing import Callable, Dict, List, Mapping, Sequence
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QLineEdit, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
 
 from discopop_library.ProjectManager.plots import evaluation_chart
 from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
@@ -73,6 +73,8 @@ class EvaluationView(QStackedWidget):
             notes.append(NO_PREDICTION)
         elif not predictions.is_scaling_known:
             notes.append(NO_SCALING.format(threads=predictions.threads))
+        elif any(point.threads > max(predictions.overall) for e in evaluations for point in e.points):
+            notes.append(f"Predicted for up to {max(predictions.overall)} threads, as many as the formulas cover.")
         self.note_label.setText("\n".join(notes))
         self.note_label.setVisible(bool(notes))
         evaluation_chart.render_evaluations(self.figure, evaluations)
@@ -127,6 +129,10 @@ class ConfigurationDialog(QDialog):
                 check.setEnabled(False)
                 check.setToolTip("The selection was predicted for this number of threads")
             self.thread_checks[count] = check
+        self.more_threads = QLineEdit()
+        self.more_threads.setPlaceholderText("e.g. 6, 12")
+        self.more_threads.setToolTip("Further numbers of threads, separated by commas")
+        self.more_threads.textChanged.connect(lambda _text: self._update())
         self.start_button = widgets.primary_button("Start", self._accept)
         self.start_button.setDefault(True)
         rows.addStretch(1)
@@ -141,6 +147,7 @@ class ConfigurationDialog(QDialog):
         layout.addWidget(area, 1)
         if threads:
             layout.addLayout(widgets.hbox(QLabel("Threads:"), *self.thread_checks.values(), None, spacing=12))
+            layout.addLayout(widgets.hbox(QLabel("More threads:"), self.more_threads, spacing=12))
         layout.addLayout(widgets.hbox(None, widgets.create_button("Cancel", self._cancel), self.start_button))
         self.resize(560, 420)
         self._update()
@@ -149,12 +156,15 @@ class ConfigurationDialog(QDialog):
         return [name for name, check in self.checks.items() if check.isChecked()]
 
     def _update(self) -> None:
-        self.start_button.setEnabled(bool(self._get_selected()))
+        is_valid = service.parse_threads(self.more_threads.text()) is not None
+        self.start_button.setEnabled(bool(self._get_selected()) and is_valid)
+        self.start_button.setToolTip("" if is_valid else "The numbers of threads have to be positive whole numbers")
 
     def _accept(self) -> None:
         selected = self._get_selected()
         self.accept()
-        self._start(selected, [count for count, check in self.thread_checks.items() if check.isChecked()])
+        threads = {count for count, check in self.thread_checks.items() if check.isChecked()}
+        self._start(selected, sorted(threads.union(service.parse_threads(self.more_threads.text()) or ())))
 
     def _cancel(self) -> None:
         self.reject()

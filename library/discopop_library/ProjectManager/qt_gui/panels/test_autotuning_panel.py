@@ -1074,6 +1074,10 @@ def test_the_prediction_is_evaluated_for_the_chosen_configurations(
     assert threads == {1: (False, True), 2: (True, True), 4: (True, False), 8: (True, True)}
     dialog.thread_checks[1].setChecked(True)
     dialog.thread_checks[2].setChecked(False)
+    dialog.more_threads.setText("6, x")
+    assert not dialog.start_button.isEnabled()
+    dialog.more_threads.setText("6, 8, 4")
+    assert dialog.start_button.isEnabled()
     panel.threads.setCurrentText("2")  # the evaluation uses the threads of the prediction
     assert {name: check.isChecked() for name, check in dialog.checks.items()} == {
         "broken": False,
@@ -1090,12 +1094,18 @@ def test_the_prediction_is_evaluated_for_the_chosen_configurations(
     def tuner(request: AutotunerRequest, _dot_dp: str) -> List[str]:
         if request.configuration == "broken":
             return program("raise SystemExit(1)")
-        assert (request.threads, request.scaling_threads) == ("4", (1, 8))
+        assert (request.threads, request.scaling_threads) == ("4", (1, 6, 8))
         scaling = '@@AT_PROGRESS {"event": "scaling", "threads": %d, "runtime": %s, "return_code": %d, "valid": true, '
         scaling += '"tsan": true, "application_failed": false}'
         event = '@@AT_PROGRESS {"event": "measurement", "suggestions": [%s], "runtime": %s, "return_code": 0, '
         event += '"valid": true, "tsan": true}'
-        events = [event % ("", 10.0), event % ("3", 5.0), scaling % (1, 20.0, 0), scaling % (8, 0.0, 1)]
+        events = [
+            event % ("", 10.0),
+            event % ("3", 5.0),
+            scaling % (1, 20.0, 0),
+            scaling % (6, 4.0, 0),
+            scaling % (8, 0.0, 1),
+        ]
         return program("\n".join(f"print({text!r})" for text in events))
 
     with mock.patch.object(autotuning_panel, "autotuner_command", tuner):
@@ -1117,7 +1127,7 @@ def test_the_prediction_is_evaluated_for_the_chosen_configurations(
     view = section.evaluation_view
     assert "(2 measurements of 2 configurations)" in view.summary_label.text()
     assert "no hotspot data" in view.note_label.text() and "small, 8 threads: does not" in view.note_label.text()
-    assert "only predicted for" not in view.note_label.text()
+    assert "only predicted for" not in view.note_label.text() and "for up to 4 threads" in view.note_label.text()
     titles = [axes.get_title(loc="left") for axes in view.figure.axes]
     assert titles[0].startswith("tiny: ") and sorted(title[:5] for title in titles[1:]) == ["other", "small"]
 

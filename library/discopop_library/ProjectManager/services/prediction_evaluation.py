@@ -121,6 +121,14 @@ def get_thread_choices(cpus: int, predicted: int) -> List[int]:
     return sorted({2**exponent for exponent in range(cpus.bit_length()) if 2**exponent <= cpus} | {predicted})
 
 
+def parse_threads(text: str) -> Optional[List[int]]:
+    """Numbers separated by commas or spaces, e.g. "6, 12"; None if there is anything else."""
+    parts = text.replace(",", " ").split()
+    if not all(part.isdecimal() and int(part) > 0 for part in parts):
+        return None
+    return sorted({int(part) for part in parts})
+
+
 def evaluate(predictions: Predictions, measurements: Iterable[SelectionMeasurement]) -> List[Evaluation]:
     """The measured configurations, then the others with a prediction of their own."""
     result = []
