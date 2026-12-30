@@ -44,6 +44,16 @@ def test_the_overhead_is_never_negative() -> None:
     assert model.get_overhead(1, 0.0, 0) == 0
 
 
+def test_the_saved_time_for_numbers_of_threads() -> None:
+    model = ParallelLoopModel(((2.0, ((1.0, 0.0), (0.0, 0.0), (0.0, 0.0))),), 1.0, 8)  # 2 us per thread
+    threads = numpy.array([1, 2, 8])
+    # 10 entries with 4 iterations: not more than 4 threads are of use
+    expected = [0 - 20e-6, 0.5 - 40e-6, 0.75 - 160e-6]
+    assert model.get_saved_time(threads, 1.0, 10, 4) == pytest.approx(expected)
+    assert model.get_saved_time(8, 1.0, 10, 4) == pytest.approx(expected[-1])
+    assert list(model.get_saved_time(threads, 0.0, 0, 4)) == [0, 0, 0]
+
+
 def test_too_many_threads_for_the_formula(
     explored_program: Path, optimize: Callable[..., Experiment], microbench_file: str
 ) -> None:

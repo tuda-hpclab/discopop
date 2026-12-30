@@ -164,6 +164,8 @@ class ProgressModel:
     ceiling_suspects: Optional[Dict[str, Any]] = None
     ceiling_stop: Optional[Dict[str, Any]] = None
     cached_checks: int = 0
+    # of a given combination: threads -> (runtime, status), see mode_style.autotuner_status
+    scaling: Dict[int, Tuple[float, str]] = field(default_factory=dict)
 
     def ingest(self, event: Dict[str, Any]) -> None:
         kind = event.get("event")
@@ -194,6 +196,14 @@ class ProgressModel:
                     amdahl_limit=event.get("amdahl_limit"),
                 )
             )
+        elif kind == "scaling":
+            status = mode_style.autotuner_status(
+                int(event["return_code"]),
+                bool(event["valid"]),
+                bool(event["tsan"]),
+                application_failed=bool(event["application_failed"]),
+            )
+            self.scaling[int(event["threads"])] = (float(event["runtime"]), status)
         elif kind == "generation":
             self.generations.append(
                 Generation(

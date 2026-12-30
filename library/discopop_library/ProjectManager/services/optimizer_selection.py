@@ -15,7 +15,7 @@ that prediction: a new one discards them. No GUI toolkit is imported.
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from discopop_library.discopop_optimizer.classes.system import system_store
@@ -80,6 +80,21 @@ class Selection:
 
 
 @dataclass(frozen=True)
+class ScalingPoint:
+    """The selection run with another number of threads."""
+
+    threads: int
+    status: str
+    # seconds; every point has the time of the sequential program it was measured with
+    sequential: float
+    parallel: float
+
+    @property
+    def speedup(self) -> float:
+        return self.sequential / self.parallel if self.parallel > 0 else 0.0
+
+
+@dataclass(frozen=True)
 class SelectionMeasurement:
     """The selection compared to the sequential program, for one configuration."""
 
@@ -89,6 +104,8 @@ class SelectionMeasurement:
     parallel: float
     threads: int = 0  # 0: not known, measured by an older version
     machine: str = ""  # the cluster, empty: this computer
+    # only to evaluate the prediction: whether the selection is a good one is decided for ``threads``
+    scaling: Tuple[ScalingPoint, ...] = ()
 
     @property
     def speedup(self) -> float:
@@ -203,15 +220,32 @@ def read_measurements(dot_dp: str) -> Dict[str, SelectionMeasurement]:
     """configuration -> measurement of the last prediction."""
     try:
         with open(_measurements_path(dot_dp), "r") as f:
-            measurements = [SelectionMeasurement(**entry) for entry in json.load(f)]
+            measurements = [
+                SelectionMeasurement(**{**e, "scaling": tuple(ScalingPoint(**p) for p in e.get("scaling", ()))})
+                for e in json.load(f)
+            ]
     except (OSError, ValueError, TypeError):
         return {}
     return {measurement.configuration: measurement for measurement in measurements}
 
 
 def store_measurement(dot_dp: str, measurement: SelectionMeasurement) -> None:
-    """Replaces the one of the same configuration."""
-    _write_measurements(dot_dp, {**read_measurements(dot_dp), measurement.configuration: measurement})
+    """Replaces the one of the same configuration, but keeps what it knew about other numbers of threads."""
+    measurements = read_measurements(dot_dp)
+    old = measurements.get(measurement.configuration)
+    if old is not None and old.machine == measurement.machine:
+        points = {point.threads: point for point in (*get_points(old), *measurement.scaling)}
+        points.pop(measurement.threads, None)
+        points.pop(0, None)
+        measurement = replace(measurement, scaling=tuple(points[threads] for threads in sorted(points)))
+    measurements[measurement.configuration] = measurement
+    _write_measurements(dot_dp, measurements)
+
+
+def get_points(measurement: SelectionMeasurement) -> List[ScalingPoint]:
+    """For all numbers of threads, the one of the measurement included."""
+    own = ScalingPoint(measurement.threads, measurement.status, measurement.sequential, measurement.parallel)
+    return sorted([own, *measurement.scaling], key=lambda point: point.threads)
 
 
 def discard_measurement(dot_dp: str, configuration: str) -> None:
@@ -233,13 +267,15 @@ def get_measurement(
     selected = [m for m in progress.measurements if m.suggestions]
     if not sequential or not selected:
         return None
+    reference = float(sequential[0].runtime or 0)
     return SelectionMeasurement(
         configuration,
         selected[-1].status,
-        float(sequential[0].runtime or 0),
+        reference,
         float(selected[-1].runtime or 0),
         threads,
         machine,
+        tuple(ScalingPoint(count, status, reference, time) for count, (time, status) in progress.scaling.items()),
     )
 
 

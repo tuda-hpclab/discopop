@@ -20,7 +20,9 @@ This module is used by the GUI too, and imports neither sympy nor Extra-P.
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Tuple
 
-import numpy as np
+import numpy
+
+np: Any = numpy  # its type stubs are incomplete
 
 # coefficient, and (exponent, exponent of the binary logarithm) of the threads, the workload and the iterations
 Term = Tuple[float, Tuple[Tuple[float, float], ...]]
@@ -59,6 +61,16 @@ class ParallelLoopModel:
     def get_overhead(self, threads: Any, time_per_iteration: Any, iterations: Any) -> Any:
         """In us, like the time of an iteration. Numbers or arrays."""
         return self.build_overhead(threads, time_per_iteration, iterations, np.log2, np.maximum)
+
+    def get_saved_time(self, threads: Any, time: float, entries: int, iterations: float) -> Any:
+        """In s, like ``time``: of a loop in all of its entries, for a number of threads or an array of them;
+        ``iterations``: per entry. Negative if the overhead is larger."""
+        if entries == 0:
+            return time * 0.0 * threads
+        # The iterations only split the measured time: the overhead depends on the time of the loop much more than on
+        # them
+        overhead = self.get_overhead(threads, time / entries / iterations * 1e6, iterations)
+        return time * (1 - 1 / np.maximum(1, np.minimum(threads, iterations))) - entries * overhead / 1e6
 
     def build_overhead(
         self,

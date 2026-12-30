@@ -101,6 +101,8 @@ def autotuner_command(request: AutotunerRequest, dot_dp_path: str, python: Optio
             command += ["-s", ",".join(request.evaluate_ids)]
             if request.exact_combination:
                 command += ["--skip-removal-pass", "--skip-validation"]
+            if request.scaling_threads:
+                command += ["--scaling-threads", ",".join(str(count) for count in request.scaling_threads)]
     elif request.search_space_ids is not None:
         command += ["--search-space", ",".join(request.search_space_ids)]
     return command

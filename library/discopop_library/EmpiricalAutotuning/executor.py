@@ -87,6 +87,8 @@ class Job:
     # the configuration and the number of executions; None: those of the tuner's arguments
     configuration: Optional[str] = None
     repetitions: Optional[int] = None
+    # OMP_NUM_THREADS; None: the one of the tuner's arguments
+    threads: Optional[int] = None
     settings: str = SETTINGS_NAME
     # leave the copy of the project to the caller, who reads its results and deletes it (delete_tree)
     keep_tree: bool = False
@@ -186,6 +188,7 @@ def run_job(
         compile_only=job.kind == JobKind.COMPILE,
         configuration=arguments.configuration if job.configuration is None else job.configuration,
         execution_repetitions=arguments.execution_repetitions if job.repetitions is None else job.repetitions,
+        thread_count=arguments.thread_count if job.threads is None else job.threads,
     )
     on_state("preparing")
     if built_copy is None:
@@ -406,6 +409,8 @@ class Executor(ABC):
             entry["configuration"] = job.configuration
         if job.settings != SETTINGS_NAME:
             entry["settings"] = job.settings
+        if job.threads not in (None, self._arguments.thread_count):
+            entry["threads"] = job.threads
         return entry
 
     @abstractmethod
@@ -641,7 +646,8 @@ def print_at_end(text: str) -> None:
 
 
 def _title(job: Job) -> str:
-    return ", ".join(str(s) for s in job.suggestions) or "no suggestions"
+    text = ", ".join(str(s) for s in job.suggestions) or "no suggestions"
+    return text if job.threads is None else text + " (" + str(job.threads) + " threads)"
 
 
 def _describe(result: JobResult) -> str:

@@ -76,6 +76,8 @@ class AutotunerRequest:
     slurm: Optional[SlurmRequest] = None
     # "evaluate" only: only measure the speedup of exactly evaluate_ids: no refinement, no validate.sh
     exact_combination: bool = False
+    # then: further numbers of threads to run them with (--scaling-threads)
+    scaling_threads: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

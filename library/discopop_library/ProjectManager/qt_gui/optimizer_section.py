@@ -475,7 +475,7 @@ class OptimizerSection(QWidget):
         self.loops_chart.redraw(_LOOPS_WIDTH_PX, selection_chart.needed_height(self.selection))
         # without a suggestion that can be measured, there is nothing to compare
         predictions = read_predictions(self._dot_dp) if self.selection.suggestions else Predictions()
-        self.evaluation_view.show_evaluations(evaluate(predictions, self.measurements))
+        self.evaluation_view.show_evaluations(evaluate(predictions, self.measurements), predictions)
         has_costs = os.path.exists(cost_tree_path(self._dot_dp))
         self.cost_button.setEnabled(has_costs)
         self.cost_button.setToolTip(EXPLORE_TIP if has_costs else NO_COSTS)

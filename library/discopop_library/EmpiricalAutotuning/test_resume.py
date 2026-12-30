@@ -158,6 +158,33 @@ def test_a_random_search_goes_on_with_its_own_random_numbers(project: Path) -> N
     assert len(results) == len(set(results)) > 6
 
 
+def test_a_selection_is_run_with_other_numbers_of_threads(project: Path) -> None:
+    """In the same build, and without an effect on the result: here, it is faster with every other number."""
+    configs = project / ".discopop" / "project" / "configs"
+    with (configs / "compile.sh").open("a") as compile_script:
+        compile_script.write(f"echo build >> {project.parent}/log.txt\n")
+    script = configs / "cfg" / "execute.sh"
+    script.write_text(script.read_text().replace("(100 ", "(100 - (OMP_NUM_THREADS - 2) ** 2 "))
+    options = ["-s", "1", "--skip-removal-pass", "--skip-validation", "--no-kept-build-trees"]
+    for kept in (False, True):
+        search = _start(project, *_search(*options[: 4 + (not kept)], "--scaling-threads", "1,5"))
+        said = search.communicate(timeout=60)[0]
+        assert search.returncode == 0, said
+        assert _outcome(project)[0]["cfg"]["time"] == 60
+        lines = (project / ".discopop" / "auto_tuner" / "progress.jsonl").read_text().splitlines()
+        events = [json.loads(line) for line in lines]
+        scaling = [(e["threads"], e["runtime"], e["valid"]) for e in events if e["event"] == "scaling"]
+        assert scaling == [(1, 59, True), (5, 51, True)]
+        assert [e["suggestions"] for e in events if e["event"] == "measurement"] == [[], [1]]
+        if kept:
+            # the sequential program and the selection
+            assert _log(project)["build"] == 2
+        _reset(project)
+
+    refused = _start(project, *_search("--scaling-threads", "2"))
+    assert "needs a selection" in refused.communicate(timeout=60)[0] and refused.returncode == 1
+
+
 @pytest.mark.parametrize("count, killed", [(2, False), (3, False), (3, True), (4, False)])
 def test_a_selection_is_compared_again_if_its_copies_are_gone(project: Path, count: int, killed: bool) -> None:
     """-s reads the hotspot results of two candidates from their copies."""

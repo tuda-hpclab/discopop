@@ -1060,13 +1060,21 @@ def test_the_prediction_is_evaluated_for_the_chosen_configurations(
     for name in ("broken", "other", "small", "tiny"):
         (fixture.dot_dp / "project" / "configs" / name).mkdir(parents=True, exist_ok=True)
     panel, section = fixture.panel, fixture.panel.optimizer_section
-    loop = {**rated(3), "saved_times": {"0": 0.1, "1": 5.0}}
+    panel.threads.setCurrentText("4")  # auto depends on the computer
+    scaling = {"0": [0.0, 0.1, 0.1, 0.1], "1": [0.0, 3.0, 4.0, 5.0]}
+    loop = {**rated(3), "saved_times": {"0": 0.1, "1": 5.0}, "scaling": scaling}
     requests = find(fixture, qtbot, [loop], {"tiny": 5.0}, program_times={"0": 1.0, "1": 10.0}, threads=4)
     assert [request.configuration for request in requests] == ["tiny"] and section.evaluation_radio.isChecked()
     assert section.evaluate_button.objectName() != widgets.VARIANT_PRIMARY
 
-    section.evaluate_button.click()
+    with mock.patch("os.cpu_count", return_value=8):
+        section.evaluate_button.click()
     [dialog] = panel.findChildren(ConfigurationDialog)
+    threads = {count: (check.isChecked(), check.isEnabled()) for count, check in dialog.thread_checks.items()}
+    assert threads == {1: (False, True), 2: (True, True), 4: (True, False), 8: (True, True)}
+    dialog.thread_checks[1].setChecked(True)
+    dialog.thread_checks[2].setChecked(False)
+    panel.threads.setCurrentText("2")  # the evaluation uses the threads of the prediction
     assert {name: check.isChecked() for name, check in dialog.checks.items()} == {
         "broken": False,
         "other": False,
@@ -1082,9 +1090,13 @@ def test_the_prediction_is_evaluated_for_the_chosen_configurations(
     def tuner(request: AutotunerRequest, _dot_dp: str) -> List[str]:
         if request.configuration == "broken":
             return program("raise SystemExit(1)")
+        assert (request.threads, request.scaling_threads) == ("4", (1, 8))
+        scaling = '@@AT_PROGRESS {"event": "scaling", "threads": %d, "runtime": %s, "return_code": %d, "valid": true, '
+        scaling += '"tsan": true, "application_failed": false}'
         event = '@@AT_PROGRESS {"event": "measurement", "suggestions": [%s], "runtime": %s, "return_code": 0, '
         event += '"valid": true, "tsan": true}'
-        return program(f"print({event % ('', 10.0)!r})\nprint({event % ('3', 11.0)!r})")
+        events = [event % ("", 10.0), event % ("3", 5.0), scaling % (1, 20.0, 0), scaling % (8, 0.0, 1)]
+        return program("\n".join(f"print({text!r})" for text in events))
 
     with mock.patch.object(autotuning_panel, "autotuner_command", tuner):
         dialog.start_button.click()
@@ -1095,14 +1107,19 @@ def test_the_prediction_is_evaluated_for_the_chosen_configurations(
     assert "Not measured: broken" in section.banner.text() and section.evaluate_button.isEnabled()
     assert {m.configuration: round(m.speedup, 2) for m in section.measurements} == {
         "tiny": 2.0,
-        "other": 0.91,
-        "small": 0.91,
+        "other": 2.0,
+        "small": 2.0,
     }
+    # the other numbers of threads do not decide whether the selection can be applied
+    section.refresh("tiny")
+    assert section.verdict == "good" and section.apply_button.isEnabled()
     assert "and 2 other configurations" in section.measure_label.text()
     view = section.evaluation_view
-    assert "(2 configurations)" in view.summary_label.text() and "no hotspot data" in view.note_label.text()
-    names = [label.get_text() for label in view.figure.axes[0].get_yticklabels()]
-    assert names[0] == "tiny" and sorted(names[1:]) == ["other", "small"]
+    assert "(2 measurements of 2 configurations)" in view.summary_label.text()
+    assert "no hotspot data" in view.note_label.text() and "small, 8 threads: does not" in view.note_label.text()
+    assert "only predicted for" not in view.note_label.text()
+    titles = [axes.get_title(loc="left") for axes in view.figure.axes]
+    assert titles[0].startswith("tiny: ") and sorted(title[:5] for title in titles[1:]) == ["other", "small"]
 
     section.savings_radio.setChecked(True)
     assert section.results.currentWidget() is section.loops_chart

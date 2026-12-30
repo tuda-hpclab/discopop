@@ -12,10 +12,10 @@ import os
 import subprocess
 from typing import Dict, List, Tuple
 from discopop_library.EmpiricalAutotuning.ArgumentClasses import AutotunerArguments
-from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
+from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry, get_active_reporter
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_info_stats
 from discopop_library.EmpiricalAutotuning.Classes.CodeConfiguration import CodeConfiguration
-from discopop_library.EmpiricalAutotuning.executor import Executor, JobResult, Stage, candidate_job, delete_tree
+from discopop_library.EmpiricalAutotuning.executor import Executor, Job, JobResult, Stage, candidate_job, delete_tree
 from discopop_library.EmpiricalAutotuning.output.intermediate import show_debug_stats
 from discopop_library.HostpotLoader.utilities import get_patterns_by_hotspot_type
 from discopop_library.HostpotLoader.HotspotNodeType import HotspotNodeType
@@ -52,6 +52,8 @@ def check_single_combination(
             Stage("Selected suggestions", [candidate_job(arguments, applied_suggestions, timeout_after)])
         )[0]
         debug_stats.append(result.stat_entry())
+        if result.valid and arguments.scaling_threads is not None:
+            _measure_scaling(result.job, arguments.scaling_threads, executor)
 
         show_debug_stats(debug_stats, logger)
     except KeyboardInterrupt:
@@ -95,6 +97,18 @@ def check_single_combination(
 
     logger.info("DEBUG STATS AFTER REFINEMENT")
     show_debug_stats(debug_stats, logger)
+
+
+def _measure_scaling(job: Job, threads: str, executor: Executor) -> None:
+    """Not part of ``debug_stats``: the search ranks its candidates for one number of threads."""
+
+    def report(result: JobResult) -> None:
+        reporter = get_active_reporter()
+        if reporter is not None and result.job.threads is not None and not result.lost:
+            reporter.scaling(result.job.threads, result.execution)
+
+    jobs = [replace(job, threads=int(count)) for count in threads.split(",")]
+    executor.run(Stage("Scaling", jobs), on_result=report)
 
 
 def _compare_hotspots(

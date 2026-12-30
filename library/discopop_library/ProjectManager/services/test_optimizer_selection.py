@@ -16,7 +16,7 @@ import pytest
 from discopop_library.discopop_optimizer.classes.system import system_store
 from discopop_library.ProjectManager.services import optimizer_selection as service
 from discopop_library.ProjectManager.services.autotuner_results import PreviousResults
-from discopop_library.ProjectManager.services.optimizer_selection import SelectionMeasurement
+from discopop_library.ProjectManager.services.optimizer_selection import ScalingPoint, SelectionMeasurement
 
 
 def host_values(speedup: float) -> Dict[str, Any]:
@@ -52,6 +52,23 @@ def test_measurements_are_kept_per_configuration_until_the_next_prediction(tmp_p
     assert service.read_measurements(dot_dp) == {"b": measured("b", 2.0, 1.5)}
     service.discard_selection(dot_dp)
     assert service.read_measurements(dot_dp) == {}
+
+
+def test_the_other_numbers_of_threads_are_kept(tmp_path: Path) -> None:
+    """Every point with the time of its own sequential run. They do not make a good selection a bad one."""
+    (tmp_path / "optimizer").mkdir()
+    slow = ScalingPoint(1, "valid", 10.0, 12.0)
+
+    def store(threads: int, *scaling: ScalingPoint, machine: str = "") -> SelectionMeasurement:
+        new = SelectionMeasurement("a", "valid", 9.0, 5.0, threads, machine, scaling)
+        service.store_measurement(str(tmp_path), new)
+        return service.read_measurements(str(tmp_path))["a"]
+
+    stored = store(4, slow, ScalingPoint(8, "failed", 10.0, 0.0))
+    assert [point.threads for point in service.get_points(stored)] == [1, 4, 8] and service.is_good([stored])
+    stored = store(8)  # Measure Speedup, with another setting
+    assert stored.scaling == (slow, ScalingPoint(4, "valid", 9.0, 5.0)) and stored.threads == 8
+    assert store(8, machine="lab").scaling == ()
 
 
 @pytest.mark.parametrize("content", ["", "[]", "{}", '{"loops": [{"suggestion": 1}]}', '{"loops": [1]}'])

@@ -15,22 +15,28 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QScrollArea, QStackedW
 from discopop_library.ProjectManager.plots import evaluation_chart
 from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
 from discopop_library.ProjectManager.services import prediction_evaluation as service
-from discopop_library.ProjectManager.services.prediction_evaluation import Evaluation
+from discopop_library.ProjectManager.services.prediction_evaluation import Evaluation, Predictions
 
 EVALUATE = "Evaluate Prediction…"
-EVALUATE_TIP = "Compares the predicted with the measured speedup of the selection, for several configurations"
+EVALUATE_TIP = (
+    "Compares the predicted with the measured speedup of the selection, for several configurations and threads"
+)
 NOTHING_TO_SHOW = (
     "Measure the speedup, or evaluate the prediction for several configurations, to compare the predicted speedups "
     "with the measured ones."
 )
-LEGEND = f'<span style="color:{evaluation_chart.PREDICTED_COLOR}">■</span> predicted&nbsp;&nbsp; ' + (
-    f'<span style="color:{evaluation_chart.MEASURED_COLOR}">■</span> measured'
+LEGEND = f'<span style="color:{evaluation_chart.PREDICTED_COLOR}">- -</span> predicted&nbsp;&nbsp; ' + (
+    f'<span style="color:{evaluation_chart.MEASURED_COLOR}">●</span> measured'
 )
 NO_OWN_PREDICTION = (
     "* There is no hotspot data of this configuration: compared with the prediction for all measured inputs together. "
     "Measure the configuration in the Hotspots stage and predict again to get a prediction of its own."
 )
-_WIDTH_PX = 480
+NO_PREDICTION = "There are no predicted speedups: the prediction was made by an older version. Predict again."
+NO_SCALING = (
+    "The speedup is only predicted for {threads} threads. Other numbers of threads need the formulas for the overhead "
+    "on this computer: open Set Up System… in the settings of the prediction, measure this computer and predict again."
+)
 
 
 class EvaluationView(QStackedWidget):
@@ -48,41 +54,54 @@ class EvaluationView(QStackedWidget):
         page.setLayout(layout)
         self.addWidget(page)
 
-    def show_evaluations(self, evaluations: Sequence[Evaluation]) -> None:
+    def show_evaluations(self, evaluations: Sequence[Evaluation], predictions: Predictions) -> None:
         self.setCurrentIndex(int(bool(evaluations)))
         if not evaluations:
             return
         summary = service.summarize(evaluations)
         self.summary_label.setText(summary)
         self.summary_label.setVisible(bool(summary))
-        notes = [f"{e.configuration}: {e.note}, not comparable." for e in evaluations if e.note]
+        notes = [
+            f"{e.configuration}: measured on {e.machine}, predicted for this computer, not comparable."
+            for e in evaluations
+            if e.machine
+        ]
+        notes += [text for text in map(evaluation_chart.describe_failures, evaluations) if text]
         if any(not e.is_own_prediction and e.predicted for e in evaluations):
             notes.append(NO_OWN_PREDICTION)
+        if predictions.threads is None:
+            notes.append(NO_PREDICTION)
+        elif not predictions.is_scaling_known:
+            notes.append(NO_SCALING.format(threads=predictions.threads))
         self.note_label.setText("\n".join(notes))
         self.note_label.setVisible(bool(notes))
         evaluation_chart.render_evaluations(self.figure, evaluations)
-        self.area.set_needed_size(_WIDTH_PX, evaluation_chart.needed_height(evaluations))
+        self.area.set_needed_size(*evaluation_chart.get_needed_size(evaluations))
         chart_embedding.redraw(self.canvas)
 
 
 class ConfigurationDialog(QDialog):
-    """The choice of the configurations to be measured. Open it with ``open()``."""
+    """The choice of the configurations and the numbers of threads to be measured. Open it with ``open()``."""
 
     def __init__(
         self,
         configurations: Mapping[str, bool],
         current: str,
-        start: Callable[[List[str]], None],
+        threads: Sequence[int],
+        predicted_threads: int,
+        start: Callable[[List[str], List[int]], None],
         parent: QWidget,
     ) -> None:
-        """``configurations``: name -> whether it has a prediction of its own."""
+        """``configurations``: name -> whether it has a prediction of its own. ``threads``: the choices, with the one
+        of the prediction, which is always measured."""
         super().__init__(parent)
         self.setWindowTitle("Evaluate Prediction")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._start = start
         text = QLabel(
-            "Runs the sequential program and the program with the selected suggestions, at least three times each, and "
-            "compares the measured with the predicted speedups. Large inputs can take long.\n\n"
+            "Runs the sequential program, and the program with the selected suggestions with every checked number of "
+            "threads, at least three times each. Compares the measured with the predicted speedups. Large inputs can "
+            "take long.\n\n"
             "Without hotspot data, there is "
             "no prediction for the input: it is compared with the one for all measured inputs together."
         )
@@ -99,6 +118,15 @@ class ConfigurationDialog(QDialog):
             row = widgets.hbox(check, widgets.caption_label(hint), spacing=12)
             row.setStretch(1, 1)
             rows.addLayout(row)
+        self.thread_checks: Dict[int, QCheckBox] = {}
+        for count in threads:
+            check = QCheckBox(str(count))
+            # a single thread takes the longest and tells the least
+            check.setChecked(count > 1)
+            if count == predicted_threads:
+                check.setEnabled(False)
+                check.setToolTip("The selection was predicted for this number of threads")
+            self.thread_checks[count] = check
         self.start_button = widgets.primary_button("Start", self._accept)
         self.start_button.setDefault(True)
         rows.addStretch(1)
@@ -111,8 +139,10 @@ class ConfigurationDialog(QDialog):
         layout.setSpacing(widgets.CARD_SPACING)
         layout.addWidget(text)
         layout.addWidget(area, 1)
+        if threads:
+            layout.addLayout(widgets.hbox(QLabel("Threads:"), *self.thread_checks.values(), None, spacing=12))
         layout.addLayout(widgets.hbox(None, widgets.create_button("Cancel", self._cancel), self.start_button))
-        self.resize(560, 380)
+        self.resize(560, 420)
         self._update()
 
     def _get_selected(self) -> List[str]:
@@ -124,7 +154,7 @@ class ConfigurationDialog(QDialog):
     def _accept(self) -> None:
         selected = self._get_selected()
         self.accept()
-        self._start(selected)
+        self._start(selected, [count for count, check in self.thread_checks.items() if check.isChecked()])
 
     def _cancel(self) -> None:
         self.reject()

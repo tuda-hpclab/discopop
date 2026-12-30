@@ -91,6 +91,8 @@ class AutotunerArguments(GeneralArguments):
     skip_removal_pass: bool = False
     # with a given selection: only its speedup is of interest, validate.sh is not run
     skip_validation: bool = False
+    # with a given selection: it is run with these numbers of threads as well (comma separated)
+    scaling_threads: Optional[str] = None
     # Overrides every configuration's stored "read the execution time from the
     # program's output" setting; see
     # discopop_library.ProjectManager.configurations.execution_time. The tuner

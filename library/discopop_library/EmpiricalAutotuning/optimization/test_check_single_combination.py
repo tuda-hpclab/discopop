@@ -22,7 +22,12 @@ from discopop_library.EmpiricalAutotuning.optimization import check_single_combi
 from discopop_library.EmpiricalAutotuning.output.progress import DebugStatEntry
 
 ARGUMENTS: Any = SimpleNamespace(
-    configuration="tiny", compile_only=False, skip_removal_pass=False, allow_plots=False, hotspot_types="yes"
+    configuration="tiny",
+    compile_only=False,
+    skip_removal_pass=False,
+    scaling_threads=None,
+    allow_plots=False,
+    hotspot_types="yes",
 )
 
 

@@ -21,6 +21,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple, cast
 
+import numpy
+
 from discopop_explorer.aliases.NodeID import NodeID
 from discopop_explorer.classes.PEGraph.LoopNode import LoopNode
 from discopop_explorer.pattern_detectors.loop_collapse_analysis import get_cleanly_nested_child_loop
@@ -62,6 +64,8 @@ class Candidate:
     label: str
     is_collapsed: bool
     savings: Dict[int, float]  # run -> saved time in seconds; negative if the start-up takes longer
+    # run -> the same for 1, 2, ... threads; empty without a formula, which is needed for other numbers of threads
+    scaling: Dict[int, List[float]]
 
     @property
     def total(self) -> float:
@@ -140,24 +144,26 @@ def _get_candidates(
                 continue
             device = experiment.get_system().get_device(node.device_id)
             model = experiment.get_system().get_parallel_loop_model(device, str(node.suggestion_type))
-            speedup = float(device.get_measured_speedup() if model is None else device.get_thread_count())
+            speedup = float(device.get_measured_speedup())
             delay = device.get_start_up_delay(str(node.suggestion_type))
             level = max(node.collapse_level, getattr(node.suggestion, "collapse_level", 1))
             savings = {}
+            scaling = {}
             for run, (time, entries) in measurements.loops[position].items():
                 counted = _count_iterations(experiment, measurements, pet_node, run)
                 # those of a collapsed loop are the ones of the whole nest
                 iterations = max(node.iterations, counted) if level > 1 else counted or node.iterations
-                overhead = delay
-                if model is not None and entries > 0:
-                    # The iterations only split the measured time: the overhead depends on the time of the loop much
-                    # more than on them
-                    time_per_iteration = time / slowdown / entries / iterations * 1e6
-                    overhead = float(model.get_overhead(int(device.get_thread_count()), time_per_iteration, iterations))
-                saved_share = 1 - 1 / max(1, min(speedup, iterations))
-                savings[run] = time / slowdown * saved_share - entries * overhead / 1e6
+                if model is not None:
+                    counts = numpy.arange(1, model.max_threads + 1)
+                    scaling[run] = [
+                        float(s) for s in model.get_saved_time(counts, time / slowdown, entries, iterations)
+                    ]
+                    savings[run] = scaling[run][int(device.get_thread_count()) - 1]
+                else:
+                    saved_share = 1 - 1 / max(1, min(speedup, iterations))
+                    savings[run] = time / slowdown * saved_share - entries * delay / 1e6
             label = name + " " + str(node.suggestion_type) + (f" collapse({level})" if level > 1 else "")
-            candidates.append(Candidate(option, position, label, level > 1, savings))
+            candidates.append(Candidate(option, position, label, level > 1, savings, scaling))
     return candidates, unrated
 
 
@@ -283,6 +289,8 @@ def _describe(
             "selected": candidate.option in selected,
             "saved_share": candidate.total / total,
             "saved_times": candidate.savings,
+            # for 1, 2, ... threads, only of the selected loops: the selection is the one for "threads"
+            "scaling": candidate.scaling if candidate.option in selected else {},
             "excluded_by": sorted(labels[o] for o in conflicts.get(candidate.option, set()) & selected),
         }
         for candidate in sorted(candidates, key=lambda c: (-c.total, c.option))

@@ -161,6 +161,7 @@ def test_the_rated_loops_are_written_to_a_file(explored_program: Path, optimize:
     assert selection["threads"] > 0
     for loop in selection["loops"]:
         assert loop["saved_times"]["0"] / time == pytest.approx(loop["saved_share"])
+        assert loop["scaling"] == {}  # no formulas
     shares = [loop["saved_share"] for loop in selection["loops"]]
     assert shares == sorted(shares, reverse=True) and shares[-1] < 0 < shares[0] < 1
     # the ids are those of the patches
@@ -202,7 +203,7 @@ def test_loops_at_the_same_position_are_alternatives(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(measured_selection, "check_configuration_validity", lambda *_: True)
     monkeypatch.setattr(measured_selection, "apply_options", lambda _, __, options: options)
     evaluator: Any = SimpleNamespace(experiment=SimpleNamespace(optimization_graph=None), arguments=None, sequential=[])
-    candidates = [Candidate(option, (1, line), "", False, {0: 1.0}) for option, line in ((1, 5), (2, 5), (3, 9))]
+    candidates = [Candidate(option, (1, line), "", False, {0: 1.0}, {}) for option, line in ((1, 5), (2, 5), (3, 9))]
 
     assert measured_selection._get_conflicts(evaluator, candidates) == {1: {2}, 2: {1}, 3: set()}
 
@@ -234,7 +235,13 @@ def test_the_formulas_rate_the_loops(explored_program: Path, optimize: Optimize,
         doall_microbench_file=microbench_file,
         reduction_microbench_file=microbench_file,
     )
-    loops = json.loads((explored_program / "optimizer" / "selection.json").read_text())["loops"]
+    selection = json.loads((explored_program / "optimizer" / "selection.json").read_text())
+    loops = selection["loops"]
     shares = {loop["loop"]: loop["saved_share"] for loop in loops}
+    for loop in loops:
+        if loop["selected"]:
+            scaling = loop["scaling"]["0"]
+            assert len(scaling) == 16 and scaling[selection["threads"] - 1] == loop["saved_times"]["0"]
+            assert scaling[0] <= 0 < scaling[7]
     assert shares["code.cpp:19 do_all"] == pytest.approx(0.48 * (1 - 1 / 8 - 1 / 4), rel=0.05)
     assert shares["code.cpp:13 reduction"] == pytest.approx(0.48 * (1 - 1 / 8 - 1 / 2), rel=0.05)

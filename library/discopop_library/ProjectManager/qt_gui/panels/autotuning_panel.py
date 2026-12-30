@@ -92,7 +92,7 @@ from discopop_library.ProjectManager.services.jobs import (
     WorkRunner,
 )
 from discopop_library.ProjectManager.services.patches import sort_suggestion_ids
-from discopop_library.ProjectManager.services.prediction_evaluation import read_predictions
+from discopop_library.ProjectManager.services.prediction_evaluation import get_thread_choices, read_predictions
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
     AutotuningFinished,
@@ -976,14 +976,31 @@ class AutotuningPanel(Panel):
         if not self._can_start():
             return
 
-        def start(configurations: List[str]) -> None:
-            button = self.optimizer_section.evaluate_button
-            self._run_if_possible(lambda request: self._start_measurement(request, button, configurations), PREDICTION)
+        predictions = read_predictions(self.arguments.dot_dp)
+        threads = predictions.threads or self._prediction_threads()
+        uses_slurm = self.execution_section.selected
 
-        predicted = read_predictions(self.arguments.dot_dp).by_configuration
-        names = list_configurations(self.arguments.project_config_dir)
+        def start(configurations: List[str], counts: List[int]) -> None:
+            def measure(request: AutotunerRequest) -> None:
+                if request.slurm is None:
+                    # compared with the prediction, whatever the settings of the measurement say by now
+                    others = tuple(count for count in counts if count != threads)
+                    request = replace(request, threads=str(threads), scaling_threads=others)
+                self._start_measurement(request, self.optimizer_section.evaluate_button, configurations)
+
+            self._run_if_possible(measure, PREDICTION)
+
         ConfigurationDialog(
-            {name: name in predicted for name in names}, self.project_state.current_config or "", start, self
+            {
+                name: name in predictions.by_configuration
+                for name in list_configurations(self.arguments.project_config_dir)
+            },
+            self.project_state.current_config or "",
+            # the prediction is for this computer: how the program scales on another one is not evaluated
+            [] if uses_slurm else get_thread_choices(os.cpu_count() or 1, threads),
+            threads,
+            start,
+            self,
         ).open()
 
     def _can_start(self) -> bool:
