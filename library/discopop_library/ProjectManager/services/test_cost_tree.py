@@ -1,0 +1,165 @@
+# This file is part of the DiscoPoP software (http://www.discopop.tu-darmstadt.de)
+#
+# Copyright (c) 2020, Technische Universitaet Darmstadt, Germany
+#
+# This software may be modified and distributed under the terms of
+# the 3-Clause BSD License.  See the LICENSE file in the package base
+# directory for details.
+import math
+from typing import Any, Dict, List
+
+import numpy
+import pytest
+
+from discopop_library.ProjectManager.plots.cost_chart import format_time, get_break_even
+from discopop_library.ProjectManager.services.cost_tree import CostTree, read_cost_tree
+
+
+def _option(option: int, factor: float = 0.25, overhead: float = 10.0, collapsed: Any = ()) -> Dict[str, Any]:
+    return {
+        "id": option,
+        "suggestion": option + 100,
+        "label": "do_all",
+        "factor": factor,
+        "overhead": overhead,
+        "collapsed_loops": list(collapsed),
+    }
+
+
+def _loop(name: str, iterations: int, *options: Dict[str, Any]) -> Dict[str, Any]:
+    return {"kind": "loop", "name": name, "iterations": iterations, "options": list(options)}
+
+
+def make_data() -> Dict[str, Any]:
+    """main calls work twice: directly, and in the loop 2 (10 iterations). work contains the nest of the loops 4 (100
+    iterations) and 5 (8 iterations of 1 us)."""
+    return {
+        "main": 1,
+        "nodes": {
+            "1": {"kind": "function", "name": "main"},
+            "2": _loop("a.cpp:2", 10, _option(20)),
+            "3": {"kind": "function", "name": "work"},
+            "4": _loop("a.cpp:4", 100, _option(40), _option(41, collapsed=[5])),
+            "5": _loop("a.cpp:5", 8, _option(50)),
+        },
+        "definitions": {
+            "p1": [[50.0], [1.0, "p3"], [1.0, "n2", "m2", "p2"]],
+            "s1": [[1.0, "s3"], [1.0, "o2"], [1.0, "n2", "s2"]],
+            "p2": [[1.0, "p3"]],
+            "s2": [[1.0, "s3"]],
+            "p3": [[1.0, "n4", "m4", "p4"]],
+            "s3": [[1.0, "o4"], [1.0, "n4", "s4"]],
+            "p4": [[2.0], [1.0, "n5", "m5", "p5"]],
+            "s4": [[1.0, "o5"]],
+            "p5": [[1.0]],
+            "s5": [],
+        },
+        "selection": [40],
+    }
+
+
+WORK = 100 * (2 + 8)
+
+
+@pytest.mark.parametrize(
+    "options, iterations, expected",
+    [
+        ((), {}, 50 + 11 * WORK),
+        ((), {2: 20}, 50 + 21 * WORK),
+        ((40,), {}, 50 + 11 * (WORK / 4 + 10)),
+        # the overhead of an inner loop accrues in every iteration of the outer one
+        ((50,), {}, 50 + 11 * 100 * (2 + 2 + 10)),
+        # the outer loop runs the iterations of both, also the changed ones
+        ((41,), {}, 50 + 11 * (800 * 3 / 4 + 10)),
+        ((41,), {5: 4}, 50 + 11 * (400 * 3 / 4 + 10)),
+    ],
+)
+def test_the_time_of_the_program(options: Any, iterations: Dict[int, int], expected: float) -> None:
+    tree = CostTree(make_data())
+    assert tree.get_total(tree.evaluate(options, iterations)) == pytest.approx(expected)
+
+
+def test_many_iteration_counts_at_once() -> None:
+    tree = CostTree(make_data())
+    totals = tree.get_total(tree.evaluate((), {2: numpy.array([1, 10])}))
+    assert list(totals) == [50 + 2 * WORK, 50 + 11 * WORK]
+
+
+def test_the_children_and_the_own_code_make_up_a_row() -> None:
+    tree = CostTree(make_data())
+    versions = [tree.evaluate((), {}), tree.evaluate((40,), {})]
+    root = tree.get_root(versions)
+    loop, work = tree.get_children(root, versions)
+
+    assert (loop.node, work.node) == (2, 3)
+    assert loop.costs == pytest.approx((10 * WORK, 10 * (WORK / 4 + 10)))
+    assert work.costs == pytest.approx((WORK, WORK / 4 + 10))
+    # the same function costs ten times as much inside of the loop
+    [inner_work] = tree.get_children(loop, versions)
+    assert inner_work.node == 3 and inner_work.costs == pytest.approx(loop.costs)
+    [nest] = tree.get_children(inner_work, versions)
+    assert nest.costs == pytest.approx(loop.costs)
+    [innermost] = tree.get_children(nest, versions)
+    assert innermost.costs == pytest.approx((10 * 100 * 8, 10 * 100 * 8 / 4))
+
+
+def test_parts_without_costs_are_left_out() -> None:
+    data = make_data()
+    data["definitions"]["p5"] = []
+    tree = CostTree(data)
+    versions = [tree.evaluate((), {})]
+    [nest] = tree.get_children(tree.get_children(tree.get_root(versions), versions)[1], versions)
+    assert tree.get_children(nest, versions) == []
+
+
+def test_find() -> None:
+    tree = CostTree(make_data())
+    assert tree.find("CPP:5") == [[1, 3, 4, 5]]
+    assert tree.find("a.cpp") == [[1, 2], [1, 3, 4], [1, 3, 4, 5]]
+    assert tree.find("nothing") == []
+
+
+def test_nested_parallel_loops_are_found_across_calls() -> None:
+    tree = CostTree(make_data())
+    assert tree.get_nested((40,)) == []
+    assert tree.get_nested((20, 50)) == [(2, 5)]
+
+
+def test_a_deep_call_graph_with_shared_functions() -> None:
+    """Every function calls the next one from two loops: 2^n paths, which neither the evaluation nor the search may
+    follow. Longer than the recursion limit."""
+    depth = 1200
+    nodes: Dict[str, Any] = {}
+    definitions: Dict[str, List[Any]] = {}
+    for i in range(depth):
+        function, first, second, callee = 3 * i, 3 * i + 1, 3 * i + 2, 3 * i + 3
+        nodes[str(function)] = {"kind": "function", "name": f"f{i}"}
+        definitions[f"p{function}"] = [[1.0]]
+        if i < depth - 1:
+            definitions[f"p{function}"] = [[0.5, f"n{loop}", f"m{loop}", f"p{loop}"] for loop in (first, second)]
+            for loop in (first, second):
+                nodes[str(loop)] = _loop(f"a.cpp:{loop}", 1)
+                definitions[f"p{loop}"] = [[1.0, f"p{callee}"]]
+    tree = CostTree({"main": 0, "nodes": nodes, "definitions": definitions, "selection": []})
+    versions = [tree.evaluate((), {})]
+    assert tree.get_total(versions[0]) == pytest.approx(1.0)
+    assert len(tree.find(f"f{depth - 1}")[0]) == 2 * depth - 1
+    assert len(tree.get_children(tree.get_root(versions), versions)) == 2
+
+
+@pytest.mark.parametrize("content", [None, "{", "{}", '{"main": 1, "nodes": {"1": {}}, "definitions": {}}'])
+def test_missing_or_damaged_files(tmp_path: Any, content: Any) -> None:
+    if content is not None:
+        (tmp_path / "optimizer").mkdir()
+        (tmp_path / "optimizer" / "cost_tree.json").write_text(content)
+    assert read_cost_tree(str(tmp_path)) is None
+
+
+def test_format_time() -> None:
+    assert [format_time(t) for t in (0.5, 1500, 2.5e6)] == ["0.5 µs", "1.5 ms", "2.5 s"]
+
+
+def test_break_even() -> None:
+    assert get_break_even([0, 10], [0, 20], [5, 5]) == pytest.approx(2.5)
+    assert get_break_even([0, 10], [0, 20], [30, 30]) is None
+    assert not math.isnan(get_break_even([0, 10], [0, 20], [1, 1]) or 0)

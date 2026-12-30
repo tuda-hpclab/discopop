@@ -1,0 +1,233 @@
+# This file is part of the DiscoPoP software (http://www.discopop.tu-darmstadt.de)
+#
+# Copyright (c) 2020, Technische Universitaet Darmstadt, Germany
+#
+# This software may be modified and distributed under the terms of
+# the 3-Clause BSD License.  See the LICENSE file in the package base
+# directory for details.
+
+"""The cost functions of a program as a tree of its functions and loops, evaluated for changed iteration counts and
+parallel loops.
+
+The optimizer writes them to ``<dot_dp>/optimizer/cost_tree.json``; the format is described in
+``discopop_optimizer/optimization/cost_tree.py``. A function called from several places is stored once, the tree is
+created on demand. No GUI toolkit is imported.
+"""
+
+import json
+import os
+from dataclasses import dataclass
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+from discopop_library.ProjectManager.plots import demangle
+
+Values = Dict[str, Any]  # of the symbols: floats, or arrays if an iteration count is an array
+
+
+@dataclass(frozen=True)
+class LoopOption:
+    """A parallel version of a loop."""
+
+    id: int
+    suggestion: str
+    label: str  # e.g. "do_all collapse(2)"
+    factor: float
+    overhead: float
+    collapsed_loops: Tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class CostNode:
+    """A function or a loop."""
+
+    id: int
+    name: str
+    is_loop: bool
+    iterations: int = 0  # of the profiled run, per execution of the loop
+    options: Tuple[LoopOption, ...] = ()
+
+
+@dataclass(frozen=True)
+class CostRow:
+    """A node at one position of the tree, for one or more sets of values."""
+
+    node: int
+    costs: Tuple[float, ...]  # its share of the time of the program in us, per set of values
+    # what a parallelizable and a sequential us of the node cost at this position, per set of values
+    weights: Tuple[Tuple[float, float], ...]
+
+
+class CostTree:
+    def __init__(self, data: Dict[str, Any]) -> None:
+        self.main = int(data["main"])
+        self.selection = frozenset(int(option) for option in data["selection"])
+        self.nodes: Dict[int, CostNode] = {}
+        self.loop_by_option: Dict[int, int] = {}
+        self._options: Dict[int, LoopOption] = {}
+        for key, entry in data["nodes"].items():
+            options = tuple(
+                LoopOption(
+                    int(o["id"]),
+                    str(o["suggestion"]),
+                    str(o["label"]),
+                    float(o["factor"]),
+                    float(o["overhead"]),
+                    tuple(int(loop) for loop in o["collapsed_loops"]),
+                )
+                for o in entry.get("options", [])
+            )
+            node = CostNode(
+                int(key), str(entry["name"]), entry["kind"] == "loop", int(entry.get("iterations", 0)), options
+            )
+            self.nodes[node.id] = node
+            for option in options:
+                self.loop_by_option[option.id] = node.id
+                self._options[option.id] = option
+        self._definitions: Dict[str, List[Tuple[float, Tuple[str, ...]]]] = {
+            name: [(float(term[0]), tuple(term[1:])) for term in terms] for name, terms in data["definitions"].items()
+        }
+        self._order = self._sort_definitions()
+        self._children: Dict[int, List[int]] = {node: [] for node in self.nodes}
+        for name, terms in self._definitions.items():
+            for _, factors in terms:
+                child = _get_child(factors)
+                if child is not None and child not in self._children[int(name[1:])]:
+                    self._children[int(name[1:])].append(child)
+
+    def _sort_definitions(self) -> List[str]:
+        """Every definition after those it refers to."""
+        order: Dict[str, None] = {}
+        stack = [(name, False) for name in self._definitions]
+        while stack:
+            name, is_prepared = stack.pop()
+            if is_prepared:
+                order[name] = None
+            elif name not in order:
+                stack.append((name, True))
+                stack += [
+                    (factor, False)
+                    for _, factors in self._definitions[name]
+                    for factor in factors
+                    if factor in self._definitions and factor not in order
+                ]
+        return list(order)
+
+    def evaluate(self, options: Collection[int], iterations: Mapping[int, Any]) -> Values:
+        """``options``: the parallel loops; ``iterations``: the changed iteration counts. With an array as a count,
+        :meth:`get_total` returns the costs for each of its values."""
+        values: Values = {}
+        for node in self.nodes.values():
+            if node.is_loop:
+                values[f"n{node.id}"] = iterations.get(node.id, node.iterations)
+                values[f"m{node.id}"], values[f"o{node.id}"] = 1.0, 0.0
+        for option_id in options:
+            option, loop = self._options[option_id], self.loop_by_option[option_id]
+            values[f"m{loop}"], values[f"o{loop}"] = option.factor, option.overhead
+            for collapsed in option.collapsed_loops:
+                values[f"n{loop}"] = values[f"n{loop}"] * values[f"n{collapsed}"]
+                values[f"n{collapsed}"] = 1
+        for name in self._order:
+            values[name] = sum((_multiply(term, values) for term in self._definitions[name]), 0.0)
+        return values
+
+    def has_children(self, node: int) -> bool:
+        return bool(self._children[node])
+
+    def get_option(self, option: int) -> LoopOption:
+        return self._options[option]
+
+    def get_total(self, values: Values) -> Any:
+        """The time of the program in us."""
+        return values.get(f"p{self.main}", 0.0) + values.get(f"s{self.main}", 0.0)
+
+    def get_root(self, versions: Sequence[Values]) -> CostRow:
+        return CostRow(self.main, tuple(self.get_total(v) for v in versions), tuple((1.0, 1.0) for _ in versions))
+
+    def get_children(self, row: CostRow, versions: Sequence[Values]) -> List[CostRow]:
+        """The loops and called functions directly inside of the row, the most expensive first. The rest of its costs
+        is its own."""
+        children = self._children[row.node]
+        costs = {child: [0.0] * len(versions) for child in children}
+        weights = {child: [[0.0, 0.0] for _ in versions] for child in children}
+        for index, values in enumerate(versions):
+            for kind, weight in zip("ps", row.weights[index]):
+                for term in self._definitions.get(f"{kind}{row.node}", []):
+                    child = _get_child(term[1])
+                    if child is None:
+                        continue
+                    costs[child][index] += weight * _multiply(term, values)
+                    for position, child_kind in enumerate("ps"):
+                        name = f"{child_kind}{child}"
+                        if name in term[1]:
+                            rest = tuple(factor for factor in term[1] if factor != name)
+                            weights[child][index][position] += weight * _multiply((term[0], rest), values)
+        rows = [
+            CostRow(child, tuple(costs[child]), tuple((p, s) for p, s in weights[child]))
+            for child in children
+            if any(costs[child])
+        ]
+        return sorted(rows, key=lambda r: (-max(r.costs), r.node))
+
+    def find(self, text: str) -> List[List[int]]:
+        """The nodes whose names contain ``text``, each with one of the shortest paths from the main function
+        to it."""
+        predecessor: Dict[int, Optional[int]] = {self.main: None}
+        queue = [self.main]
+        for node in queue:
+            for child in self._children[node]:
+                if child not in predecessor:
+                    predecessor[child] = node
+                    queue.append(child)
+        paths = []
+        for node in queue:
+            if text.lower() in self.nodes[node].name.lower():
+                path = [node]
+                while (parent := predecessor[path[0]]) is not None:
+                    path.insert(0, parent)
+                paths.append(path)
+        return paths
+
+    def get_nested(self, options: Collection[int]) -> List[Tuple[int, int]]:
+        """The pairs of parallel loops, one of which is executed inside of the other (outer, inner)."""
+        parallel = {self.loop_by_option[option] for option in options}
+        pairs = []
+        for loop in sorted(parallel):
+            inside: Set[int] = set()
+            queue = list(self._children[loop])
+            while queue:
+                node = queue.pop()
+                if node not in inside:
+                    inside.add(node)
+                    queue += self._children[node]
+            pairs += [(loop, inner) for inner in sorted(inside & parallel)]
+        return pairs
+
+
+def _get_child(factors: Sequence[str]) -> Optional[int]:
+    """The loop or function a term belongs to, None for the own costs of a node."""
+    return next((int(factor[1:]) for factor in factors if factor[0] in "pso"), None)
+
+
+def _multiply(term: Tuple[float, Tuple[str, ...]], values: Values) -> Any:
+    result: Any = term[0]
+    for factor in term[1]:
+        result = result * values[factor]
+    return result
+
+
+def cost_tree_path(dot_dp: str) -> str:
+    return os.path.join(dot_dp, "optimizer", "cost_tree.json")
+
+
+def read_cost_tree(dot_dp: str) -> Optional[CostTree]:
+    """None if there is none (predicted by an older version), or it is damaged."""
+    try:
+        with open(cost_tree_path(dot_dp), "r") as f:
+            data = json.load(f)
+        functions = [node for node in data["nodes"].values() if node["kind"] == "function"]
+        demangle.prefetch(node["name"] for node in functions)
+        for node in functions:
+            node["name"] = demangle.demangle(node["name"])
+        return CostTree(data)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None

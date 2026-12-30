@@ -46,6 +46,8 @@ If hotspot data with entry counts exists, `-o 1` selects the combination of loop
 
 The selection is also written to `optimizer/selection.json`: every rated loop with the id of its suggestion, its saved share and the selected loops excluding it. The stage [Autotuning](GUI.md#autotuning) of the graphical user interface shows it and measures it with the autotuner. On the command line, `discopop_auto_tuner -s <ids> --skip-removal-pass` does the same.
 
+The cost functions are written to `optimizer/cost_tree.json`, as sums of products per function and loop which refer to the functions and loops inside of them (the format is described in `discopop_optimizer/optimization/cost_tree.py`). The graphical user interface evaluates them for other iteration counts and combinations of suggestions.
+
 Without such data (none, or measured by an older version), `-o 1` is a greedy search based on performance models for the input of the dependence profiling.
 
 During the search, every step which improves the solution is printed with a bar for the predicted execution time next to the sequential program. At the end, a plot shows the sequential program and the best solution after every step. A step is a decision for a loop in the greedy search. With hotspot data, it is a selected loop, starting with the one which saves the most, and the times are shares of the time of the sequential program in all runs.

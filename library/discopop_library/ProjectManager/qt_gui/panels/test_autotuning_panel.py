@@ -26,6 +26,7 @@ from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
+from discopop_library.ProjectManager.qt_gui.cost_tree_window import CostTreeWindow
 from discopop_library.ProjectManager.qt_gui.help_dialogs import HelpDialog
 from discopop_library.ProjectManager.qt_gui.optimizer_section import PREDICTION, SEARCH
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
@@ -35,6 +36,7 @@ from discopop_library.ProjectManager.qt_gui.testing import make_arguments
 from discopop_library.ProjectManager.services import cluster_access
 from discopop_library.ProjectManager.services.jobs import CancelPolicy
 from discopop_library.ProjectManager.services.requests import AutotunerRequest
+from discopop_library.ProjectManager.services.test_cost_tree import make_data
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
     AutotuningFinished,
@@ -1096,6 +1098,28 @@ def test_the_progress_is_shown_while_the_optimizer_runs(fixture: Fixture, qtbot:
         go_on.touch()
         qtbot.waitUntil(lambda: not panel.running, timeout=20000)
     assert section.chart.currentIndex() == 1 and "@@OPT" not in panel.console.toPlainText()
+
+
+def test_the_cost_functions_belong_to_the_prediction(fixture: Fixture, qtbot: QtBot) -> None:
+    add_patches(fixture, "3")
+    add_hotspots(fixture, "tiny")
+    section = fixture.panel.optimizer_section
+    find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
+    # of an optimizer which does not store them
+    assert not section.cost_button.isEnabled() and "again" in section.cost_button.toolTip()
+
+    cost_tree = fixture.dot_dp / "optimizer" / "cost_tree.json"
+    cost_tree.write_text(json.dumps(make_data()))
+    section.refresh("tiny")
+    section.cost_button.click()
+    window = section.findChild(CostTreeWindow)
+    assert window is not None and window.isVisible()
+    section.cost_button.click()
+    assert section.findChildren(CostTreeWindow) == [window]
+
+    find(fixture, qtbot, [rated(3)], {"tiny": 5.0})
+    qtbot.waitUntil(lambda: section.findChild(CostTreeWindow) is None)
+    assert not cost_tree.exists()
 
 
 def test_a_failing_step_ends_the_run(fixture: Fixture, qtbot: QtBot) -> None:

@@ -28,6 +28,7 @@ class SymbolicEvaluator(object):
         self.experiment = experiment
         self.arguments = arguments
         self.sequential: List[int] = []  # the configuration without any parallelization
+        self.decision_sets: Dict[int, List[int]] = dict()  # sequential version of the loop -> all versions
         self.options_by_loop: Dict[int, List[int]] = dict()  # sequential version of the loop -> parallel versions
         self.symbol_by_loop: Dict[int, Symbol] = dict()
         self.profiled_iterations: Dict[Symbol, float] = dict()
@@ -40,6 +41,7 @@ class SymbolicEvaluator(object):
             for decision_set in decision_sets:
                 original = self.get_sequential_version(decision_set)
                 self.sequential.append(original)
+                self.decision_sets[original] = decision_set
                 options = [d for d in decision_set if not data_at(graph, d).represents_sequential_version()]
                 if options:
                     self.options_by_loop[original] = sorted(options)

@@ -26,7 +26,7 @@ from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
 from discopop_library.discopop_optimizer.classes.system.system_utils import DEFAULT_START_UP_DELAYS
 from discopop_library.discopop_optimizer.optimization import symbolic_evaluation
-from discopop_library.discopop_optimizer.optimization.evaluate import _resolve_symbols, evaluate_configuration
+from discopop_library.discopop_optimizer.optimization.evaluate import resolve_symbols, evaluate_configuration
 from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import SymbolicEvaluator
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import add_child_edge
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
@@ -227,7 +227,7 @@ def test_recursive_calls_are_free() -> None:
     substitutions = {MAIN: F + H, F: 2 * F + G + 1, G: F + H, H: Integer(5)}
 
     with pytest.warns(UserWarning, match="recursive"):
-        assert _resolve_symbols(substitutions, {MAIN})[MAIN] == 11
+        assert resolve_symbols(substitutions, {MAIN})[MAIN] == 11
 
 
 def test_repeated_calls_are_no_recursion() -> None:
@@ -236,4 +236,4 @@ def test_repeated_calls_are_no_recursion() -> None:
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert _resolve_symbols(substitutions, {MAIN})[MAIN] == 30 + 15 * iterations
+        assert resolve_symbols(substitutions, {MAIN})[MAIN] == 30 + 15 * iterations

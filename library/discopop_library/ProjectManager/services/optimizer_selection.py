@@ -22,6 +22,7 @@ from discopop_library.HostpotLoader.detailed_hotspot_loader import has_loop_entr
 from discopop_library.ProjectManager.plots.autotuning_chart import ProgressModel
 from discopop_library.ProjectManager.plots.hotspot_data import deserialize_log, load_json_file, sidecar_path
 from discopop_library.ProjectManager.services.apply_transaction import write_json_atomically
+from discopop_library.ProjectManager.services.cost_tree import cost_tree_path
 from discopop_library.ProjectManager.services.patches import discover_suggestion_ids
 from discopop_library.ProjectManager.services.source_changes import changed_after
 
@@ -143,6 +144,8 @@ def get_system_configuration(dot_dp: str, threads: int) -> str:
 def discard_selection(dot_dp: str) -> None:
     if os.path.exists(_selection_path(dot_dp)):
         os.remove(_selection_path(dot_dp))
+    if os.path.exists(cost_tree_path(dot_dp)):
+        os.remove(cost_tree_path(dot_dp))
     discard_measurements(dot_dp)
 
 

@@ -39,6 +39,7 @@ from discopop_library.discopop_optimizer.optimization.evaluate_all_decision_comb
 )
 from discopop_library.discopop_optimizer.optimization.evolutionary_algorithm import perform_evolutionary_search
 from discopop_library.discopop_optimizer.optimization.greedy import get_optimizer_output_pattern, greedy_search
+from discopop_library.discopop_optimizer.optimization.cost_tree import COST_TREE_FILE, write_cost_tree
 from discopop_library.discopop_optimizer.optimization.measured_selection import (
     SELECTION_FILE,
     load_measurements,
@@ -92,6 +93,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     optimizer_dir = os.path.join(os.getcwd(), "optimizer")
     # never leave the selection of an earlier run
     Path(optimizer_dir, SELECTION_FILE).unlink(missing_ok=True)
+    Path(optimizer_dir, COST_TREE_FILE).unlink(missing_ok=True)
     explorer_dir = os.path.join(os.getcwd(), "explorer")
     profiler_dir = os.path.join(os.getcwd(), "profiler")
     pattern_file_path = os.path.join(explorer_dir, "patterns.json")
@@ -299,6 +301,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
         print("BEST CONFIGURATION: ", best_configuration)
 
     progress.report_phase(progress.SAVING)
+    write_cost_tree(evaluator, best_configuration.decisions if best_configuration is not None else [], optimizer_dir)
     if best_configuration is not None:
         # calculate updates for best_configuration
         updates = new_calculate_data_transfers(experiment.optimization_graph, best_configuration.decisions, experiment)

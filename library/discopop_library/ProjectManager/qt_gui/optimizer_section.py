@@ -12,6 +12,7 @@ Shows what ``services/optimizer_selection.py`` and ``services/autotuner_results.
 the jobs and places the charts and the table.
 """
 
+import os
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from PySide6.QtCore import Qt
@@ -29,9 +30,11 @@ from PySide6.QtWidgets import (
 
 from discopop_library.ProjectManager.plots import selection_chart
 from discopop_library.ProjectManager.qt_gui import chart_embedding, widgets
+from discopop_library.ProjectManager.qt_gui.cost_tree_window import CostTreeWindow
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
 from discopop_library.ProjectManager.services import optimizer_selection as service
 from discopop_library.ProjectManager.services.autotuner_results import SearchResult, read_search_result
+from discopop_library.ProjectManager.services.cost_tree import cost_tree_path, read_cost_tree
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
 from discopop_library.discopop_optimizer.utilities.progress import PHASES
 
@@ -62,6 +65,10 @@ NOT_SEARCHED = (
     "Not run yet: searches for a better combination by measuring many of them, which takes longer than the prediction."
 )
 SEARCH_OUTDATED = "Out of date: the suggestions changed since."
+
+EXPLORE = "Explore Cost Functions…"
+EXPLORE_TIP = "Shows the estimated costs of the functions and loops, and how they depend on the iterations"
+NO_COSTS = "Predict the selection again: this prediction was made without storing the cost functions."
 
 # the steps
 PREDICTION = "prediction"
@@ -225,10 +232,14 @@ class OptimizerSection(QWidget):
         # each chart in a frame of its own and scrolled on its own
         self.loops_chart = _ChartCard(LEGEND)
         self.measurements_chart = _ChartCard(MEASUREMENTS_LEGEND)
+        charts = widgets.hbox(self.loops_chart, self.measurements_chart, spacing=10)
+        charts.setStretch(0, 3)
+        charts.setStretch(1, 2)
+        self.cost_button = widgets.create_button(EXPLORE, self._explore_costs)
+        self._cost_window: Optional[CostTreeWindow] = None
         chart_page = QWidget()
-        page_layout = widgets.hbox(self.loops_chart, self.measurements_chart, margins=4, spacing=10)
-        page_layout.setStretch(0, 3)
-        page_layout.setStretch(1, 2)
+        page_layout = widgets.vbox(widgets.hbox(self.cost_button, None), charts, margins=4)
+        page_layout.setStretch(1, 1)
         chart_page.setLayout(page_layout)
         self.chart.addWidget(chart_page)
         self.waiting_page = _WaitingPage()
@@ -271,9 +282,25 @@ class OptimizerSection(QWidget):
     def start_waiting(self) -> None:
         """The optimizer runs: its progress is shown instead of the results until :meth:`end_waiting`."""
         self.show_step(self.predict_label, "The optimizer rates the loops…")
+        if self._cost_window is not None:
+            self._cost_window.close()  # shows the last prediction
         self._is_waiting = True
         self.waiting_page.start()
         self.chart.setCurrentWidget(self.waiting_page)
+
+    def _explore_costs(self) -> None:
+        if self._cost_window is None:
+            tree = read_cost_tree(self._dot_dp)
+            if tree is None:
+                self.cost_button.setEnabled(False)
+                return
+            self._cost_window = CostTreeWindow(tree, self)
+            self._cost_window.destroyed.connect(self._forget_cost_window)
+        self._cost_window.show()
+        self._cost_window.raise_()
+
+    def _forget_cost_window(self) -> None:
+        self._cost_window = None
 
     def end_waiting(self) -> None:
         """Call :meth:`refresh` afterwards."""
@@ -371,6 +398,9 @@ class OptimizerSection(QWidget):
         height = selection_chart.needed_height(self.selection, self.measurements)
         selection_chart.render_loops(self.loops_chart.figure, self.selection, rows)
         self.loops_chart.redraw(_LOOPS_WIDTH_PX, height)
+        has_costs = os.path.exists(cost_tree_path(self._dot_dp))
+        self.cost_button.setEnabled(has_costs)
+        self.cost_button.setToolTip(EXPLORE_TIP if has_costs else NO_COSTS)
         self.measurements_chart.setVisible(bool(self.measurements))
         if self.measurements:
             selection_chart.render_measurements(self.measurements_chart.figure, self.measurements, rows)

@@ -58,8 +58,45 @@ def evaluate_configuration(
     System.get_symbol_values_and_distributions
     to update the substitutions and execute evaluate_configuration for each set of values."""
     result = Expr(-42)
+    cache = cache if cache is not None else FunctionResultCache(experiment.optimization_graph)
+    _, local_substitutions, main_result = __combine_functions(experiment, decisions, cache)
+
+    result_model = copy.deepcopy(main_result[0])
+    result_context = copy.deepcopy(main_result[1])
+
+    resolved = resolve_symbols(
+        local_substitutions, result_model.parallelizable_costs.free_symbols | result_model.sequential_costs.free_symbols
+    )
+    # note: xreplace is much faster than subs and equivalent here, as only symbols and Expr(0) are replaced
+    result_model.parallelizable_costs = result_model.parallelizable_costs.xreplace(resolved)
+    result_model.sequential_costs = result_model.sequential_costs.xreplace(resolved)
+
+    # unmark replaced free symbols
+    for symbol in experiment.substitutions:
+        if symbol in experiment.free_symbols:
+            experiment.free_symbols.remove(symbol)
+
+    # calculate costs
+    result = sympy.re(result_model.parallelizable_costs + result_model.sequential_costs) + sympy.im(
+        result_model.parallelizable_costs + result_model.sequential_costs
+    )
+
+    return (tuple(decisions), result, result_context)
+
+
+def get_function_definitions(
+    experiment: Experiment, decisions: List[int], cache: FunctionResultCache
+) -> Tuple[FunctionRoot, Dict[Symbol, Expr]]:
+    """The main function, and the values of all symbols. The costs of a function or loop refer to the symbols of the
+    functions and loops inside of it."""
+    main_function, substitutions, _ = __combine_functions(experiment, decisions, cache)
+    return main_function, substitutions
+
+
+def __combine_functions(
+    experiment: Experiment, decisions: List[int], cache: FunctionResultCache
+) -> Tuple[FunctionRoot, Dict[Symbol, Expr], Tuple[CostModel, ContextObject]]:
     graph = experiment.optimization_graph
-    cache = cache if cache is not None else FunctionResultCache(graph)
     # get main function
     main_function: Optional[FunctionRoot] = None
     selected_function_models: Dict[FunctionRoot, Tuple[CostModel, ContextObject]] = dict()
@@ -94,30 +131,10 @@ def evaluate_configuration(
             0
         ].parallelizable_costs
 
-    result_model = copy.deepcopy(selected_function_models[main_function][0])
-    result_context = copy.deepcopy(selected_function_models[main_function][1])
-
-    resolved = _resolve_symbols(
-        local_substitutions, result_model.parallelizable_costs.free_symbols | result_model.sequential_costs.free_symbols
-    )
-    # note: xreplace is much faster than subs and equivalent here, as only symbols and Expr(0) are replaced
-    result_model.parallelizable_costs = result_model.parallelizable_costs.xreplace(resolved)
-    result_model.sequential_costs = result_model.sequential_costs.xreplace(resolved)
-
-    # unmark replaced free symbols
-    for symbol in experiment.substitutions:
-        if symbol in experiment.free_symbols:
-            experiment.free_symbols.remove(symbol)
-
-    # calculate costs
-    result = sympy.re(result_model.parallelizable_costs + result_model.sequential_costs) + sympy.im(
-        result_model.parallelizable_costs + result_model.sequential_costs
-    )
-
-    return (tuple(decisions), result, result_context)
+    return main_function, local_substitutions, selected_function_models[main_function]
 
 
-def _resolve_symbols(substitutions: Dict[Symbol, Expr], symbols: Set[Symbol]) -> Dict[Expr, Expr]:
+def resolve_symbols(substitutions: Dict[Symbol, Expr], symbols: Set[Symbol]) -> Dict[Expr, Expr]:
     """Returns the values of the symbols and of all symbols they depend on, free of further symbols to be substituted.
     Every symbol is resolved once, after those its value contains: repeated substitutions in the growing formula of the
     program take a multiple of the time. The costs of a recursive function contain themselves, the recursive calls are
