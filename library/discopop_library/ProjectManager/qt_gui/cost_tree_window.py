@@ -403,9 +403,8 @@ class CostTreeWindow(QDialog):
             if overhead:
                 text += f" + {format_time(overhead)} (start-up)"
             if inner:
-                # as in Loop.get_cost_model: once more than there are iterations
-                text += f" + {format_time((count + 1) * inner)} (sequential part)"
-            result = count * body * factor + overhead + (count + 1) * inner
+                text += f" + {format_time(count * inner)} (sequential part)"
+            result = count * body * factor + overhead + count * inner
             lines.append(f"<b>{title}:</b> {text} = {format_time(result)}")
         return "One execution of the loop<br>" + "<br>".join(lines)
 

@@ -89,6 +89,21 @@ def test_the_costs_of_nested_calls(program: Experiment) -> None:
     )
 
 
+def test_the_sequential_part_of_a_loop_is_executed_once_per_iteration(
+    program: Experiment, add_option: AddOption
+) -> None:
+    graph = program.optimization_graph
+    graph.nodes[5]["data"] = Workload(5, program, NodeID("1:5"), Integer(1000), Integer(20))  # in loop 2
+    option = add_option(program, "1:2")
+    _initialize(program)
+
+    rest = 10 + 4 * 7 + 30 + 40
+    assert _evaluate(program, [2]) == pytest.approx(_time(program, rest + 8 * (1000 + 20)), rel=1e-9)
+    assert _evaluate(program, [option]) == pytest.approx(
+        _time(program, rest + 8 * (1000 + 20 / SPEEDUP)) + DELAY, rel=1e-9
+    )
+
+
 def test_a_program_needs_a_main_function(program: Experiment) -> None:
     main = data_at(program.optimization_graph, 0)
     assert isinstance(main, FunctionRoot)

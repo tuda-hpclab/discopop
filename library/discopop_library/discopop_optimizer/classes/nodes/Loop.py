@@ -99,15 +99,14 @@ class Loop(Workload):
         Individual Workloads are assumed to be not parallelizable.
         Workloads of Loop etc. are parallelizable."""
 
-        # loop costs = self.sequential + overhead + iterations * per_iteration_workload * cost_modifier
+        # loop costs = overhead + iterations * (sequential_workload + parallelizable_workload * cost_modifier)
+        # self.sequential_workload is the one of an iteration, too
 
         cm = CostModel(
             self.iterations_symbol
             * self.per_iteration_parallelizable_workload
             * self.cost_multiplier.parallelizable_costs,
-            self.sequential_workload
-            + self.overhead.sequential_costs
-            + self.per_iteration_sequential_workload * self.iterations_symbol,
+            self.overhead.sequential_costs + self.per_iteration_sequential_workload * self.iterations_symbol,
         )
 
         # substitute Expr(0) with Integer(0)
