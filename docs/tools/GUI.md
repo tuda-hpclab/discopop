@@ -237,7 +237,7 @@ The right side shows *Results* (one row per suggestion) and *Patch*, the patch o
 ![A run that repairs several suggestions at the same time: the chip counts the finished ones](../assets/screenshots/gui_patch_repair_running.svg)
 
 ## Autotuning
-The stage finds a fast combination of suggestions for the selected configuration in two steps. The card at the top has a row for each of them, with its result and its buttons; the recommended next action is highlighted.
+The stage finds a fast combination of suggestions for the selected configuration in two steps. The card at the top has a row for each of them, with its result and its buttons; the recommended next action is highlighted. **Help** explains how the steps differ.
 
 **1 Prediction**
 

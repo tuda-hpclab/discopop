@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 from pytestqt.qtbot import QtBot
 
 from discopop_library.Cluster.settings import Cluster, save_cluster
@@ -26,6 +26,7 @@ from discopop_library.ProjectManager.qt_gui import widgets
 from discopop_library.ProjectManager.qt_gui.conftest import DialogRecorder
 from discopop_library.ProjectManager.qt_gui.panels import autotuning_panel
 from discopop_library.ProjectManager.qt_gui.panels.autotuning_panel import AutotuningPanel
+from discopop_library.ProjectManager.qt_gui.help_dialogs import HelpDialog
 from discopop_library.ProjectManager.qt_gui.optimizer_section import PREDICTION, SEARCH
 from discopop_library.ProjectManager.qt_gui.selected_suggestions import SelectedSuggestions
 from discopop_library.ProjectManager.qt_gui.suggestion_table import COLUMNS
@@ -845,6 +846,16 @@ def find(
             fixture.panel.optimizer_section.measure_button.click()
             qtbot.waitUntil(lambda: not fixture.panel.running, timeout=20000)
     return requests
+
+
+def test_the_help_explains_both_steps(fixture: Fixture, qtbot: QtBot) -> None:
+    panel = fixture.panel
+    next(button for button in panel.header.findChildren(QPushButton) if button.text() == "Help").click()
+    [dialog] = [child for child in panel.children() if isinstance(child, HelpDialog)]
+    qtbot.addWidget(dialog)
+    text = dialog.text.toPlainText()
+    for index in range(1, panel.views.count()):
+        assert panel.views.tabText(index) in text
 
 
 def test_every_step_has_a_row_and_a_tab(fixture: Fixture) -> None:

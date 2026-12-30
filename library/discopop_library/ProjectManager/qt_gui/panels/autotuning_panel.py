@@ -46,6 +46,7 @@ from discopop_library.ProjectManager.plots.hotspot_data import hotspots_availabl
 from discopop_library.ProjectManager.plots.stage_graph import STAGE_EVENTS, StageGraphModel
 from discopop_library.ProjectManager.qt_gui import chart_embedding, dialogs, widgets
 from discopop_library.ProjectManager.qt_gui.cluster_connection import log_in
+from discopop_library.ProjectManager.qt_gui.help_dialogs import text_help_button
 from discopop_library.ProjectManager.qt_gui.job_adapter import QtJobAdapter, start_work
 from discopop_library.ProjectManager.qt_gui.tabs import TAB_AUTOTUNING, TAB_PATTERN_DETECTION, TAB_PROFILING
 from discopop_library.ProjectManager.qt_gui.panel import Panel, TabHost
@@ -144,6 +145,21 @@ _MAX_BUDGET_MINUTES = 100000
 DEFAULT_ALGORITHM = "Hotspot-guided region descent"
 HOTSPOT_TYPES = ("yes", "maybe", "no")
 DESCRIPTION = "Finds a fast combination of suggestions: predicted first, then measured."
+AUTOTUNING_HELP = (
+    "Both steps identify the combination of suggestions that is expected to speed up the program the most. They differ "
+    "in how they evaluate the combinations.\n\n"
+    "1 Prediction\n"
+    "Estimates the benefit of each loop from the hotspot data, without running the program. This is fast and takes all "
+    "inputs measured in the Hotspots stage into account, but is limited to do-all and reduction loops. Use Measure "
+    "Speedup to verify the estimated benefit.\n\n"
+    "2 Autotuning\n"
+    "Builds and runs the program with many different combinations and selects the fastest one with a valid result "
+    "(checked by validate.sh). This is based on real measurements and supports all types of suggestions, but takes "
+    "considerably longer and only covers the selected configuration. As not every combination is tested, the best one "
+    "may be missed.\n\n"
+    "Recommendation: start with the prediction, and continue with the autotuning if the achieved speedup is not "
+    "sufficient. If both results are available, the better one is marked with ★ best."
+)
 FIND = "Predict Selection"
 UNMEASURED_TEXT = (
     "The selection is only a prediction: neither its speedup nor the correctness of the results was checked. Continue?"
@@ -232,7 +248,9 @@ class AutotuningPanel(Panel):
         self.find_button = widgets.RunStopButton(FIND, self.find_selection, self.stop)
         self.run_button = widgets.RunStopButton("Run Autotuning", self.run, self.stop)
         # each step has its buttons next to its result, not in the header
-        self.header = widgets.PanelHeader("Autotuning", DESCRIPTION)
+        self.header = widgets.PanelHeader(
+            "Autotuning", DESCRIPTION, [text_help_button(self, "Autotuning", AUTOTUNING_HELP)]
+        )
         self.optimizer_section = OptimizerSection(
             arguments.dot_dp,
             self.find_button,
