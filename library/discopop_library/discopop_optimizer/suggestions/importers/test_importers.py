@@ -11,12 +11,12 @@ from types import SimpleNamespace
 from typing import Any, Callable, List, Tuple
 
 import pytest
-from sympy import Integer, Symbol  # type: ignore
+from sympy import Integer  # type: ignore
 
 from discopop_explorer.aliases.NodeID import NodeID
+from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import ParallelLoopModel
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
-from discopop_library.discopop_optimizer.classes.system.system_utils import DEFAULT_START_UP_DELAYS
 from discopop_library.discopop_optimizer.suggestions.importers.main import import_suggestions
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_children,
@@ -84,23 +84,22 @@ def test_the_costs_of_an_option(program: Experiment, add_option: AddOption, kind
 
 
 @pytest.mark.parametrize("kind", ["do_all", "do_all with shared variables", "reduction"])
-def test_the_measured_overhead_depends_on_the_loop(program: Experiment, add_option: AddOption, kind: str) -> None:
-    system, arguments = program.get_system(), program.arguments
-    cpu = system.get_device(0)
-    # different factors, to recognize the model
-    models = {"do_all": 2, "do_all with shared variables": 3, "reduction": 5}
-    iterations, threads, workload = Symbol("iterations"), Symbol("threads"), Symbol("workload")
-    system.set_device_doall_overhead_model(cpu, 2 * iterations + threads + 0 * workload, arguments)
-    system.set_device_doall_shared_overhead_model(cpu, 3 * iterations + threads, arguments)
-    system.set_reduction_overhead_model(cpu, 5 * iterations + threads, arguments)
+def test_a_formula_replaces_the_speedup_and_the_delay(program: Experiment, add_option: AddOption, kind: str) -> None:
+    system = program.get_system()
+    # overhead: 2 (do_all) or 5 (reduction) * workload * log2(iterations) + threads; a unit of workload takes 0.5 us
+    for name, factor in (("do_all", 2.0), ("reduction", 5.0)):
+        terms = ((factor, ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))), (1.0, ((1.0, 0.0), (0.0, 0.0), (0.0, 0.0))))
+        system.set_parallel_loop_model(system.get_device(0), name, ParallelLoopModel(terms, 0.5, 16))
 
     clauses = {"shared": ["a"]} if "shared" in kind else {}
     option: Any = data_at(program.optimization_graph, add_option(program, "1:2", kind.split()[0], **clauses))
 
+    assert float(option.cost_multiplier.parallelizable_costs) == pytest.approx(1 / 16)
     overhead = option.overhead.sequential_costs
-    overhead = program.substitutions.get(overhead, overhead).xreplace({option.iterations_symbol: Integer(8)})
-    delay = DEFAULT_START_UP_DELAYS["reduction" if kind == "reduction" else "doall"]
-    assert float(overhead) == models[kind] * 8 + 16 + delay
+    overhead = program.substitutions.get(overhead, overhead)
+    # 3 us per iteration
+    values = {option.iterations_symbol: Integer(8), option.per_iteration_parallelizable_workload: Integer(3)}
+    assert float(overhead.xreplace(values)) == pytest.approx((5 if kind == "reduction" else 2) * 6 * 3 + 16)
 
 
 @pytest.mark.parametrize("types", [("do_all",), ("reduction",), ("do_all", "reduction")])

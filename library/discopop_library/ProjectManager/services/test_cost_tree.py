@@ -170,3 +170,20 @@ def test_break_even() -> None:
     assert get_break_even([0, 10], [0, 20], [5, 5]) == pytest.approx(2.5)
     assert get_break_even([0, 10], [0, 20], [30, 30]) is None
     assert not math.isnan(get_break_even([0, 10], [0, 20], [1, 1]) or 0)
+
+
+def test_an_overhead_which_depends_on_the_loop() -> None:
+    """The formula: 0.5 us * workload * iterations + threads. The loop 4 takes 10 us per iteration."""
+    data = make_data()
+    option = data["nodes"]["4"]["options"][0]
+    option.update({"type": "do_all", "factor": 0.25, "overhead": None})
+    terms = [[0.5, [[0, 0], [1, 0], [1, 0]]], [1.0, [[1, 0], [0, 0], [0, 0]]]]
+    data["parallel_loop_models"] = {"do_all": {"terms": terms, "time_per_workload": 2.0, "max_threads": 8}}
+    data["threads"] = 4
+    tree = CostTree(data)
+
+    for count in (100, 300):
+        work = 10 * count
+        assert tree.get_total(tree.evaluate((40,), {4: count})) == 50 + 11 * (work / 4 + 0.5 * work / 2 + 4)
+    # the parallel inner loop changes the time of an iteration: 2 + 8 / 4 + 10 us, 10 of which are sequential
+    assert tree.evaluate((40, 50), {})["o4"] == 0.5 * 4 / 2 * 100 + 4

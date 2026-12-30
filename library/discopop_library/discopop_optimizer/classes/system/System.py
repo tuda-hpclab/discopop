@@ -6,8 +6,7 @@
 # the 3-Clause BSD License.  See the LICENSE file in the package base
 # directory for details.
 import json
-import warnings
-from typing import Any, Dict, List, Tuple, Optional, cast
+from typing import Any, Dict, List, Tuple, Optional
 
 from sympy import Float, Symbol, Expr, Integer  # type: ignore
 from discopop_library.discopop_optimizer.classes.enums.Distributions import FreeSymbolDistribution
@@ -18,6 +17,7 @@ from discopop_library.discopop_optimizer.classes.system.devices.Device import De
 from discopop_library.discopop_optimizer.classes.system.devices.DeviceTypeEnum import DeviceTypeEnum
 from discopop_library.discopop_optimizer.classes.system.devices.GPU import GPU
 from discopop_library.discopop_optimizer.classes.system.system_utils import DEFAULT_HOTSPOT_SLOWDOWN
+from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import ParallelLoopModel
 from discopop_library.discopop_optimizer.OptimizerArguments import OptimizerArguments
 
 
@@ -26,9 +26,7 @@ class System(object):
     __host_device_id: int
     __hotspot_slowdown: float
     __network: Network
-    __device_do_all_overhead_models: Dict[Device, Expr]
-    __device_do_all_shared_overhead_models: Dict[Device, Expr]
-    __device_reduction_overhead_models: Dict[Device, Expr]
+    __parallel_loop_models: Dict[Tuple[Device, str], ParallelLoopModel]
     __symbol_substitutions: List[
         Tuple[
             Symbol,
@@ -43,9 +41,7 @@ class System(object):
         self.__devices = dict()
         self.__host_device_id = -1
         self.__network = Network()
-        self.__device_do_all_overhead_models = dict()
-        self.__device_do_all_shared_overhead_models = dict()
-        self.__device_reduction_overhead_models = dict()
+        self.__parallel_loop_models = dict()
         self.__symbol_substitutions = []
 
         self.__build_from_configuration_file(arguments)
@@ -122,43 +118,13 @@ class System(object):
         )
         self.add_device(gpu, device_configuration["device_id"])
 
-    def set_device_doall_overhead_model(self, device: Device, model: Expr, arguments: OptimizerArguments) -> None:
-        if arguments.verbose:
-            print("System: Set DOALL overhead model: ", model)
-        self.__device_do_all_overhead_models[device] = model
+    def set_parallel_loop_model(self, device: Device, suggestion_type: str, model: ParallelLoopModel) -> None:
+        self.__parallel_loop_models[(device, suggestion_type)] = model
 
-    def set_device_doall_shared_overhead_model(
-        self, device: Device, model: Expr, arguments: OptimizerArguments
-    ) -> None:
-        if arguments.verbose:
-            print("System: Set DOALL SHARED overhead model: ", model)
-        self.__device_do_all_shared_overhead_models[device] = model
-
-    def set_reduction_overhead_model(self, device: Device, model: Expr, arguments: OptimizerArguments) -> None:
-        if arguments.verbose:
-            print("System: Set REDUCTION overhead model: ", model)
-        self.__device_reduction_overhead_models[device] = model
-
-    def get_device_doall_overhead_model(self, device: Device, arguments: OptimizerArguments) -> Expr:
-        if device not in self.__device_do_all_overhead_models:
-            if arguments.verbose:
-                warnings.warn("No DOALL overhead model, assuming 0 for device: " + str(device))
-            return cast(Expr, Integer(0))
-        return self.__device_do_all_overhead_models[device]
-
-    def get_device_doall_shared_overhead_model(self, device: Device, arguments: OptimizerArguments) -> Expr:
-        if device not in self.__device_do_all_shared_overhead_models:
-            if arguments.verbose:
-                warnings.warn("No DOALL SHARED overhead model, assuming 0 for device: " + str(device))
-            return cast(Expr, Integer(0))
-        return self.__device_do_all_shared_overhead_models[device]
-
-    def get_device_reduction_overhead_model(self, device: Device, arguments: OptimizerArguments) -> Expr:
-        if device not in self.__device_reduction_overhead_models:
-            if arguments.verbose:
-                warnings.warn("No REDUCTION overhead model, assuming 0 for device: " + str(device))
-            return cast(Expr, Integer(0))
-        return self.__device_reduction_overhead_models[device]
+    def get_parallel_loop_model(self, device: Device, suggestion_type: str) -> Optional[ParallelLoopModel]:
+        """The formula for the loops of the type do_all or reduction. If there is none, their time is estimated with
+        the measured speedup and start-up delay of the device."""
+        return self.__parallel_loop_models.get((device, suggestion_type))
 
     def add_device(self, device: Device, device_id: int) -> None:
         self.__devices[device_id] = device

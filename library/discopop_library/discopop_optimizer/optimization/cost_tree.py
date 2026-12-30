@@ -18,6 +18,9 @@ loop only sets its factor and its overhead, which are symbols too. A definition 
   p<id>, s<id>: the parallelizable resp. sequential costs (us) of a function or of an iteration of a loop
   n<id>: the iterations of a loop
   m<id>, o<id>: the factor for the parallelizable costs of a loop (1: sequential) and its overhead (us)
+
+The overhead of an option is a number, or null if it depends on the loop: then it follows from the formula of its type
+in "parallel_loop_models" (Microbench/parallel_loop_model.py) for n<id>, p<id> and "threads".
 """
 
 import json
@@ -79,7 +82,12 @@ def describe_costs(evaluator: SymbolicEvaluator, selection: List[int]) -> Dict[s
         else:
             nodes[str(node_id)] = {"kind": "function", "name": cast(FunctionRoot, node).name}
     offered = {option["id"] for options in options_by_loop.values() for option in options}
+    system = evaluator.experiment.get_system()
+    host = system.get_device(system.get_host_device_id())
+    models = {kind: system.get_parallel_loop_model(host, kind) for kind in ("do_all", "reduction")}
     return {
+        "threads": int(host.get_thread_count()),
+        "parallel_loop_models": {kind: model.to_json() for kind, model in models.items() if model is not None},
         "main": main,
         "nodes": nodes,
         "definitions": definitions,
@@ -108,9 +116,16 @@ def _get_options(evaluator: SymbolicEvaluator) -> Dict[int, List[Dict[str, Any]]
             node = cast(Loop, data_at(graph, option))
             if node.device_id != experiment.get_system().get_host_device_id():
                 continue
+            kind = str(node.suggestion_type)
+            has_model = (
+                experiment.get_system().get_parallel_loop_model(
+                    experiment.get_system().get_device(node.device_id), kind
+                )
+                is not None
+            )
             overhead = sympy.sympify(node.overhead.sequential_costs)
             overhead = overhead.xreplace(resolve_symbols(dict(experiment.substitutions), overhead.free_symbols))
-            if overhead.free_symbols:
+            if overhead.free_symbols and not has_model:
                 logger.warning("The overhead of a loop is not known: " + str(option))
                 continue
             level = max(node.collapse_level, getattr(node.suggestion, "collapse_level", 1))
@@ -118,9 +133,10 @@ def _get_options(evaluator: SymbolicEvaluator) -> Dict[int, List[Dict[str, Any]]
                 {
                     "id": option,
                     "suggestion": experiment.node_id_to_suggestion_dict[option],
-                    "label": str(node.suggestion_type) + (f" collapse({level})" if level > 1 else ""),
+                    "type": kind,
+                    "label": kind + (f" collapse({level})" if level > 1 else ""),
                     "factor": float(node.cost_multiplier.parallelizable_costs),
-                    "overhead": float(overhead),
+                    "overhead": None if has_model else float(overhead),
                     # runs the iterations of these loops as well, which are executed once then
                     "collapsed_loops": _get_collapsed_loops(evaluator, option, original_by_node),
                 }

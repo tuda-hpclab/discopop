@@ -212,3 +212,18 @@ def test_the_slowdown_of_the_system_configuration(experiment: Experiment, value:
     else:
         expected = DEFAULT_HOTSPOT_SLOWDOWN if value is None else value
         assert System(experiment.arguments).get_hotspot_slowdown() == expected
+
+
+def test_the_formulas_rate_the_loops(explored_program: Path, optimize: Optimize, microbench_file: str) -> None:
+    """The overhead of the formula contains a fourth of the time of a do-all loop, and half the one of a reduction."""
+    _write_hotspots(explored_program, [100.0], {19: [(48.0, 1)], 13: [(48.0, 1)]})
+    optimize(
+        explored_program,
+        optimization_level=1,
+        doall_microbench_file=microbench_file,
+        reduction_microbench_file=microbench_file,
+    )
+    loops = json.loads((explored_program / "optimizer" / "selection.json").read_text())["loops"]
+    shares = {loop["loop"]: loop["saved_share"] for loop in loops}
+    assert shares["code.cpp:19 do_all"] == pytest.approx(0.48 * (1 - 1 / 16 - 1 / 4), rel=0.05)
+    assert shares["code.cpp:13 reduction"] == pytest.approx(0.48 * (1 - 1 / 16 - 1 / 2), rel=0.05)

@@ -46,6 +46,16 @@ If there are no values for the number of threads yet, the optimizer measures the
 - The delays depend on the OpenMP runtime, so measure with the compiler of the parallelized program: `$CXX` (unless it is a wrapper of DiscoPoP), otherwise `clang++` or the newest `clang++-<N>`.
 - Run it on the machine which executes the parallelized program, e.g. a compute node instead of a login node, and without other programs, as they lower the speedup considerably.
 
+### Formulas of the microbenchmarks
+With the results of the OpenMP microbenchmarks (`--doall-microbench-file`, `--reduction-microbench-file`), the optimizer lets [Extra-P](https://github.com/extra-p/extrap) derive a formula for the overhead of parallel loops, which depends on the threads, the iterations and the time of an iteration. A parallel loop then takes `sequential time / threads + overhead`, in the cost functions as well as in the selection based on the hotspot data. The overhead contains the start-up of the loop and its imperfect scaling, so the measured `speedup` and start-up delays are not used in addition. They remain the fallback for a type of loop without a file and for more threads than the file was measured with.
+
+Extra-P needs at least five values for the threads, the workload and the iterations. The formulas are more accurate if these values are spread evenly over short and long loops:
+```bash
+doall_bench_1 -R 5 -D 3 -Q -T 2 3 4 6 8 -I 8 32 128 512 2048 8192 -W 2 8 32 128 512 2048 -O doall.json
+reduction_bench -R 5 -D 3 -Q -T 2 3 4 6 8 -I 8 32 128 512 2048 8192 -W 2 8 32 128 512 2048 -O reduction.json
+```
+Do-all loops with shared variables use the formula of the benchmark `DOALL` too: in the benchmark `SHARED`, all threads write to the same array element, which makes it slower than the sequential loop.
+
 ## Output
 The optimizer extends the original set of patterns with its results and stores them in `optimizer/patterns.json` (inside `.discopop`), next to the experiment data of the run.
 
@@ -75,8 +85,8 @@ discopop_patch_generator -a optimizer/patterns.json
 | `-o` | `0` | Optimization level: `0` none, `1` by the hotspot measurements or greedy, `2` evolutionary, `3` exhaustive. |
 | `-opt-2-params <population_size> <generations>` | `50 5` | Parameters of the evolutionary optimization (`-o 2`). |
 | `-s`, `--single-suggestions` | off | Generate individual suggestions for device mappings. |
-| `--doall-microbench-file` | none | Do-all microbenchmark results. |
-| `--reduction-microbench-file` | none | Reduction microbenchmark results. |
+| `--doall-microbench-file` | none | Do-all microbenchmark results, see [Formulas of the microbenchmarks](#formulas-of-the-microbenchmarks). |
+| `--reduction-microbench-file` | none | Reduction microbenchmark results, see [Formulas of the microbenchmarks](#formulas-of-the-microbenchmarks). |
 | `--system-configuration` | the system of the user or the project | System configuration file to use instead. |
 | `--calibrate`, `--no-calibrate` | only if not measured yet | Measure the start-up delays and the speedup of this machine (see [above](#calibration)). |
 | `--pin-function-calls-to-host` | off | Force function calls on the host; prevents offloading of entire functions. |

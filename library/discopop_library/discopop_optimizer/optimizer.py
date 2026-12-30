@@ -55,9 +55,7 @@ from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plot
 from discopop_library.global_data.version.utils import get_version
 from discopop_library.result_classes.DetectionResult import DetectionResult
 from discopop_library.discopop_optimizer.classes.system.System import System
-from discopop_library.discopop_optimizer.Microbench.ExtrapInterpolatedMicrobench import (
-    ExtrapInterpolatedMicrobench,
-)
+from discopop_library.discopop_optimizer.Microbench.model_loader import load_parallel_loop_model
 from discopop_library.discopop_optimizer.Microbench.Microbench import MicrobenchType
 from discopop_library.discopop_optimizer.Variables.Experiment import Experiment
 from discopop_library.discopop_optimizer.utilities import progress
@@ -77,6 +75,28 @@ def run(arguments: OptimizerArguments) -> None:
         run_interactive_optimizer(arguments)
     else:
         run_passive_optimizer(arguments)
+
+
+def _load_parallel_loop_models(system: System, arguments: OptimizerArguments) -> None:
+    host = system.get_device(system.get_host_device_id())
+    threads = int(host.get_thread_count())
+    for suggestion_type, path, bench_type in (
+        ("do_all", arguments.doall_microbench_file, MicrobenchType.DOALL),
+        ("reduction", arguments.reduction_microbench_file, MicrobenchType.FOR),
+    ):
+        if path == "None":
+            source = f"measured speedup ({float(host.get_measured_speedup()):g}) and start-up delay"
+        else:
+            model = load_parallel_loop_model(path, bench_type)
+            if threads <= model.max_threads:
+                system.set_parallel_loop_model(host, suggestion_type, model)
+                source = "formula of the microbenchmarks in " + path
+            else:
+                source = "measured speedup and start-up delay"
+                warnings.warn(
+                    f"{path} is not used: it was measured with up to {model.max_threads} threads, not with {threads}."
+                )
+        print(f"Costs of parallel loops ({suggestion_type}, {threads} threads): {source}")
 
 
 def run_passive_optimizer(arguments: OptimizerArguments) -> None:
@@ -173,33 +193,7 @@ def run_passive_optimizer(arguments: OptimizerArguments) -> None:
     # todo check if OpenMP allows direct data transfers between devices
 
     # load overhead measurements into system if existent
-    if arguments.doall_microbench_file != "None":
-        # construct and set overhead model for doall suggestions
-        system.set_device_doall_overhead_model(
-            system.get_device(system.get_host_device_id()),
-            ExtrapInterpolatedMicrobench(arguments.doall_microbench_file).getFunctionSympy(
-                benchType=MicrobenchType.DOALL
-            ),
-            arguments,
-        )
-        # construct and set overhead model for doall suggestions with shaed clause
-        system.set_device_doall_shared_overhead_model(
-            system.get_device(system.get_host_device_id()),
-            ExtrapInterpolatedMicrobench(arguments.doall_microbench_file).getFunctionSympy(
-                benchType=MicrobenchType.SHARED
-            ),
-            arguments,
-        )
-
-    if arguments.reduction_microbench_file != "None":
-        # construct and set overhead model for reduction suggestions
-        system.set_reduction_overhead_model(
-            system.get_device(system.get_host_device_id()),
-            ExtrapInterpolatedMicrobench(arguments.reduction_microbench_file).getFunctionSympy(
-                benchType=MicrobenchType.FOR
-            ),
-            arguments,
-        )
+    _load_parallel_loop_models(system, arguments)
 
     # define Experiment
     experiment = Experiment(file_mapping, system, detection_result, profiler_dir, arguments, hotspot_functions)

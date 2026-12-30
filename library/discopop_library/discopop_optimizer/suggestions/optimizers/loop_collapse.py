@@ -23,6 +23,7 @@ from discopop_library.discopop_optimizer.classes.edges.MutuallyExclusiveEdge imp
 from discopop_library.discopop_optimizer.classes.edges.RequirementEdge import RequirementEdge
 from discopop_library.discopop_optimizer.classes.nodes.Loop import Loop
 from discopop_library.discopop_optimizer.classes.nodes.Workload import Workload
+from discopop_library.discopop_optimizer.suggestions.importers import do_all, reduction
 from discopop_library.discopop_optimizer.suggestions.importers.matching import copy_classification
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import (
     get_all_function_nodes,
@@ -273,6 +274,15 @@ def __collapse_loops_in_function(function_node_id: int) -> bool:
                 global_experiment.register_free_symbol(
                     node_data_copy.iterations_symbol,
                     value_suggestion=Integer(node_data_copy.iterations),
+                )
+                # the overhead can depend on the iterations, which are those of all collapsed loops now
+                get_overhead_term = (
+                    reduction.get_overhead_term
+                    if node_data_copy.suggestion_type == "reduction"
+                    else do_all.get_overhead_term
+                )
+                node_data_copy.overhead, _ = get_overhead_term(
+                    node_data_copy, global_experiment, cast(int, node_data_copy.device_id)
                 )
 
                 # create a new requirements edge to the single-iteration sequential version of the inner loop

@@ -464,10 +464,12 @@ class CostTreeWindow(QDialog):
             count, body, inner = values[f"n{loop}"], values[f"p{loop}"], values[f"s{loop}"]
             factor, overhead = values[f"m{loop}"], values[f"o{loop}"]
             text = f"{count:,} iterations · {format_time(body)}"
+            active = self._active_option(loop)
+            has_model = active is not None and self.cost_tree.get_option(active).model is not None
             if factor != 1:
-                text += f" / {1 / factor:.3g} (speedup)"
+                text += f" / {1 / factor:.3g} ({'threads' if has_model else 'speedup'})"
             if overhead:
-                text += f" + {format_time(overhead)} (start-up)"
+                text += f" + {format_time(overhead)} ({'overhead' if has_model else 'start-up'})"
             if inner:
                 text += f" + {format_time(count * inner)} (sequential part)"
             result = count * body * factor + overhead + count * inner

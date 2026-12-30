@@ -16,6 +16,7 @@
 - add_option: imports a suggestion into such a graph
 """
 
+import itertools
 import json
 import os
 import shutil
@@ -132,6 +133,24 @@ def explored_program(_explored_program: Path, tmp_path: Path) -> Path:
     Line 6: do-all, its only content is the loop in line 7 (both in fill). Line 7: do-all. Line 13: reduction (in sum).
     Line 19: do-all, line 22: neither of them (both in main, which calls fill and sum)."""
     return Path(shutil.copytree(_explored_program, tmp_path / ".discopop"))
+
+
+@pytest.fixture
+def microbench_file(tmp_path: Path) -> str:
+    """Results of the microbenchmarks for up to 16 threads. A unit of workload takes 0.002 us, and the overhead is
+    12 us + 0.0005 us * workload * iterations for do-all loops, twice as much for reductions."""
+    measurements: Dict[str, Any] = {}
+    for bench_type, factor in (("DOALL", 1), ("FOR", 2)):
+        times: Dict[str, List[Any]] = {"Reference time in us": [], "Test time in us": [], "Overhead time in us": []}
+        for point in itertools.product((2, 4, 8, 12, 16), (2, 8, 32, 128, 512, 2048), (8, 32, 128, 512, 2048, 8192)):
+            sequential = 0.002 * point[1] * point[2]
+            overhead = factor * (12 + 0.0005 * point[1] * point[2])
+            for metric, time in zip(times, (sequential, sequential / point[0] + overhead, overhead)):
+                times[metric].append({"point": point, "values": [time] * 3})
+        measurements[bench_type] = times
+    path = tmp_path / "microbench.json"
+    path.write_text(json.dumps({"measurements": measurements, "parameters": ["Threads", "Workload", "Iterations"]}))
+    return str(path)
 
 
 @pytest.fixture

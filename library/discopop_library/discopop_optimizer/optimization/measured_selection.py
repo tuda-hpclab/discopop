@@ -138,12 +138,23 @@ def _get_candidates(
             ):
                 continue
             device = experiment.get_system().get_device(node.device_id)
-            saved_share = 1 - 1 / float(device.get_measured_speedup())
-            delay = device.get_start_up_delay(str(node.suggestion_type)) / 1e6
-            savings = {
-                run: time / slowdown * saved_share - entries * delay
-                for run, (time, entries) in measurements.loops[position].items()
-            }
+            model = experiment.get_system().get_parallel_loop_model(device, str(node.suggestion_type))
+            saved_share = 1 - 1 / float(device.get_measured_speedup() if model is None else device.get_thread_count())
+            delay = device.get_start_up_delay(str(node.suggestion_type))
+            savings = {}
+            for run, (time, entries) in measurements.loops[position].items():
+                overhead = delay
+                if model is not None and entries > 0:
+                    # The hotspot detection does not count the iterations. Those of the dependence profiling only split
+                    # the measured time: the overhead depends on the time of the loop much more than on this
+                    overhead = float(
+                        model.get_overhead(
+                            int(device.get_thread_count()),
+                            time / slowdown / entries / node.iterations * 1e6,
+                            node.iterations,
+                        )
+                    )
+                savings[run] = time / slowdown * saved_share - entries * overhead / 1e6
             level = max(node.collapse_level, getattr(node.suggestion, "collapse_level", 1))
             label = name + " " + str(node.suggestion_type) + (f" collapse({level})" if level > 1 else "")
             candidates.append(Candidate(option, position, label, level > 1, savings))

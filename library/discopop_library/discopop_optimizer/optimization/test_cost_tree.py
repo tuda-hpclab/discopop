@@ -43,13 +43,20 @@ def _compare(evaluator: SymbolicEvaluator, factor: int) -> CostTree:
 
 
 @pytest.mark.parametrize("factor", [1, 7])
+@pytest.mark.parametrize("has_formulas", [False, True])
 def test_the_tree_leads_to_the_costs_of_the_optimizer(
-    explored_program: Path, optimize: Callable[..., Experiment], factor: int
+    explored_program: Path,
+    optimize: Callable[..., Experiment],
+    microbench_file: str,
+    has_formulas: bool,
+    factor: int,
 ) -> None:
-    experiment = optimize(explored_program)
+    path = microbench_file if has_formulas else "None"
+    experiment = optimize(explored_program, doall_microbench_file=path, reduction_microbench_file=path)
     tree = _compare(SymbolicEvaluator(experiment, experiment.arguments), factor)
 
     options = [tree.get_option(option) for option in tree.loop_by_option]
+    assert all((option.model is not None) == has_formulas for option in options)
     assert {option.label for option in options} >= {"do_all", "do_all collapse(2)", "reduction"}
     [nest] = [option for option in options if option.collapsed_loops]
     assert tree.nodes[tree.loop_by_option[nest.id]].name == "code.cpp:6"

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from discopop_library.ProjectManager.plots import demangle
+from discopop_library.discopop_optimizer.Microbench.parallel_loop_model import ParallelLoopModel
 
 Values = Dict[str, Any]  # of the symbols: floats, or arrays if an iteration count is an array
 
@@ -32,7 +33,8 @@ class LoopOption:
     suggestion: str
     label: str  # e.g. "do_all collapse(2)"
     factor: float
-    overhead: float
+    overhead: Optional[float]  # us; None: according to the model
+    model: Optional[ParallelLoopModel]
     collapsed_loops: Tuple[int, ...]
 
 
@@ -60,6 +62,8 @@ class CostRow:
 class CostTree:
     def __init__(self, data: Dict[str, Any]) -> None:
         self.main = int(data["main"])
+        self.threads = int(data.get("threads", 1))
+        models = {k: ParallelLoopModel.from_json(model) for k, model in data.get("parallel_loop_models", {}).items()}
         self.selection = frozenset(int(option) for option in data["selection"])
         self.nodes: Dict[int, CostNode] = {}
         self.loop_by_option: Dict[int, int] = {}
@@ -71,7 +75,8 @@ class CostTree:
                     str(o["suggestion"]),
                     str(o["label"]),
                     float(o["factor"]),
-                    float(o["overhead"]),
+                    None if o["overhead"] is None else float(o["overhead"]),
+                    models[o["type"]] if o["overhead"] is None else None,
                     tuple(int(loop) for loop in o["collapsed_loops"]),
                 )
                 for o in entry.get("options", [])
@@ -95,21 +100,18 @@ class CostTree:
                     self._children[int(name[1:])].append(child)
 
     def _sort_definitions(self) -> List[str]:
-        """Every definition after those it refers to."""
+        """Every definition after those it refers to. The overhead of a loop can depend on the costs inside of it."""
         order: Dict[str, None] = {}
-        stack = [(name, False) for name in self._definitions]
+        references = {name: [f for _, factors in terms for f in factors] for name, terms in self._definitions.items()}
+        references.update({f"o{node.id}": [f"p{node.id}"] for node in self.nodes.values() if node.is_loop})
+        stack = [(name, False) for name in references]
         while stack:
             name, is_prepared = stack.pop()
             if is_prepared:
                 order[name] = None
             elif name not in order:
                 stack.append((name, True))
-                stack += [
-                    (factor, False)
-                    for _, factors in self._definitions[name]
-                    for factor in factors
-                    if factor in self._definitions and factor not in order
-                ]
+                stack += [(f, False) for f in references[name] if f in references and f not in order]
         return list(order)
 
     def evaluate(self, options: Collection[int], iterations: Mapping[int, Any]) -> Values:
@@ -120,14 +122,23 @@ class CostTree:
             if node.is_loop:
                 values[f"n{node.id}"] = iterations.get(node.id, node.iterations)
                 values[f"m{node.id}"], values[f"o{node.id}"] = 1.0, 0.0
+        models: Dict[str, ParallelLoopModel] = {}
         for option_id in options:
             option, loop = self._options[option_id], self.loop_by_option[option_id]
-            values[f"m{loop}"], values[f"o{loop}"] = option.factor, option.overhead
+            values[f"m{loop}"] = option.factor
+            if option.model is not None:
+                models[f"o{loop}"] = option.model
+            else:
+                values[f"o{loop}"] = option.overhead
             for collapsed in option.collapsed_loops:
                 values[f"n{loop}"] = values[f"n{loop}"] * values[f"n{collapsed}"]
                 values[f"n{collapsed}"] = 1
         for name in self._order:
-            values[name] = sum((_multiply(term, values) for term in self._definitions[name]), 0.0)
+            if name in self._definitions:
+                values[name] = sum((_multiply(term, values) for term in self._definitions[name]), 0.0)
+            elif name in models:
+                time, count = values.get("p" + name[1:], 0.0), values["n" + name[1:]]
+                values[name] = models[name].get_overhead(self.threads, time, count)
         return values
 
     def has_children(self, node: int) -> bool:
