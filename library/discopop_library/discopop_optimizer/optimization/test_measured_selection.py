@@ -75,6 +75,7 @@ def test_the_runs_are_weighted_by_their_time(
 
     output = capsys.readouterr().out
     assert "* code.cpp:19 do_all" in output and "  code.cpp:13 reduction" in output
+    assert "step 1: code.cpp:19 do_all" in output and "sequential program: 100.00 %" in output
     assert "Not considered, as the hotspot data holds no time or entries: code.cpp:6, code.cpp:7" in output
 
 

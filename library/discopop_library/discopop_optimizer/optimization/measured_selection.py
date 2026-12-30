@@ -34,6 +34,7 @@ from discopop_library.discopop_optimizer.optimization.symbolic_evaluation import
 from discopop_library.discopop_optimizer.optimization.validation import check_configuration_validity
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import apply_options
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
+from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import SolutionHistory
 
 logger = logging.getLogger("Optimizer")
 
@@ -279,5 +280,9 @@ def _print_savings(
     chosen = [c for c in candidates if c.option in selected]
     shares = [sum(c.savings.get(run, 0.0) for c in chosen) / program[run] for run in runs]
     print("* " + f"{'combination':<{width}}" + format_row(shares + [sum(c.total for c in chosen) / total]))
+    history = SolutionHistory(100.0, "%")
+    for candidate in sorted(chosen, key=lambda c: -c.total):
+        history.add_step(history.values[-1] - 100 * candidate.total / total, candidate.label)
+    history.print_plot()
     if unrated:
         print("Not considered, as the hotspot data holds no time or entries: " + ", ".join(dict.fromkeys(unrated)))

@@ -8,7 +8,7 @@
 """Terminal plots of the predicted execution times."""
 
 import math
-from typing import Dict, List, Tuple, cast
+from typing import Any, Dict, List, Tuple, cast
 
 import plotille  # type: ignore
 import sympy  # type: ignore
@@ -31,6 +31,50 @@ _BAR_WIDTH = 40
 _NUMBER_OF_SAMPLES = 70
 
 
+class SolutionHistory(object):
+    """Shows how the best known solution develops during a search, compared to the sequential program."""
+
+    def __init__(self, baseline: float, unit: str):
+        self.baseline = baseline
+        self.unit = unit
+        self.values = [baseline]  # of the best solution after every step
+
+    def add_step(self, value: float, change: str) -> None:
+        """value: of the best solution after the step. change: printed if the step improved the solution"""
+        if value < self.values[-1]:
+            if self.values[-1] == self.baseline:
+                print(self.__format("sequential program", self.baseline))
+            print(self.__format(f"step {len(self.values)}: {change}", value))
+        self.values.append(value)
+
+    def print_plot(self) -> None:
+        if self.values[-1] >= self.baseline:
+            print("No loop improves on the sequential program.")
+            return
+        print("\nBest solution after every step of the search")
+        steps = len(self.values) - 1
+        figure = _create_figure("steps", self.unit)
+        figure.plot([0, steps], [self.baseline, self.baseline], lc=_COLORS[0])
+        # a step replaces the solution at once: a horizontal line up to the step, then a vertical one
+        x_values, y_values = [0], [self.baseline]
+        for step, value in enumerate(self.values[1:], start=1):
+            x_values += [step, step]
+            y_values += [y_values[-1], value]
+        figure.plot(x_values, y_values, lc=_COLORS[1])
+        margin = 0.05 * (self.baseline - self.values[-1])
+        figure.set_y_limits(max(0.0, self.values[-1] - margin), self.baseline + margin)
+        figure.set_x_limits(0, 7 * math.ceil(steps / 7))  # whole numbers at the 7 ticks
+        print(figure.show())
+        print("\n  " + _get_colored_name(0, f"sequential program: {self.baseline:,.2f} {self.unit}"))
+        speedup = self.baseline / self.values[-1] if self.values[-1] > 0 else math.inf
+        print("  " + _get_colored_name(1, f"best solution: {self.values[-1]:,.2f} {self.unit} ({speedup:.3g}x)"))
+
+    def __format(self, label: str, value: float) -> str:
+        bar = "█" * max(1, round(_BAR_WIDTH * value / self.baseline))
+        speedup = self.baseline / value if value > 0 else math.inf
+        return f"  {label:<55} {bar:<{_BAR_WIDTH}} {value:>12,.2f} {self.unit} {speedup:>6.3g}x"
+
+
 class CostModelPlotter(object):
     """Prints plots of the predicted execution time of the program."""
 
@@ -51,13 +95,13 @@ class CostModelPlotter(object):
         print("Decision for the loop at " + _get_position(self.experiment, original))
         for option in decision_set:
             if option not in configurations:
-                print("  rejected as invalid: " + self.__get_label(option))
+                print("  rejected as invalid: " + self.get_label(option))
         if len(configurations) < 2:
-            print("  selected without alternatives: " + self.__get_label(selected))
+            print("  selected without alternatives: " + self.get_label(selected))
             return
         labeled_costs = [("sequential program", self.get_costs(self.evaluator.sequential))]
         for option, configuration in configurations.items():
-            label = self.__get_label(option) + (" (selected)" if option == selected else "")
+            label = self.get_label(option) + (" (selected)" if option == selected else "")
             labeled_costs.append((label, self.get_costs(configuration)))
         self.__print_curves(original, labeled_costs)
 
@@ -81,9 +125,9 @@ class CostModelPlotter(object):
             for option in options:
                 configuration = apply_options(self.experiment.optimization_graph, self.evaluator.sequential, [option])
                 if check_configuration_validity(self.experiment, self.arguments, configuration):
-                    labeled_costs_by_loop[original].append((self.__get_label(option), self.get_costs(configuration)))
+                    labeled_costs_by_loop[original].append((self.get_label(option), self.get_costs(configuration)))
                 else:
-                    print("Not plotted, as the optimizer regards it as invalid: " + self.__get_label(option))
+                    print("Not plotted, as the optimizer regards it as invalid: " + self.get_label(option))
         selection_costs: List[Tuple[str, Expr]] = []
         if len(selection) > 1:
             configuration = apply_options(self.experiment.optimization_graph, self.evaluator.sequential, selection)
@@ -104,6 +148,8 @@ class CostModelPlotter(object):
             )
         )
 
+        if not self.arguments.plot_loops:
+            return
         # show the scaling with the iterations of the individual loops
         not_faster: List[str] = []
         for original, option_costs in labeled_costs_by_loop.items():
@@ -119,7 +165,7 @@ class CostModelPlotter(object):
                 + ", ".join(dict.fromkeys(not_faster))
             )
 
-    def __get_label(self, node_id: int) -> str:
+    def get_label(self, node_id: int) -> str:
         return _get_label(self.experiment, node_id) + " [" + str(node_id) + "]"
 
     def __print_curves(
@@ -213,6 +259,15 @@ def _get_letter(index: int) -> str:
     return chr(ord("A") + index % 26)
 
 
+def _create_figure(x_label: str, y_label: str) -> Any:
+    figure = plotille.Figure()
+    figure.width, figure.height = 70, 15
+    figure.x_label, figure.y_label = x_label, y_label
+    figure.register_label_formatter(float, _format_tick)
+    figure.register_label_formatter(int, _format_tick)
+    return figure
+
+
 def _draw_curves(
     curves: List[Tuple[str, Expr]],
     samples: List[List[float]],
@@ -220,10 +275,7 @@ def _draw_curves(
     profiled: float,
 ) -> str:
     """The first curve is the sequential version."""
-    figure = plotille.Figure()
-    figure.width, figure.height = 70, 15
-    figure.x_label, figure.y_label = "iterations", "ms"
-    figure.register_label_formatter(float, _format_tick)
+    figure = _create_figure("iterations", "ms")
     legend = [f"  profiled: {profiled:g} iterations"]
     for index, ((label, _), y_values) in enumerate(zip(curves, samples)):
         color = _COLORS[index % len(_COLORS)]
@@ -244,7 +296,8 @@ def _draw_curves(
 
 
 def _format_tick(value: float, chars: int, delta: float, left: bool = False) -> str:
-    text = f"{value:.6g}"
+    # whole numbers, unless the 15 rows of a small range would get the same ones. delta: the range of the axis
+    text = f"{value:.0f}" if delta >= 15 or value == round(value) else f"{value:.4g}"
     return text.ljust(chars) if left else text.rjust(chars)
 
 

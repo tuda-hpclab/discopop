@@ -8,7 +8,7 @@
 """The greedy search selects the versions of inner loops which a collapsed loop requires."""
 
 from types import SimpleNamespace
-from typing import Any, List, cast
+from typing import Any, List
 
 import networkx as nx  # type: ignore
 import pytest
@@ -29,7 +29,11 @@ class _Function(object):
 )
 @pytest.mark.parametrize("inner_first", [True, False])
 def test_a_collapsed_loop_can_be_selected(
-    monkeypatch: pytest.MonkeyPatch, outer_costs: int, expected: List[int], inner_first: bool
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    outer_costs: int,
+    expected: List[int],
+    inner_first: bool,
 ) -> None:
     graph = nx.DiGraph()
     for node_id in (OUTER, OUTER_PARALLEL, OUTER_COLLAPSED, INNER, INNER_PARALLEL, INNER_COLLAPSED):
@@ -59,12 +63,18 @@ def test_a_collapsed_loop_can_be_selected(
     function: Any = _Function()
 
     evaluator: Any = SimpleNamespace(
-        get_profiled_costs=lambda c: float(costs[tuple(sorted(c))]), evaluate=lambda _: (None, object())
+        get_profiled_costs=lambda c: float(costs[tuple(sorted(c))]),
+        evaluate=lambda _: (None, object()),
+        sequential=[OUTER, INNER],
     )
-    plotter: Any = SimpleNamespace(print_decision=lambda *_: None)
+    plotter: Any = SimpleNamespace(get_label=lambda option: f"loop [{option}]")
+    arguments: Any = SimpleNamespace(plot_loops=False)
 
-    selection: Any = greedy.greedy_search(
-        experiment, {function: decision_sets}, cast(Any, None), "", evaluator, plotter
-    )
+    selection: Any = greedy.greedy_search(experiment, {function: decision_sets}, arguments, "", evaluator, plotter)
 
     assert sorted(selection) == expected
+    output = capsys.readouterr().out
+    assert (
+        "sequential program: 1.00 ms" in output
+        and f"best solution: {costs[(expected[0], expected[1])]/1000:.2f} ms" in output
+    )

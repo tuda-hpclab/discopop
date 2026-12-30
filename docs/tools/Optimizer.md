@@ -46,7 +46,11 @@ If hotspot data with entry counts exists, `-o 1` selects the combination of loop
 
 The selection is also written to `optimizer/selection.json`: every rated loop with the id of its suggestion, its saved share and the selected loops excluding it. The stage [Autotuning](GUI.md#autotuning) of the graphical user interface shows it and measures it with the autotuner. On the command line, `discopop_auto_tuner -s <ids> --skip-removal-pass` does the same.
 
-Without such data (none, or measured by an older version), `-o 1` is a greedy search based on performance models for the input of the dependence profiling. It shows for every decision the performance models of the compared options and plots the predicted execution time of the program over the iterations of the loop, next to the entirely sequential program. After saving the results, the optimizer plots the predicted execution times in the terminal: the parallelization options compared for the profiled input, and how they scale with the iterations of their loops next to the sequential version. It considers the selected loops, or all loops with options if nothing is selected (e.g. `-o 0`). The plots can be interrupted with Ctrl+C.
+Without such data (none, or measured by an older version), `-o 1` is a greedy search based on performance models for the input of the dependence profiling.
+
+During the search, every step which improves the solution is printed with a bar for the predicted execution time next to the sequential program. At the end, a plot shows the sequential program and the best solution after every step. A step is a decision for a loop in the greedy search. With hotspot data, it is a selected loop, starting with the one which saves the most, and the times are shares of the time of the sequential program in all runs.
+
+After saving the results, the optimizer compares the parallelization options for the profiled input, based on the performance models: the options of the selected loops, or of all loops if nothing is selected (e.g. `-o 0`). `--plot-loops` adds the performance models: for every decision of the greedy search and for the selected loops at the end, it prints the models of the options and plots the predicted execution time of the program over the iterations of the loop, next to the entirely sequential program. The plots can be interrupted with Ctrl+C.
 
 The [patch generator](Patch_generator.md) does not read this file by default. To create patches for it, run:
 ```bash
@@ -68,6 +72,7 @@ discopop_patch_generator -a optimizer/patterns.json
 | `--calibrate`, `--no-calibrate` | only for a new file | Measure the start-up delays and the speedup of this machine (see [below](#calibration)). |
 | `--pin-function-calls-to-host` | off | Force function calls on the host; prevents offloading of entire functions. |
 | `--profiling` | off | Profile the optimizer (writes `optimizer_profile.txt`). |
+| `--plot-loops` | off | Also plot the performance models of the options of every loop over the iterations of the loop. |
 | `--log` | `WARNING` | Log level. |
 | `--write-log` | off | Write a log file. |
 

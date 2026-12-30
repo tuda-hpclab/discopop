@@ -24,7 +24,10 @@ from discopop_library.discopop_optimizer.optimization.validation import check_co
 
 from discopop_library.discopop_optimizer.utilities.MOGUtilities import get_requirements
 from discopop_library.discopop_optimizer.utilities.simple_utilities import data_at
-from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import CostModelPlotter
+from discopop_library.discopop_optimizer.utilities.visualization.cost_model_plots import (
+    CostModelPlotter,
+    SolutionHistory,
+)
 from discopop_library.result_classes.OptimizerOutputPattern import OptimizerOutputPattern
 
 logger = logging.getLogger("Optimizer")
@@ -78,10 +81,14 @@ def greedy_search(
         for entry in sequential_suggestions[key_2]:
             made_decisions[key_2].append(copy.deepcopy(entry))
 
+    # the costs are in microseconds, rounded like those of the options
+    history = SolutionHistory(int(evaluator.get_profiled_costs(evaluator.sequential)) / 1000, "ms")
+
     for idx, function_node in enumerate(available_decisions):
-        print("Greedy searching function: ", function_node.name, idx, "/", len(available_decisions))
+        if any(len(decision_set) > 1 for decision_set in available_decisions[function_node]):
+            print("Greedy searching function: ", function_node.name, idx, "/", len(available_decisions))
         for dcsi, decision_set in enumerate(available_decisions[function_node]):
-            print("\tDecision:", dcsi, "/", len(available_decisions[function_node]))
+            logger.info(f"\tDecision: {dcsi} / {len(available_decisions[function_node])}")
             local_results: List[Tuple[Dict[int, List[List[int]]], int, ContextObject]] = []
 
             # prepare arguments for parallel cost calculation
@@ -146,7 +153,13 @@ def greedy_search(
             made_decisions_context = best_option[2]
 
             #            made_decisions = sorted(local_results, key=lambda x: x[1])[0][0]
-            print("Selection: ", __get_dicision_list(made_decisions), "costs:", best_option[1])
+            logger.info("Selection: " + str(__get_dicision_list(made_decisions)) + " costs: " + str(best_option[1]))
+            if len(decision_set) > 1:
+                history.add_step(
+                    best_option[1] / 1000, plotter.get_label(made_decisions[function_node.node_id][dcsi][0])
+                )
+            if not arguments.plot_loops:
+                continue
 
             # show the compared options. __get_score returns the unmodified parameters
             compared = {res[0][function_node.node_id][dcsi][0]: __get_dicision_list(res[0]) for res in local_results}
@@ -156,6 +169,7 @@ def greedy_search(
                 made_decisions[function_node.node_id][dcsi][0],
             )
 
+    history.print_plot()
     if made_decisions_context is None:
         return None
 

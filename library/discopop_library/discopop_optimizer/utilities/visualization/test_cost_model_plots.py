@@ -119,6 +119,36 @@ def test_a_decision_shows_the_baseline_and_all_compared_options(
     assert experiment.substitutions == {iterations: Integer(20)}
 
 
+def test_the_best_solution_is_tracked_next_to_the_sequential_program(capsys: pytest.CaptureFixture[str]) -> None:
+    history = plots.SolutionHistory(100, "ms")
+    for value, change in ((100, "a.cpp:1"), (50, "a.cpp:2"), (50, "a.cpp:3"), (25, "a.cpp:4")):
+        history.add_step(value, change)
+    lines = capsys.readouterr().out.splitlines()
+    # the steps which improved the solution
+    assert [line.split()[:3] for line in lines] == [
+        ["sequential", "program", "█" * 40],
+        ["step", "2:", "a.cpp:2"],
+        ["step", "4:", "a.cpp:4"],
+    ]
+    assert [line.count("█") for line in lines] == [40, 20, 10] and lines[2].endswith("4x")
+
+    history.print_plot()
+    output = capsys.readouterr().out
+    assert "sequential program: 100.00 ms" in output and "best solution: 25.00 ms (4x)" in output
+
+
+@pytest.mark.parametrize("value, delta, expected", [(5959.4, 700, "5959"), (2.0, 6, "2"), (3.25, 6, "3.25")])
+def test_the_axes_show_whole_numbers_where_possible(value: float, delta: float, expected: str) -> None:
+    assert plots._format_tick(value, 9, delta).strip() == expected
+
+
+def test_nothing_is_plotted_without_an_improvement(capsys: pytest.CaptureFixture[str]) -> None:
+    history = plots.SolutionHistory(100, "ms")
+    history.add_step(100, "a.cpp:1")
+    history.print_plot()
+    assert capsys.readouterr().out == "No loop improves on the sequential program.\n"
+
+
 def test_the_plotted_model_is_shown_next_to_the_complete_one() -> None:
     other = Symbol("n_280", positive=True)
 

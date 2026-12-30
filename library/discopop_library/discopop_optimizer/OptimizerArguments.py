@@ -32,6 +32,7 @@ class OptimizerArguments(GeneralArguments):
     optimization_level_2_parameters: str
     single_suggestions: bool
     pin_function_calls_to_host: bool
+    plot_loops: bool = False
 
     def __post_init__(self) -> None:
         self.__validate()

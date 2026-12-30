@@ -59,6 +59,8 @@ def parse_args() -> OptimizerArguments:
         help="Enable profiling.")
     parser.add_argument("--pin-function-calls-to-host", action="store_true", help="Force functions calls on the host "
     "system. Prevent offloading of entire functions.")
+    parser.add_argument("--plot-loops", action="store_true", help="Also plot the performance models of the options "
+    "of every loop over the iterations of the loop.")
     parser.add_argument("--log", type=str, default="WARNING", help="Specify log level: DEBUG, INFO, WARNING, ERROR, "
     "CRITICAL")
     parser.add_argument("--write-log", action="store_true", help="Create Logfile.")
@@ -86,6 +88,7 @@ def parse_args() -> OptimizerArguments:
 
     return OptimizerArguments(
         verbose=arguments.verbose,
+        plot_loops=arguments.plot_loops,
         interactive=arguments.interactive,
         interactive_export=arguments.interactive_export,
         doall_microbench_file=arguments.doall_microbench_file,
