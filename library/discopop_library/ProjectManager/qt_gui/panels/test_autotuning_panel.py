@@ -1111,8 +1111,13 @@ def test_the_prediction_is_evaluated_for_the_chosen_configurations(
     with mock.patch.object(autotuning_panel, "autotuner_command", tuner):
         dialog.start_button.click()
         assert section.evaluate_button.is_running() and not section.measure_button.isEnabled()
+        section.refresh("tiny")  # after each configuration
+        assert section.evaluate_button.objectName() == widgets.VARIANT_DANGER
+        row = section.measuring_row
+        assert not row.isHidden() and row.bar.maximum() == 3 * 6 and "(1 of 3 configurations)" in row.label.text()
         qtbot.waitUntil(lambda: not panel.running, timeout=20000)
 
+    assert row.isHidden() and row.bar.value() == 2 * 6 and "(3 of 3 configurations)" in row.label.text()
     # the others are measured in spite of the first failure
     assert "Not measured: broken" in section.banner.text() and section.evaluate_button.isEnabled()
     assert {m.configuration: round(m.speedup, 2) for m in section.measurements} == {

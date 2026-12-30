@@ -92,6 +92,7 @@ from discopop_library.ProjectManager.services.jobs import (
     WorkRunner,
 )
 from discopop_library.ProjectManager.services.patches import sort_suggestion_ids
+from discopop_library.ProjectManager.services.evaluation_progress import EvaluationProgress
 from discopop_library.ProjectManager.services.prediction_evaluation import get_thread_choices, read_predictions
 from discopop_library.ProjectManager.services.project_state import (
     AutotuningChanged,
@@ -214,6 +215,7 @@ class _SelectionRun:
     configurations: List[str]
     previous_results: PreviousResults
     suggestions: Tuple[str, ...]
+    evaluation: EvaluationProgress
     # the one measured now
     measuring: str = ""
     failed: List[str] = field(default_factory=list)
@@ -786,6 +788,8 @@ class AutotuningPanel(Panel):
             return
         if self._selection_run is not None:
             self._selection_run.progress.ingest(event)
+            self._selection_run.evaluation.ingest(event)
+            self.optimizer_section.measuring_row.update_progress()
             self._announce_not_applied(event)
             return
         self.stage_view.ingest(event)
@@ -1159,8 +1163,16 @@ class AutotuningPanel(Panel):
             return
         dot_dp = self.arguments.dot_dp
         self._selection_run = _SelectionRun(
-            button, request, list(configurations), PreviousResults(dot_dp), section.selection.suggestions
+            button,
+            request,
+            list(configurations),
+            PreviousResults(dot_dp),
+            section.selection.suggestions,
+            EvaluationProgress(
+                configurations, optimizer_selection.get_local_threads(request.threads), len(request.scaling_threads)
+            ),
         )
+        section.measuring_row.start(self._selection_run.evaluation)
         section.evaluation_radio.setChecked(True)
         self._begin(button, "Measuring the speedup...", "Measuring…")
         self.views.setCurrentWidget(section.chart)
@@ -1199,6 +1211,8 @@ class AutotuningPanel(Panel):
         dot_dp = self.arguments.dot_dp
         run.measuring = run.configurations.pop(0)
         run.progress = ProgressModel()
+        run.evaluation.enter(run.measuring)
+        self.optimizer_section.measuring_row.update_progress()
         self.optimizer_section.show_step(
             self.optimizer_section.measure_label,
             "Comparing the selection with the sequential program: " + run.measuring,
@@ -1229,6 +1243,7 @@ class AutotuningPanel(Panel):
     def _end_measurement(self, error: str, stopped: bool = False) -> None:
         run, self._selection_run = self._selection_run, None
         assert run is not None
+        self.optimizer_section.measuring_row.stop()
         self._end_run(run.button)
         self.project_state.publish(AutotuningFinished())
         if error:

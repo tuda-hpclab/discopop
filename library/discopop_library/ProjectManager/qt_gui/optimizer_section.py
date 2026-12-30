@@ -42,6 +42,7 @@ from discopop_library.ProjectManager.services.autotuner_results import SearchRes
 from discopop_library.ProjectManager.services.computer_measurement import ComputerMeasurement, Decision
 from discopop_library.ProjectManager.services.cost_tree import cost_tree_path, read_cost_tree
 from discopop_library.ProjectManager.services.optimizer_selection import Selection, SelectionMeasurement
+from discopop_library.ProjectManager.services.evaluation_progress import EvaluationProgress
 from discopop_library.ProjectManager.services.prediction_evaluation import Predictions, evaluate, read_predictions
 from discopop_library.ProjectManager.services.prediction_progress import PredictionProgress
 from discopop_library.discopop_optimizer.classes.system import system_store
@@ -176,6 +177,41 @@ class _WaitingPage(QWidget):
         self._refresh()
 
 
+class _MeasuringRow(QWidget):
+    """How far the measurement of the selection is, above the results it adds to."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._progress: Optional[EvaluationProgress] = None
+        self.bar = QProgressBar()
+        self.bar.setFixedWidth(_BAR_WIDTH_PX // 2)
+        self.label = QLabel()
+        self.label.setWordWrap(True)
+        row = widgets.hbox(self.bar, self.label, spacing=12)
+        row.setStretchFactor(self.label, 1)
+        self.setLayout(row)
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self.update_progress)
+        self.hide()
+
+    def start(self, progress: EvaluationProgress) -> None:
+        self._progress = progress
+        self.bar.setRange(0, progress.total)
+        self.update_progress()
+        self.show()
+        self._timer.start()
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self.hide()
+
+    def update_progress(self) -> None:
+        if self._progress is not None:
+            self.bar.setValue(self._progress.finished)
+            self.label.setText(self._progress.describe())
+
+
 class OptimizerSection(QWidget):
     """The card with the two steps of the stage, the prediction and the search of the autotuner: their results and
     actions. ``chart`` and ``suggestions`` are placed by the panel, which owns ``find_button`` and ``run_button``."""
@@ -282,8 +318,9 @@ class OptimizerSection(QWidget):
         self._cost_window: Optional[CostTreeWindow] = None
         chart_page = QWidget()
         choice = widgets.hbox(QLabel("Show:"), self.savings_radio, self.evaluation_radio, None, self.cost_button)
-        page_layout = widgets.vbox(choice, self.results, margins=4)
-        page_layout.setStretch(1, 1)
+        self.measuring_row = _MeasuringRow()
+        page_layout = widgets.vbox(choice, self.measuring_row, self.results, margins=4)
+        page_layout.setStretchFactor(self.results, 1)
         chart_page.setLayout(page_layout)
         self.chart.addWidget(chart_page)
         self.waiting_page = _WaitingPage(dot_dp)
@@ -530,6 +567,8 @@ class OptimizerSection(QWidget):
 
     @staticmethod
     def _set_primary(button: QPushButton, primary: bool) -> None:
+        if isinstance(button, widgets.RunStopButton) and button.is_running():
+            return  # it stops the step, e.g. between the measurements of two configurations
         widgets.set_button_variant(button, widgets.VARIANT_PRIMARY if primary else widgets.VARIANT_DEFAULT)
 
     def chip(self) -> Optional[Tuple[str, str]]:
