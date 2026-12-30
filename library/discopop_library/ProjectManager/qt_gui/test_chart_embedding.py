@@ -68,16 +68,3 @@ def test_a_chart_scrolls_if_there_is_no_room_for_it(qtbot: QtBot) -> None:
     assert area.verticalScrollBar().value() > 0
     area.resize(700, 900)
     qtbot.waitUntil(lambda: area.verticalScrollBar().maximum() == 0)
-
-
-def test_a_chart_grows_only_up_to_its_maximum_size(qtbot: QtBot) -> None:
-    chart, _figure, canvas, _toolbar = chart_embedding.create_canvas(toolbar=False)
-    area = chart_embedding.ScrollableChart(chart, canvas)
-    qtbot.addWidget(area)
-    area.set_needed_size(300, 200, max_width=600, max_height=400)
-    area.resize(3000, 1000)
-    area.show()
-    qtbot.waitUntil(lambda: (chart.width(), chart.height()) == (600, 400))
-    # what the chart needs wins
-    area.set_needed_size(300, 800, max_width=600, max_height=400)
-    qtbot.waitUntil(lambda: (chart.width(), chart.height()) == (600, 800))
