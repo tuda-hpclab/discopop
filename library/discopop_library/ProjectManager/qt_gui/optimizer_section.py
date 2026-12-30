@@ -60,6 +60,13 @@ BAD = "bad"
 OPEN = "open"  # nothing predicted or measured yet, or outdated
 
 
+def _caption(text: str) -> QLabel:
+    """A caption at the top of a tab, apart from the frame of the tab."""
+    label = widgets.caption_label(text)
+    label.setContentsMargins(12, 8, 12, 4)
+    return label
+
+
 class OptimizerSection(QWidget):
     """The card with the state of the prediction and the actions. ``chart`` and ``loops`` are placed by the panel."""
 
@@ -122,7 +129,7 @@ class OptimizerSection(QWidget):
         self.chart_area = chart_embedding.ScrollableChart(canvas_widget, self.canvas)
         chart_page = QWidget()
         # above the scrolled part, so it stays visible
-        page_layout = widgets.vbox(widgets.caption_label(LEGEND), self.chart_area)
+        page_layout = widgets.vbox(_caption(LEGEND), self.chart_area)
         page_layout.setStretchFactor(self.chart_area, 1)
         chart_page.setLayout(page_layout)
         self.chart.addWidget(chart_page)
@@ -137,7 +144,7 @@ class OptimizerSection(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
         self.loops = QWidget()
-        self.loops.setLayout(widgets.vbox(widgets.caption_label(COVERAGE), self.table))
+        self.loops.setLayout(widgets.vbox(_caption(COVERAGE), self.table))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
