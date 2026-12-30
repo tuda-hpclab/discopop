@@ -66,6 +66,15 @@ def test_the_suggestion_of_a_loop_can_be_changed(window: CostTreeWindow) -> None
     assert not window.banner.isHidden() and "a.cpp:4" in window.banner.text()
 
 
+def test_the_suggestions_can_be_reset_without_the_iterations(window: CostTreeWindow) -> None:
+    window.iterations_spin.setValue(200)
+    assert not window.reset_options_button.isEnabled() and window.reset_button.isEnabled()
+    window.option_combo.setCurrentIndex(0)
+    window.reset_options_button.click()
+    assert window.options == {40} and window.iterations == {4: 200}
+    assert window.option_combo.currentText() == "140 do_all" and not window.reset_options_button.isEnabled()
+
+
 def test_loops_with_the_same_iterations_can_be_linked(qtbot: QtBot) -> None:
     data = make_data()
     data["nodes"]["5"]["iterations"] = 100

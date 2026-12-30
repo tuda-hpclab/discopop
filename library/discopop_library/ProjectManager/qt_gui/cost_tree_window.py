@@ -89,7 +89,14 @@ class CostTreeWindow(QDialog):
         explanation = widgets.caption_label(EXPLANATION)
         explanation.setWordWrap(True)
         self.summary = widgets.heading_label("")
-        self.reset_button = widgets.create_button("Reset", self.reset, tooltip="Back to the profiled run")
+        self.reset_options_button = widgets.create_button(
+            "Reset Suggestions",
+            self.reset_options,
+            tooltip="Back to the predicted selection; the changed iterations are kept",
+        )
+        self.reset_button = widgets.create_button(
+            "Reset", self.reset, tooltip="Back to the profiled iterations and the predicted selection"
+        )
         self.find_edit = QLineEdit()
         self.find_edit.setPlaceholderText("Find a function or loop, e.g. lulesh.cc:1495")
         self.find_edit.setClearButtonEnabled(True)
@@ -128,10 +135,15 @@ class CostTreeWindow(QDialog):
         splitter.splitterMoved.connect(lambda _position, _index: self._fit_name_column())
         self._build_loop_card()
         self.banner = widgets.WarningBanner()
-        for button in [*splitter.findChildren(QPushButton), self.axis_button, self.reset_button]:
+        for button in [
+            *splitter.findChildren(QPushButton),
+            self.axis_button,
+            self.reset_options_button,
+            self.reset_button,
+        ]:
             button.setAutoDefault(False)  # Enter searches
         layout = QVBoxLayout(self)
-        layout.addLayout(widgets.hbox(self.summary, None, self.reset_button))
+        layout.addLayout(widgets.hbox(self.summary, None, self.reset_options_button, self.reset_button))
         layout.addWidget(explanation)
         layout.addWidget(self.banner)
         layout.addWidget(splitter, 1)
@@ -211,6 +223,10 @@ class CostTreeWindow(QDialog):
         self._show_summary()
         self._show_loop()
         self._draw_chart()
+
+    def reset_options(self) -> None:
+        self.options = set(self.cost_tree.selection)
+        self._refresh()
 
     def _expand_expensive(self, item: QTreeWidgetItem, minimum: float, depth: int) -> None:
         if depth == 0 or max(self._row(item).costs) < minimum:
@@ -365,7 +381,9 @@ class CostTreeWindow(QDialog):
             f"Estimated time: sequential {format_time(sequential)} → with {len(self.options)} "
             f"suggestion{'' if len(self.options) == 1 else 's'} {format_time(parallel)}{speedup}"
         )
-        self.reset_button.setEnabled(bool(self.iterations) or self.options != self.cost_tree.selection)
+        has_other_options = self.options != self.cost_tree.selection
+        self.reset_options_button.setEnabled(has_other_options)
+        self.reset_button.setEnabled(bool(self.iterations) or has_other_options)
         nested = self.cost_tree.get_nested(self.options)
         self.banner.setVisible(bool(nested))
         if nested:
